@@ -15,6 +15,12 @@ except ImportError:
     HAS_QDRANT = False
 
 
+def stable_point_id(text: str) -> int:
+    """Deterministic 63-bit point id. Python's hash() changes on every restart."""
+    import hashlib
+    return int.from_bytes(hashlib.sha256(text.encode("utf-8")).digest()[:8], "big") % (2 ** 63)
+
+
 class VectorStore:
     """Semantic memory store backed by a local Qdrant instance."""
 
@@ -93,7 +99,7 @@ class VectorStore:
                     collection_name=self.collection_name,
                     points=[
                         qdrant_models.PointStruct(
-                            id=abs(hash(text)) % (2 ** 63),
+                            id=stable_point_id(text),
                             vector=vec_payload,
                             payload=payload,
                         )

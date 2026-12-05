@@ -4,13 +4,14 @@ import re
 
 import asyncio
 import os
-import subprocess
+import signal
 import time
 from typing import Any, Dict, Optional
 
 from src.utils.logger import logger
 
 MAX_OUTPUT_CHARS = 4000
+SHELL_TIMEOUT_SECONDS = 120
 _CONFIRM_PREFIX = "CONFIRM:"
 
 
@@ -112,15 +113,29 @@ async def run_shell_command(command: str, user_id: int = 0, workspace: Optional[
     logger.info("executing_shell_command", command=cmd[:200], workspace=ws)
 
     try:
-        loop = asyncio.get_running_loop()
-        proc = await loop.run_in_executor(None, lambda: subprocess.run(
-            cmd, shell=True, capture_output=True, text=True, timeout=120, cwd=ws
-        ))
-        stdout = proc.stdout
-        stderr = proc.stderr
+        proc = await asyncio.create_subprocess_shell(
+            cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=ws,
+            start_new_session=True,
+        )
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=SHELL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            # Kill the whole process group so children do not outlive the shell.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            return {"error": f"Command timed out after {SHELL_TIMEOUT_SECONDS} seconds and was killed.", "cwd": ws}
+        stdout = out_b.decode("utf-8", "replace")
+        stderr = err_b.decode("utf-8", "replace")
+        raw_stdout_len = len(stdout)
         truncated = False
         if len(stdout) > MAX_OUTPUT_CHARS:
-            stdout = stdout[:MAX_OUTPUT_CHARS] + f"\n...[truncated, {len(proc.stdout)-MAX_OUTPUT_CHARS} chars omitted]"
+            stdout = stdout[:MAX_OUTPUT_CHARS] + f"\n...[truncated, {raw_stdout_len-MAX_OUTPUT_CHARS} chars omitted]"
             truncated = True
         if len(stderr) > 1000:
             stderr = stderr[:1000] + "\n...[stderr truncated]"
@@ -129,8 +144,6 @@ async def run_shell_command(command: str, user_id: int = 0, workspace: Optional[
             out["truncated"] = True
         asyncio.create_task(_audit(user_id, cmd, ws, result=out))
         return out
-    except subprocess.TimeoutExpired:
-        return {"error": "Command timed out after 120 seconds.", "cwd": ws}
     except Exception as exc:
         return {"error": str(exc), "cwd": ws}
 

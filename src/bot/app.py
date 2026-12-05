@@ -928,14 +928,14 @@ async def _process_message(
         if os.environ.get(f"{p}_API_KEY")
     ]
 
-    # Log user message
-    await add_chat_message(user_id, "user", text)
-
-    # Try key submission first
+    # Try key submission first. Never write it to chat history (it holds secrets).
     parsed_keys = parse_keys(text)
     if parsed_keys:
         await _handle_key_submission(update, context, user_id, parsed_keys, cfg)
         return
+
+    # Log user message
+    await add_chat_message(user_id, "user", text)
 
     # No keys — check availability
     if not keys_list and not env_keys:
