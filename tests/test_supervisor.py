@@ -148,7 +148,7 @@ async def test_restart_marks_open_work_interrupted_and_reports(store):
     async def send(chat, text):
         sent.append((chat, text))
 
-    fa = FrontAgent(Supervisor(store=store), send, lambda t: asyncio.sleep(0, False))
+    fa = FrontAgent(Supervisor(store=store), send, lambda u, t: asyncio.sleep(0, False))
     assert await fa.report_interrupted() == 1
     assert (await store.get(o.id)).status == "interrupted"
     assert "interrupted" in sent[0][1] and sent[0][0] == 10
@@ -160,7 +160,7 @@ async def test_front_agent_routing(store):
     async def send(chat, text):
         sent.append(text)
 
-    async def complex_(t):
+    async def complex_(uid, t):
         return "disk" in t
 
     sup = Supervisor(store=store, notifier=None)

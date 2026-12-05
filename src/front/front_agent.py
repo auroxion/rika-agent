@@ -16,7 +16,7 @@ Send = Callable[[int, str], Awaitable[None]]   # (chat_id, text)
 
 class FrontAgent:
     def __init__(self, supervisor: Supervisor, send: Send,
-                 is_complex: Callable[[str], Awaitable[bool]]) -> None:
+                 is_complex: Callable[[int, str], Awaitable[bool]]) -> None:
         self.sup = supervisor
         self.send = send
         self.is_complex = is_complex
@@ -25,7 +25,7 @@ class FrontAgent:
                      direct_reply: Callable[[], Awaitable[None]],
                      make_runner: Callable[[], Runner]) -> str:
         """Route one message. Returns the route kind (useful for tests)."""
-        route = await route_message(text, self.is_complex)
+        route = await route_message(text, lambda t: self.is_complex(user_id, t))
         if route.kind == STOP:
             n = self.sup.cancel_user(user_id)
             await self.send(chat_id, f"Stopped {n} task(s)." if n else "Nothing to stop.")
@@ -58,8 +58,8 @@ class FrontAgent:
     async def deliver(self, o: Outcome) -> None:
         """Supervisor notifier: report a finished worker as a new message."""
         if o.status == "done":
-            body = (o.result or "Done.").strip() or "Done."
-            text = body
+            body = (o.result or "").strip()
+            text = body or f"[{o.id}] done. The result is in the working message above."
         elif o.status == "cancelled":
             text = f"[{o.id}] cancelled."
         elif o.status == "interrupted":

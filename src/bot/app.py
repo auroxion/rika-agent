@@ -962,43 +962,62 @@ async def _process_message(
     context_str = "\n".join(context_parts)
 
     # Complexity check — LLM-based routing
-    is_complex = await _classify_complexity(text, cfg, pool, user_id)
-    logger.debug("complexity_routing", is_complex=is_complex, text_len=len(text))
+    front = _get_front(context.bot)
+    chat_id = update.effective_chat.id
+    _tg_id = tg_user.id
 
-    if not is_complex:
+    async def _direct() -> None:
         await _handle_direct_reply(update, context, user_id, text, context_str, history, summary, cfg, pool, last_msg_id)
-    else:
-        # Create stop button with proper InlineKeyboardMarkup
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop_task:{user_id}")]])
-        sent = await update.message.reply_text(
-            f"{_agent_name(cfg)} is thinking...\n\n_This may take up to 60 seconds. Click Stop to cancel._",
-            reply_markup=keyboard,
-            parse_mode="Markdown"
-        )
-        sem = _get_semaphore(user_id)
-        
-        # Use Telegram user_id as session key so the stop button can
-        # find the task (it knows only the Telegram ID, not the DB ID).
-        _tg_id = tg_user.id
-        _CANCEL_FLAGS[_tg_id] = False
-        _RETRY_EVENTS[_tg_id] = asyncio.Event()
-        _STOP_EVENTS[_tg_id]  = asyncio.Event()
 
-        # Create and track task
-        task = asyncio.create_task(
-            _run_orchestration_guarded(
-                sem, context.bot, update.effective_chat.id, sent.message_id,
-                user_id, context_str, text, history, summary, cfg, keyboard,
-                tg_user_id=_tg_id,
+    def _make_runner():
+        async def _runner(ctx) -> Optional[str]:
+            # Runs inside the supervisor's task. The Stop button cancels this task.
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop_task:{_tg_id}")]])
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"{_agent_name(cfg)} is working on [{ctx.outcome.id}]...",
+                reply_markup=keyboard,
             )
-        )
-        _ACTIVE_TASKS[_tg_id] = task
+            _CANCEL_FLAGS[_tg_id] = False
+            _RETRY_EVENTS[_tg_id] = asyncio.Event()
+            _STOP_EVENTS[_tg_id] = asyncio.Event()
+            _ACTIVE_TASKS[_tg_id] = asyncio.current_task()
+            try:
+                await run_orchestration_background(
+                    context.bot, chat_id, sent.message_id, user_id,
+                    context_str, text, history, summary, keyboard,
+                    tg_user_id=_tg_id,
+                )
+            finally:
+                _ACTIVE_TASKS.pop(_tg_id, None)
+            return None
+        return _runner
 
-        # Clean up task tracking when done
-        def cleanup(t):
-            _ACTIVE_TASKS.pop(_tg_id, None)
-        task.add_done_callback(cleanup)
+    await front.handle(user_id, chat_id, text, _direct, _make_runner)
+
+
+_FRONT = None
+
+
+def _get_front(bot):
+    """Build the front agent once. Worker results arrive as new messages."""
+    global _FRONT
+    if _FRONT is None:
+        from src.front.front_agent import FrontAgent
+        from src.front.supervisor import Supervisor
+
+        async def _send(chat_id: int, text: str) -> None:
+            for part in _split_message(text, 4000):
+                await bot.send_message(chat_id=chat_id, text=part)
+
+        async def _is_complex(uid: int, t: str) -> bool:
+            return await classify_complexity(t, Config.get(), get_pool(), uid)
+
+        sup = Supervisor()
+        _FRONT = FrontAgent(sup, _send, _is_complex)
+        sup.notifier = _FRONT.deliver
+    return _FRONT
 
 
 async def _classify_complexity(text: str, cfg: Config, pool, user_id: int) -> bool:
@@ -2094,6 +2113,14 @@ def build_application(config: Config):
         # Database migrations
         from src.db.key_store import init_db
         await init_db()
+
+        # Tell the user about work a previous process left unfinished
+        try:
+            lost = await _get_front(application.bot).report_interrupted()
+            if lost:
+                logger.info("interrupted_outcomes_reported", count=lost)
+        except Exception as exc:
+            logger.warning("interrupted_report_failed", error=str(exc))
 
         # Ensure workspace directory exists
         try:
