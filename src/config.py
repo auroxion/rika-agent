@@ -27,7 +27,6 @@ class Config(BaseModel):
     default_provider_priority: List[str] = ["groq", "openrouter", "gemini"]
     max_api_keys_per_user: int = 10
     max_context_messages: int = 10
-    summarization_interval: int = 8
     # sliding window — raw messages kept
     summarization_interval: int = 8    # trigger incremental summary every N messages
     max_pinned_memories: int = 5       # hard cap on always-injected memories
@@ -57,10 +56,6 @@ class Config(BaseModel):
     provider_max_retries: int = 2       # retries per provider on transient errors
     provider_retry_delay: float = 2.0   # base delay in seconds (doubles each attempt)
 
-    # Provider retry policy
-    provider_max_retries: int = 2       # retries per provider on transient errors
-    provider_retry_delay: float = 2.0   # base delay in seconds (doubles each attempt)
-
     ollama_enabled: bool = False
     ollama_base_url: str = "http://localhost:11434"
     ollama_default_model: str = "llama3.2"
@@ -70,11 +65,6 @@ class Config(BaseModel):
     vercel_enabled: bool = False
     vercel_model: str = "openai/gpt-4o-mini"
     vercel_auto_detect: bool = True   # auto-add to priority when VERCEL=1
-
-    # NVIDIA NIM (auto-detected from NVIDIA_API_KEY)
-    nvidia_enabled: bool = False
-    nvidia_model: str = "meta/llama-3.1-70b-instruct"
-    nvidia_auto_detect: bool = True
 
     # NVIDIA NIM (auto-detected from NVIDIA_API_KEY)
     nvidia_enabled: bool = False
@@ -182,6 +172,10 @@ class Config(BaseModel):
         load_dotenv()
         p = Path(path)
         data = json.loads(p.read_text()) if p.exists() else {}
+        unknown = sorted(k for k in data if k not in cls.model_fields and not k.startswith("_"))
+        if unknown:
+            from src.utils.logger import logger
+            logger.warning("config_unknown_keys", keys=unknown)
         cfg = cls(**data)
 
         # Auto-detect Vercel deployment and prepend vercel to provider priority
