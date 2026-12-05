@@ -72,6 +72,34 @@ _CANCEL_FLAGS: Dict[int, bool] = {}  # user_id → cancel flag
 _RETRY_EVENTS: Dict[int, asyncio.Event] = {}  # set when user clicks Retry now
 _STOP_EVENTS:  Dict[int, asyncio.Event] = {}  # set when user clicks Stop during countdown
 
+def build_turn_messages(turn_calls: list) -> list:
+    """Messages for one tool-calling turn.
+
+    ``turn_calls`` is a list of (tool_call, arguments, result). Returns a single
+    assistant message holding all tool calls, then one tool message per call.
+    Returns an empty list when nothing was executed.
+    """
+    if not turn_calls:
+        return []
+    assistant = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": tc.call_id,
+                "type": "function",
+                "function": {"name": tc.name, "arguments": json.dumps(args)},
+            }
+            for tc, args, _ in turn_calls
+        ],
+    }
+    tools = [
+        {"role": "tool", "content": result, "tool_call_id": tc.call_id}
+        for tc, _, result in turn_calls
+    ]
+    return [assistant, *tools]
+
+
 def _get_semaphore(user_id: int) -> asyncio.Semaphore:
     cfg = Config.get()
     limit = cfg.max_concurrent_orchestrations_per_user or 2
@@ -1514,6 +1542,7 @@ async def run_orchestration_background(
             
             # Handle tool calls from JSON response
             if resp.has_tool_calls:
+                _turn_calls: list = []    # (tool_call, arguments, result) for this turn
                 for tool_call in resp.tool_calls:
                     t_name = tool_call.name
                     t_args = tool_call.arguments  # Already parsed as dict!
@@ -1542,28 +1571,18 @@ async def run_orchestration_background(
                     # end_thinking sentinel — extract final message, exit both loops
                     if tool_result.startswith("__END_THINKING__:"):
                         _final_message = tool_result[len("__END_THINKING__:"):]
-                        thought_history.append({
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": tool_call.call_id,
-                                "type": "function",
-                                "function": {"name": t_name, "arguments": json.dumps(t_args)},
-                            }],
-                        })
-                        thought_history.append({
-                            "role": "tool",
-                            "content": "[end_thinking acknowledged]",
-                            "tool_call_id": tool_call.call_id,
-                        })
+                        _turn_calls.append((tool_call, t_args, "[end_thinking acknowledged]"))
                         logger.info("end_thinking_received", preview=_final_message[:80])
                         break  # break inner tool loop
 
-                    thought_history.append({"role": "assistant", "content": None, "tool_calls": [{"id": tool_call.call_id, "type": "function", "function": {"name": t_name, "arguments": json.dumps(t_args)}}]})
-                    thought_history.append({"role": "tool", "content": tool_result, "tool_call_id": tool_call.call_id})
+                    _turn_calls.append((tool_call, t_args, tool_result))
                     if f"turn_{turn}" not in agent_results:
                         agent_results[f"turn_{turn}"] = []
                     agent_results[f"turn_{turn}"].append({"output": tool_result, "tool_used": t_name})
+
+                # One assistant message carries every tool call of this turn,
+                # followed by one tool message per call (OpenAI-style protocol).
+                thought_history.extend(build_turn_messages(_turn_calls))
 
                 # end_thinking was called — exit turn loop cleanly
                 if _final_message is not None:
