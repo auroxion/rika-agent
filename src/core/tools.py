@@ -128,6 +128,19 @@ class ToolExecutor:
             res = await sub.run({"user_id": user_id, "message": query, "full_context": query})
             return res.get("output", "No result.")
 
+        # Agent-managed triggers (replace the old /watch commands)
+        if tool_name in ("create_trigger", "list_triggers", "remove_trigger"):
+            from src.agents.background import trigger_tools as tt
+            from src.core.request_context import current_chat_id
+            if tool_name == "create_trigger":
+                from src.config import Config
+                return await tt.create_trigger(
+                    arguments, user_id, current_chat_id.get(),
+                    workspace=getattr(Config.get(), "workspace_path", None))
+            if tool_name == "list_triggers":
+                return await tt.list_triggers(user_id)
+            return await tt.remove_trigger(str(arguments.get("trigger_id", "")), user_id)
+
         # File send signal
         if tool_name == "send_file":
             path = arguments.get("path", "").strip()

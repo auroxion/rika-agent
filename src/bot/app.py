@@ -5,7 +5,7 @@ Changes vs v1:
 - document_handler no longer mutates the frozen Update object.
 - Per-user orchestration semaphore (max 2 concurrent tasks).
 - Background agent manager initialized in main().
-- /watch, /watchers, /stopwatch, /wakelog commands.
+- Triggers are agent tools (create_trigger, list_triggers, remove_trigger); no watch commands.
 - /memory, /deletememory commands.
 - Sentinel promoted to BackgroundAgentManager with system watcher.
 - Core logic extracted to src.core for reuse across interfaces.
@@ -163,19 +163,9 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.message.reply_html(
         f"<b>{cfg.bot_name}</b> is active.\n"
         "Send /help for commands.\n\n"
-        "To start background monitoring: /watch system\n"
+        "To start monitoring, just ask: \"alert me if disk goes above 85%\"\n"
         "To add API keys: /addkey provider:\"key\""
     )
-
-    # Start background agent manager if not already running
-    from src.agents.background.manager import BackgroundAgentManager
-    manager = BackgroundAgentManager.get()
-    if manager is not None:
-        # Register a sentinel system watcher for this user if they don't have one already
-        existing = await manager.list_for_user(user_id)
-        has_system = any(a.watcher_type == "system" for a in existing if a.enabled)
-        if not has_system:
-            pass  # User must explicitly call /watch system — don't auto-register
 
 
 # ---------------------------------------------------------------------------
@@ -204,16 +194,8 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/cleanworkspace — Wipe workspace contents\n"
         "/cmdhistory — Recent command execution log\n\n"
         "<b>Background monitoring</b>\n"
-        "/autowatch &lt;goal&gt; — AI decides what to monitor and sets it up\n"
-        "/watch system — Monitor CPU / memory / disk\n"
-        "/watch process &lt;name&gt; — Watch if a process is running\n"
-        "/watch url &lt;url&gt; — HTTP health check\n"
-        "/watch port &lt;port&gt; — TCP port availability\n"
-        "/watch log &lt;path&gt; &lt;pattern&gt; — Watch log for regex\n"
-        "/watch cron &lt;interval&gt; &lt;task&gt; — Scheduled AI task\n"
-        "/watchers — List active background agents\n"
-        "/stopwatch &lt;id&gt; — Stop a background agent\n"
-        "/wakelog — Recent wake events\n\n"
+        "No commands. Just tell me what to watch, for example: <i>alert me if disk goes above 85%</i>. "
+        "Ask me to list or remove triggers any time. /status shows active tasks.\n\n"
         "To add API keys, send a message with provider:key pairs:\n"
         "<code>openrouter:\"sk-...\"  groq:\"gsk_...\"  google:AIza...</code>\n"
         "For Ollama (local): enable in config.json, no key needed.\n"
@@ -318,7 +300,7 @@ async def status_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"DB keys: {len(keys)} ({len(active)} active)\n"
         f"Env keys: {env_count}\n"
         f"Current model: <code>{cfg.default_model}</code>\n"
-        f"Background agents: {bg_count} active\n\n"
+        f"Triggers: {bg_count} active\n\n"
         f"<b>Tasks</b>\n<pre>{_escape_html(await _get_front(context.bot).status_text(user_id))}</pre>"
     )
     await update.message.reply_html(msg)
@@ -359,298 +341,6 @@ async def deletememory_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     for mem_type in ("memory", "skill"):
         await delete_rika_memory(user_id, key, mem_type)
     await update.message.reply_text(f"Deleted memory entry: {key}")
-
-
-# ---------------------------------------------------------------------------
-# /watch — register a background monitoring agent
-# ---------------------------------------------------------------------------
-
-async def watch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.agent_models import BackgroundAgentConfig
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-
-    args = context.args or []
-    if not args:
-        await update.message.reply_html(
-            "<b>Usage examples:</b>\n"
-            "/watch system — monitor CPU/RAM/disk\n"
-            "/watch process nginx — watch if nginx is running\n"
-            "/watch url https://example.com — HTTP health check\n"
-            "/watch port 8080 — check if port is open\n"
-            "/watch log /var/log/syslog ERROR — watch for pattern\n"
-            "/watch cron 10m check disk usage and report\n"
-        )
-        return
-
-    tg_user = update.effective_user
-    chat_id = update.effective_chat.id
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Error: background agent manager is not running.")
-        return
-
-    watcher_type = args[0].lower()
-    rest = args[1:]
-    agent_id = str(uuid.uuid4())[:8]
-
-    try:
-        if watcher_type == "system":
-            cfg_dict: dict = {}
-            # Optional threshold overrides: cpu:90 mem:95 disk:85
-            for token in rest:
-                if ":" in token:
-                    k, v = token.split(":", 1)
-                    cfg_dict[f"{k.strip()}_threshold"] = float(v.strip())
-            agent_cfg = BackgroundAgentConfig(
-                id=f"sys_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="system",
-                name="System Monitor",
-                description="Monitor system health: CPU load, memory usage, and disk space.",
-                config=cfg_dict,
-                interval_seconds=120,
-            )
-            description = "System health monitor (CPU / RAM / disk)"
-
-        elif watcher_type == "process":
-            if not rest:
-                await update.message.reply_text("Usage: /watch process <process_name>")
-                return
-            proc = rest[0]
-            interval = 30
-            agent_cfg = BackgroundAgentConfig(
-                id=f"proc_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="process",
-                name=f"Process: {proc}",
-                description=f"Alert me if the '{proc}' process stops running.",
-                config={"process_name": proc},
-                interval_seconds=interval,
-            )
-            description = f"Process watcher: {proc}"
-
-        elif watcher_type == "url":
-            if not rest:
-                await update.message.reply_text("Usage: /watch url <url> [expect:<status>]")
-                return
-            url = rest[0]
-            expected = 200
-            for token in rest[1:]:
-                if token.startswith("expect:"):
-                    expected = int(token.split(":")[1])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"url_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="url",
-                name=f"URL: {url[:40]}",
-                description=f"Alert me when {url} becomes unreachable (expected HTTP {expected}).",
-                config={"url": url, "expected_status": expected},
-                interval_seconds=60,
-            )
-            description = f"URL health check: {url}"
-
-        elif watcher_type == "port":
-            if not rest:
-                await update.message.reply_text("Usage: /watch port <port> [host:<host>]")
-                return
-            port = int(rest[0])
-            host = "localhost"
-            for token in rest[1:]:
-                if token.startswith("host:"):
-                    host = token.split(":", 1)[1]
-            agent_cfg = BackgroundAgentConfig(
-                id=f"port_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="port",
-                name=f"Port {port} on {host}",
-                description=f"Alert me if port {port} on {host} closes.",
-                config={"host": host, "port": port},
-                interval_seconds=60,
-            )
-            description = f"Port watcher: {host}:{port}"
-
-        elif watcher_type == "log":
-            if len(rest) < 2:
-                await update.message.reply_text("Usage: /watch log <file_path> <pattern>")
-                return
-            file_path = rest[0]
-            pattern = " ".join(rest[1:])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"log_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="log",
-                name=f"Log: {os.path.basename(file_path)}",
-                description=f"Alert me when pattern '{pattern}' appears in {file_path}.",
-                config={"file_path": file_path, "pattern": pattern},
-                interval_seconds=30,
-            )
-            description = f"Log watcher: {file_path} pattern={pattern}"
-
-        elif watcher_type == "cron":
-            if len(rest) < 2:
-                await update.message.reply_text(
-                    "Usage: /watch cron <interval> <task description>\n"
-                    "Example: /watch cron 1h check disk usage and warn if above 80%"
-                )
-                return
-            interval_str = rest[0].lower()
-            task_desc = " ".join(rest[1:])
-            # Parse interval: 30s, 5m, 1h, 2h
-            interval_seconds = _parse_interval(interval_str)
-            agent_cfg = BackgroundAgentConfig(
-                id=f"cron_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="cron",
-                name=f"Cron: {task_desc[:30]}",
-                description=task_desc,
-                config={"task_description": task_desc},
-                interval_seconds=interval_seconds,
-            )
-            description = f"Scheduled task every {interval_str}: {task_desc[:60]}"
-        elif watcher_type == "script":
-            if not rest:
-                await update.message.reply_text(
-                    "Usage: /watch script <script_path> [cooldown:<seconds>]\n"
-                    "The script should print ALERT: <msg> on problems, exit 0 if fine."
-                )
-                return
-            script_path = rest[0]
-            cooldown = 120
-            for token in rest[1:]:
-                if token.startswith("cooldown:"):
-                    cooldown = int(token.split(":")[1])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"scr_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="script",
-                name=f"Script: {os.path.basename(script_path)}",
-                description=f"Run {script_path} and alert on non-zero exit or ALERT: output.",
-                config={"script_path": script_path, "cooldown_seconds": cooldown},
-                interval_seconds=60,
-            )
-            description = f"Script watcher: {script_path}"
-
-        else:
-            await update.message.reply_text(
-                f"Unknown watcher type: '{watcher_type}'. "
-                "Use: system, process, url, port, log, cron, script"
-            )
-            return
-
-        await manager.register(agent_cfg)
-        await update.message.reply_html(
-            f"Background agent started.\n\n"
-            f"<b>ID:</b> <code>{agent_cfg.id}</code>\n"
-            f"<b>Type:</b> {watcher_type}\n"
-            f"<b>Task:</b> {_escape_html(description)}\n\n"
-            f"Use /stopwatch {agent_cfg.id} to stop it."
-        )
-    except ValueError as exc:
-        await update.message.reply_text(f"Configuration error: {exc}")
-    except Exception as exc:
-        logger.exception("watch_handler_failed", error=str(exc))
-        await update.message.reply_text(f"Failed to start background agent: {exc}")
-
-
-def _parse_interval(s: str) -> int:
-    """Parse interval strings like '30s', '5m', '1h' into seconds."""
-    s = s.strip().lower()
-    if s.endswith("s"):
-        return max(10, int(s[:-1]))
-    if s.endswith("m"):
-        return max(60, int(s[:-1]) * 60)
-    if s.endswith("h"):
-        return max(300, int(s[:-1]) * 3600)
-    return max(60, int(s))
-
-
-# ---------------------------------------------------------------------------
-# /watchers — list background agents
-# ---------------------------------------------------------------------------
-
-async def watchers_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-    tg_user = update.effective_user
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Background agent manager not running.")
-        return
-    agents = await manager.list_for_user(user_id)
-    if not agents:
-        await update.message.reply_text("No background agents registered.")
-        return
-    lines = ["<b>Your background agents:</b>\n"]
-    for a in agents:
-        status = "active" if a.enabled else "stopped"
-        lines.append(
-            f"<code>{a.id}</code> [{status}] <b>{_escape_html(a.name)}</b>\n"
-            f"  Type: {a.watcher_type} | Every {a.interval_seconds}s"
-        )
-    lines.append(f"\n/stopwatch &lt;id&gt; to stop one")
-    await update.message.reply_html("\n".join(lines))
-
-
-# ---------------------------------------------------------------------------
-# /stopwatch — stop a background agent
-# ---------------------------------------------------------------------------
-
-async def stopwatch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.background.manager import BackgroundAgentManager
-    agent_id = " ".join(context.args).strip() if context.args else ""
-    if not agent_id:
-        await update.message.reply_text("Usage: /stopwatch <agent_id>")
-        return
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Background agent manager not running.")
-        return
-    stopped = await manager.stop_agent(agent_id)
-    if stopped:
-        await update.message.reply_text(f"Agent {agent_id} stopped.")
-    else:
-        await update.message.reply_text(f"No active agent with id: {agent_id}")
-
-
-# ---------------------------------------------------------------------------
-# /wakelog — show recent wake events
-# ---------------------------------------------------------------------------
-
-async def wakelog_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.db.background_store import get_wake_events
-    from src.db.key_store import upsert_user
-    tg_user = update.effective_user
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    limit = 10
-    if context.args:
-        try:
-            limit = int(context.args[0])
-        except ValueError:
-            pass
-    events = await get_wake_events(user_id, limit)
-    if not events:
-        await update.message.reply_text("No wake events recorded yet.")
-        return
-    lines = [f"<b>Last {len(events)} wake events:</b>\n"]
-    for e in events:
-        sev = e["severity"].upper()
-        at = e["at"][:16] if e["at"] else "?"
-        analysis = (e["analysis"] or "")[:100]
-        lines.append(
-            f"[{sev}] <code>{e['agent_id']}</code> — {e['event_type']}\n"
-            f"  {at}: {_escape_html(analysis)}"
-        )
-    await update.message.reply_html("\n\n".join(lines))
 
 
 # ---------------------------------------------------------------------------
@@ -911,6 +601,8 @@ def _worker_runner(bot, chat_id: int, user_id: int, context_str: str, text: str,
     """Build the supervisor runner for one request."""
     async def _runner(ctx) -> Optional[str]:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        from src.core.request_context import current_chat_id
+        current_chat_id.set(chat_id)
         wid = ctx.outcome.id
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop_task:{wid}")]])
         sent = await bot.send_message(
@@ -1645,72 +1337,6 @@ async def _send_agent_file(bot, chat_id: int, workspace: str,
         return False
 
 
-# ---------------------------------------------------------------------------
-# /autowatch — natural language watcher creation
-# ---------------------------------------------------------------------------
-
-async def autowatch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/autowatch <goal> — AI decides what to monitor and sets it up."""
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-    cfg = Config.get()
-
-    goal = " ".join(context.args).strip() if context.args else ""
-    if not goal:
-        await update.message.reply_html(
-            "<b>/autowatch</b> — let the AI decide what to monitor\n\n"
-            "<b>Examples:</b>\n"
-            "/autowatch be a guardian to this server\n"
-            "/autowatch monitor my nginx and postgres\n"
-            "/autowatch alert me if disk gets above 80% and report weekly usage\n"
-            "/autowatch watch for OOM killer in dmesg every 5 minutes\n\n"
-            "The AI will decide which watcher types to create, write any needed "
-            "scripts, and start them automatically."
-        )
-        return
-
-    tg_user = update.effective_user
-    chat_id = update.effective_chat.id
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-
-    if manager is None:
-        await update.message.reply_text("Background manager not running.")
-        return
-
-    sent = await update.message.reply_text(
-        f"{_agent_name(cfg)} is deciding what to monitor..."
-    )
-
-    try:
-        created = await manager.create_from_natural_language(user_id, chat_id, goal)
-        if not created:
-            await context.bot.edit_message_text(
-                chat_id=sent.chat_id, message_id=sent.message_id,
-                text="Could not create any watchers. Try rephrasing or use /watch manually."
-            )
-            return
-
-        lines = [f"Started {len(created)} background agent(s):\n"]
-        for c in created:
-            lines.append(
-                f"<code>{c.id}</code> [{c.watcher_type}] — {_escape_html(c.name)}\n"
-                f"  {_escape_html(c.description[:80])} (every {c.interval_seconds}s)"
-            )
-        lines.append(f"\nUse /watchers to see all · /stopwatch &lt;id&gt; to stop one")
-
-        await context.bot.edit_message_text(
-            chat_id=sent.chat_id, message_id=sent.message_id,
-            text="\n".join(lines), parse_mode="HTML"
-        )
-    except Exception as exc:
-        logger.exception("autowatch_failed", error=str(exc))
-        await context.bot.edit_message_text(
-            chat_id=sent.chat_id, message_id=sent.message_id,
-            text=f"Failed: {_escape_html(str(exc))}"
-        )
-
-
 async def pinmemory_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/pinmemory &lt;key&gt; — pin a memory so it's always injected into context."""
     from src.db.chat_store import pin_memory
@@ -1874,12 +1500,7 @@ def build_application(config: Config):
     app.add_handler(CommandHandler("pinmemory", pinmemory_handler))
     app.add_handler(CommandHandler("unpinmemory", unpinmemory_handler))
     app.add_handler(CommandHandler("deletememory", deletememory_handler))
-    app.add_handler(CommandHandler("autowatch", autowatch_handler))
-    app.add_handler(CommandHandler("watch", watch_handler))
-    app.add_handler(CommandHandler("watchers", watchers_handler))
-    app.add_handler(CommandHandler("stopwatch", stopwatch_handler))
     app.add_handler(CommandHandler("stop", stop_command_handler))
-    app.add_handler(CommandHandler("wakelog", wakelog_handler))
     app.add_handler(CommandHandler("providers", providers_handler))
     app.add_handler(CommandHandler("reload", reload_handler))
     app.add_handler(CommandHandler("files", files_handler))

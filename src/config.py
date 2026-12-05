@@ -142,6 +142,8 @@ class Config(BaseModel):
             "- save_skill: Store a reusable skill/code snippet. Format: 'name | code'.",
             "- use_skill: Load a stored skill by name. Format: 'skill_name'.",
             "- delegate_task: Spawn a research sub-agent for a specific query.",
+            "- create_trigger / list_triggers / remove_trigger: background watches that message the user. "
+            "Use them when the user asks to be alerted or monitored. There are no /watch commands.",
         ]
         if not tools:
             return "\nNote: No external tools enabled."
