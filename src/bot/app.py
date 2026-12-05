@@ -919,11 +919,10 @@ def _worker_runner(bot, chat_id: int, user_id: int, context_str: str, text: str,
             text=f"{_agent_name(cfg)} is working on [{wid}]...",
             reply_markup=keyboard,
         )
-        await run_orchestration_background(
+        return await run_orchestration_background(
             bot, chat_id, sent.message_id, user_id,
             context_str, text, history, summary, keyboard, worker_id=wid,
         )
-        return None
     return _runner
 
 
@@ -940,7 +939,11 @@ def _get_front(bot):
 
         async def _send(chat_id: int, text: str) -> None:
             for part in _split_message(text, 4000):
-                await bot.send_message(chat_id=chat_id, text=part)
+                try:
+                    await bot.send_message(chat_id=chat_id, text=part, parse_mode="HTML")
+                except Exception:
+                    # Model output is not always valid HTML. Send it as plain text.
+                    await bot.send_message(chat_id=chat_id, text=part)
 
         async def _is_complex(uid: int, t: str) -> bool:
             return await classify_complexity(t, Config.get(), get_pool(), uid)
@@ -1284,7 +1287,7 @@ async def run_orchestration_background(
     context_str: str, original_text: str,
     history: list, summary: Optional[str], keyboard=None,
     worker_id: str = "",
-) -> None:
+) -> str:
     """Run one worker task with the shared loop and show it in a Telegram message.
 
     Everything per-task (cancel, retry button) is keyed by worker_id, so several
@@ -1394,21 +1397,19 @@ async def run_orchestration_background(
 
         await add_chat_message(user_id, "assistant", full_text, metadata=agent_results)
 
-        for i, chunk in enumerate(_split_message(full_text, 4000)):
-            if i == 0:
-                try:
-                    await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
-                                                text=chunk, parse_mode="HTML")
-                except Exception:
-                    await bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=chunk)
-            else:
-                try:
-                    await bot.send_message(chat_id=chat_id, text=chunk, parse_mode="HTML")
-                except Exception:
-                    await bot.send_message(chat_id=chat_id, text=chunk)
+        # The working message becomes a short marker. The answer itself is
+        # delivered by the front agent as a new message (so it notifies).
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text=f"✅ [{worker_id}] done" if worker_id else "✅ done",
+            )
+        except Exception:
+            pass
 
         if len(history) >= cfg.max_context_messages:
             asyncio.create_task(_trigger_summarization(user_id, history, summary, pool, cfg))
+        return full_text
 
     except asyncio.CancelledError:
         logger.info("orchestration_cancelled", user_id=user_id, worker=worker_id)
@@ -1418,7 +1419,12 @@ async def run_orchestration_background(
     except Exception as exc:
         logger.exception("orchestration_loop_failed", error=str(exc))
         await bubble.stop()
-        await bot.send_message(chat_id=chat_id, text=f"A fatal error occurred: {_escape_html(str(exc))}")
+        try:
+            await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
+                                        text=f"❌ [{worker_id}] failed" if worker_id else "❌ failed")
+        except Exception:
+            pass
+        raise  # supervisor records the failure and the front agent reports it
     finally:
         _WORKER_UI.pop(worker_id, None)
 

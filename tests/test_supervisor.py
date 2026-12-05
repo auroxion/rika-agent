@@ -199,3 +199,47 @@ async def test_two_workers_run_in_parallel_when_allowed(store):
     gate.set()
     await sup.wait(a.id)
     await sup.wait(b.id)
+
+
+async def test_finished_worker_result_arrives_as_a_new_message(store):
+    sent = []
+
+    async def send(chat, text):
+        sent.append((chat, text))
+
+    sup = Supervisor(store=store)
+    fa = FrontAgent(sup, send, lambda u, t: asyncio.sleep(0, True))
+    sup.notifier = fa.deliver
+
+    async def run(ctx):
+        return "line one\n" + "x" * 50
+
+    o = await sup.submit(1, 10, "go", run)
+    await sup.wait(o.id)
+    assert sent == [(10, "line one\n" + "x" * 50)]
+
+
+async def test_failed_and_cancelled_workers_are_reported(store):
+    sent = []
+
+    async def send(chat, text):
+        sent.append(text)
+
+    sup = Supervisor(store=store)
+    fa = FrontAgent(sup, send, lambda u, t: asyncio.sleep(0, True))
+    sup.notifier = fa.deliver
+
+    async def bad(ctx):
+        raise RuntimeError("disk on fire")
+
+    async def slow(ctx):
+        await asyncio.sleep(30)
+
+    b = await sup.submit(1, 10, "bad", bad)
+    await sup.wait(b.id)
+    s_ = await sup.submit(1, 10, "slow", slow)
+    await asyncio.sleep(0.05)
+    sup.cancel(s_.id)
+    await sup.wait(s_.id)
+    assert "failed: disk on fire" in sent[0]
+    assert "cancelled" in sent[1]

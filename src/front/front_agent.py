@@ -58,8 +58,7 @@ class FrontAgent:
     async def deliver(self, o: Outcome) -> None:
         """Supervisor notifier: report a finished worker as a new message."""
         if o.status == "done":
-            body = (o.result or "").strip()
-            text = body or f"[{o.id}] done. The result is in the working message above."
+            text = (o.result or "").strip() or f"[{o.id}] done."
         elif o.status == "cancelled":
             text = f"[{o.id}] cancelled."
         elif o.status == "interrupted":
