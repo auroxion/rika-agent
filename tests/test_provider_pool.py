@@ -52,7 +52,7 @@ async def test_request_with_key_all_fail():
         mock_adapter.request.side_effect = ProviderAuthError("Invalid key")
         
         with patch.object(pool, "_make_adapter", return_value=mock_adapter):
-            with pytest.raises(RuntimeError, match="Failed to get response"):
+            with pytest.raises(RuntimeError, match="All providers failed"):
                 await pool.request_with_key(user_id=1, provider="gemini", payload={"text": "hi"})
 
 @pytest.mark.asyncio
