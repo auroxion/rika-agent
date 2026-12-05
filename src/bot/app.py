@@ -165,7 +165,11 @@ async def _auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     """
     owner = os.environ.get("OWNER_USER_ID", "").strip()
     if not owner:
-        return  # OWNER_USER_ID not set — open mode (development only)
+        if os.environ.get("RIKA_ALLOW_OPEN", "").strip() == "1":
+            return  # explicit opt-in open mode (local development only)
+        # Fail closed: without an owner id nobody is allowed in.
+        from telegram.ext import ApplicationHandlerStop
+        raise ApplicationHandlerStop
     uid = update.effective_user.id if update.effective_user else None
     if uid is None or str(uid) != owner:
         # Silent to the sender (do not reveal the bot exists), but logged
@@ -2164,6 +2168,11 @@ def build_application(config: Config):
 
 def main() -> None:
     load_dotenv()
+    if not os.environ.get("OWNER_USER_ID", "").strip() and os.environ.get("RIKA_ALLOW_OPEN", "").strip() != "1":
+        raise SystemExit(
+            "OWNER_USER_ID is not set. The agent has shell access, so it refuses to start "
+            "without an owner. Set OWNER_USER_ID in .env (or RIKA_ALLOW_OPEN=1 for local development only)."
+        )
     config = Config.get()
 
     if config.enable_telegram:
