@@ -8,7 +8,6 @@ Changes vs v1:
 - /watch, /watchers, /stopwatch, /wakelog commands.
 - /memory, /deletememory commands.
 - Sentinel promoted to BackgroundAgentManager with system watcher.
-- Streaming path wired through LiveBubble for direct replies.
 - Core logic extracted to src.core for reuse across interfaces.
 """
 
@@ -319,7 +318,8 @@ async def status_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"DB keys: {len(keys)} ({len(active)} active)\n"
         f"Env keys: {env_count}\n"
         f"Current model: <code>{cfg.default_model}</code>\n"
-        f"Background agents: {bg_count} active"
+        f"Background agents: {bg_count} active\n\n"
+        f"<b>Tasks</b>\n<pre>{_escape_html(await _get_front(context.bot).status_text(user_id))}</pre>"
     )
     await update.message.reply_html(msg)
     logger.info("status_handler_response_sent")
@@ -843,7 +843,6 @@ async def _process_message(
         count_messages_since,
     )
     from src.db.key_store import add_api_key, init_db, list_api_keys, upsert_user
-    from src.live.live_bubble import LiveBubble
     from src.utils.parse_keys import parse_keys
 
     text = override_text or (update.message.text or "").strip()
@@ -1087,35 +1086,18 @@ async def _handle_direct_reply(
 
 async def _handle_key_submission(update, context, user_id, keys, cfg) -> None:
     from src.db.key_store import add_api_key
-    from src.live.live_bubble import LiveBubble
-    
-    sent = await update.message.reply_text(f"Validating keys...")
-    bubble = LiveBubble(throttle_ms=800)
 
-    async def flush(text: str) -> None:
-        try:
-            await context.bot.edit_message_text(
-                chat_id=sent.chat_id, message_id=sent.message_id, text=text
-            )
-        except Exception:
-            pass
-
-    await bubble.start(flush)
+    sent = await update.message.reply_text("Validating keys...")
     pool = get_pool()
     lines = []
     for provider, raw_key in keys.items():
-        bubble.update(provider, "storing...")
         try:
             kid = await add_api_key(user_id, provider, raw_key)
-            bubble.update(provider, "validating...")
             ok = await pool.get_healthy_key(user_id, provider)
             status = "valid" if ok else "invalid"
             lines.append(f"{provider}: stored (id={kid}), {status}")
-            bubble.update(provider, status)
         except Exception as exc:
             lines.append(f"{provider}: error — {exc}")
-            bubble.update(provider, f"error: {exc}")
-    await bubble.stop()
     try:
         await context.bot.edit_message_text(
             chat_id=sent.chat_id,
@@ -1295,12 +1277,12 @@ async def run_orchestration_background(
     """
     from src.agents.loop import LoopConfig, run_loop
     from src.db.chat_store import add_chat_message
-    from src.live.live_bubble import LiveBubble
+    from src.front.status import WorkerStatus
     from src.tools.schemas import get_all_schemas
 
     cfg = Config.get()
     pool = get_pool()
-    bubble = LiveBubble(throttle_ms=cfg.live_bubble_throttle_ms)
+    bubble = WorkerStatus(worker_id)
 
     async def flush(text: str) -> None:
         try:
@@ -1310,8 +1292,6 @@ async def run_orchestration_background(
             )
         except Exception:
             pass
-
-    await bubble.start(flush)
 
     from src.db.vector_store import vector_store
     fragments = await vector_store.search_memories(user_id, original_text, limit=3)
@@ -1356,15 +1336,11 @@ async def run_orchestration_background(
         return result
 
     async def on_provider_failure(attempt: int, last_error) -> bool:
-        await bubble.stop()
         action = await _show_retry_countdown(
             bot, chat_id, message_id, worker_id or str(user_id),
             wait_seconds=30, attempt=attempt,
         )
-        if action == "stop":
-            return False
-        await bubble.start(flush)
-        return True
+        return action != "stop"
 
     try:
         result = await run_loop(
@@ -1372,7 +1348,6 @@ async def run_orchestration_background(
             execute=execute, cfg=loop_cfg, on_status=bubble.update,
             on_provider_failure=on_provider_failure,
         )
-        await bubble.stop()
 
         if result.ended == "provider_failure":
             if result.text:
@@ -1413,12 +1388,10 @@ async def run_orchestration_background(
 
     except asyncio.CancelledError:
         logger.info("orchestration_cancelled", user_id=user_id, worker=worker_id)
-        await bubble.stop()
         await flush(f"{_agent_name(cfg)} task stopped.")
         raise  # let the supervisor record it as cancelled
     except Exception as exc:
         logger.exception("orchestration_loop_failed", error=str(exc))
-        await bubble.stop()
         try:
             await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
                                         text=f"❌ [{worker_id}] failed" if worker_id else "❌ failed")
@@ -1427,6 +1400,7 @@ async def run_orchestration_background(
         raise  # supervisor records the failure and the front agent reports it
     finally:
         _WORKER_UI.pop(worker_id, None)
+        bubble.close()
 
 
 def _split_message(text: str, max_len: int) -> list:

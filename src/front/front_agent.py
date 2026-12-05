@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Awaitable, Callable, Optional
 
 from src.front.outcomes import Outcome, summarize
+from src.front.status import detail_for
 from src.front.router import DIRECT, STATUS, STOP, WORKER, route_message
 from src.front.supervisor import Runner, Supervisor
 
@@ -49,7 +50,7 @@ class FrontAgent:
     async def status_text(self, user_id: int) -> str:
         open_now = self.sup.active_for(user_id)
         recent = await self.sup.store.list_for_user(user_id, limit=5)
-        parts = ["Running:\n" + summarize(open_now) if open_now else "Nothing running."]
+        parts = ["Running:\n" + summarize(open_now, detail_for) if open_now else "Nothing running."]
         done = [o for o in recent if not o.is_open]
         if done:
             parts.append("Recent:\n" + summarize(done))

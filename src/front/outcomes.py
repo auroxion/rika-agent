@@ -135,7 +135,7 @@ class OutcomeStore:
         return out
 
 
-def summarize(outcomes: List[Outcome]) -> str:
+def summarize(outcomes: List[Outcome], detail=None) -> str:
     """Plain-text status snapshot, shared by /status and the front agent."""
     if not outcomes:
         return "Nothing running."
@@ -146,5 +146,7 @@ def summarize(outcomes: List[Outcome]) -> str:
         goal = o.goal.strip().replace("\n", " ")
         if len(goal) > 70:
             goal = goal[:67] + "..."
-        lines.append(f"[{o.id}] {o.status} ({age}s) {goal}")
+        extra = detail(o.id) if (detail and o.is_open) else ""
+        tail = f" | {extra}" if extra else ""
+        lines.append(f"[{o.id}] {o.status} ({age}s) {goal}{tail}")
     return "\n".join(lines)
