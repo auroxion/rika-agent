@@ -14,9 +14,9 @@ async def test_request_with_key_failover():
         {"id": 2, "provider": "gemini", "is_blacklisted": False, "last_used_at": None},
     ]
     
-    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), 
-         patch("src.db.key_store.get_api_key_raw", AsyncMock(side_effect=[b"key1", b"key2"])), 
-         patch("src.db.key_store.blacklist_key", AsyncMock()) as mock_blacklist, 
+    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), \
+         patch("src.db.key_store.get_api_key_raw", AsyncMock(side_effect=[b"key1", b"key2"])), \
+         patch("src.db.key_store.blacklist_key", AsyncMock()) as mock_blacklist, \
          patch("src.db.key_store.update_key_last_used", AsyncMock()):
         
         # Mock adapter for first key to fail with quota, second to succeed
@@ -44,8 +44,8 @@ async def test_request_with_key_all_fail():
         {"id": 1, "provider": "gemini", "is_blacklisted": False, "last_used_at": None},
     ]
     
-    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), 
-         patch("src.db.key_store.get_api_key_raw", AsyncMock(return_value=b"key1")), 
+    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), \
+         patch("src.db.key_store.get_api_key_raw", AsyncMock(return_value=b"key1")), \
          patch("src.db.key_store.blacklist_key", AsyncMock()):
         
         mock_adapter = AsyncMock()
@@ -62,8 +62,8 @@ async def test_request_with_key_transient_retry():
     
     mock_keys = [{"id": 1, "provider": "gemini", "is_blacklisted": False, "last_used_at": None}]
     
-    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), 
-         patch("src.db.key_store.get_api_key_raw", AsyncMock(return_value=b"key1")), 
+    with patch("src.db.key_store.list_api_keys", AsyncMock(return_value=mock_keys)), \
+         patch("src.db.key_store.get_api_key_raw", AsyncMock(return_value=b"key1")), \
          patch("src.db.key_store.update_key_last_used", AsyncMock()):
         
         mock_adapter = AsyncMock()
