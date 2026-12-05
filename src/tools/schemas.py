@@ -334,14 +334,16 @@ ALL_SCHEMAS: List[ToolSchema] = [
     ToolSchema(
         name="watch_task_logs",
         description=(
-            "Watch a log file for recent entries. Returns the last N lines of the file. "
-            "Use for checking application logs, system logs, or any text file that grows over time."
+            "Watch a log file and return lines appended during the watch window. "
+            "Waits up to `timeout` seconds (5 to 120) for new entries, then returns what arrived. "
+            "Use for application logs, system logs, or any text file that grows over time. "
+            "To read existing content, use read_file or run_shell_command with tail."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "file_path": _str_param("Path to the log file to watch."),
-                "lines": _int_param("Number of lines to return.", default=30),
+                "timeout": _int_param("Seconds to wait for new entries (5 to 120).", default=30),
             },
         },
         required_params=["file_path"],

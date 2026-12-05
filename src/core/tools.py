@@ -187,12 +187,16 @@ class ToolExecutor:
                     timeout=timeout + 5
                 )
             elif tool_name == "watch_task_logs":
+                try:
+                    watch_secs = min(max(int(arguments.get("timeout", 30)), 5), 120)
+                except (TypeError, ValueError):
+                    watch_secs = 30
                 raw = await asyncio.wait_for(
                     tool_fn(
                         arguments.get("file_path", ""),
-                        arguments.get("timeout", "30"),
+                        str(watch_secs),
                     ),
-                    timeout=self.tool_timeout
+                    timeout=watch_secs + 5
                 )
             elif tool_name == "write_file":
                 raw = await asyncio.wait_for(
