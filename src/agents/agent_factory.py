@@ -117,6 +117,7 @@ async def execute_tool(
         arguments=arguments,
         user_id=user_id,
         system_prompt=system_prompt,
+        bubble=bubble,
     )
 
 
@@ -154,7 +155,12 @@ class ConcreteAgent(BaseAgent):
         # Core tools from spec
         base = list(self.spec.tools)
         # Always add memory tools + use_skill
-        extras = ["save_memory", "get_memories", "save_skill", "use_skill", "delegate_task"]
+        extras = ["save_memory", "get_memories", "save_skill", "use_skill"]
+        # Only top-level agents may delegate; sub-agents cannot spawn more.
+        if self.depth < MAX_AGENT_DEPTH - 1:
+            extras.append("delegate_task")
+        else:
+            base = [t for t in base if t != "delegate_task"]
         all_tools = base + [e for e in extras if e not in base]
 
         schemas = get_schemas_for_tools(all_tools)
