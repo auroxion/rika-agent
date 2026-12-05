@@ -11,11 +11,9 @@ No interface-specific imports here. Only pure agent logic.
 from src.core.complexity import classify_complexity
 from src.core.context import ContextBuilder
 from src.core.models import AgentState, AgentStatus, MessageType, ToolCall, ToolResult
-from src.core.orchestrator import Orchestrator
 from src.core.tools import ToolExecutor
 
 __all__ = [
-    "Orchestrator",
     "ContextBuilder",
     "ToolExecutor",
     "AgentState",

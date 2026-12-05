@@ -181,3 +181,21 @@ async def test_front_agent_routing(store):
     assert await fa.handle(1, 10, "status", direct_reply, make_runner) == "status"
     await asyncio.sleep(0.1)
     assert await fa.handle(1, 10, "stop", direct_reply, make_runner) == "stop"
+
+
+async def test_two_workers_run_in_parallel_when_allowed(store):
+    sup = Supervisor(store=store, max_concurrent_per_user=2)
+    started = []
+    gate = asyncio.Event()
+
+    async def run(ctx):
+        started.append(ctx.outcome.goal)
+        await gate.wait()
+
+    a = await sup.submit(1, 10, "a", run)
+    b = await sup.submit(1, 10, "b", run)
+    await asyncio.sleep(0.1)
+    assert sorted(started) == ["a", "b"]
+    gate.set()
+    await sup.wait(a.id)
+    await sup.wait(b.id)
