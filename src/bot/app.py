@@ -220,7 +220,7 @@ async def addkey_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     keys = parse_keys(raw)
     if not keys:
-        allowed = ["gemini", "google", "openrouter", "groq", "anthropic", "openai", "nvidia", "vercel", "g4f"]
+        allowed = ["gemini", "google", "openrouter", "groq", "anthropic", "claude", "openai", "nvidia", "vercel", "g4f"]
         tokens = [t.strip() for t in raw.replace(",", " ").split() if t.strip()]
         i = 0
         while i + 1 < len(tokens):
@@ -1003,6 +1003,10 @@ async def run_orchestration_background(
         "openrouter": getattr(cfg, "openrouter_model", "google/gemini-2.0-flash-001"),
         "gemini": getattr(cfg, "gemini_model", "gemini-2.0-flash"),
         "g4f": getattr(cfg, "g4f_model", "MiniMaxAI/MiniMax-M2.5"),
+        "openai": getattr(cfg, "openai_model", "gpt-4o-mini"),
+        "anthropic": getattr(cfg, "anthropic_model", "claude-sonnet-4-5"),
+        "nvidia": getattr(cfg, "nvidia_model", "meta/llama-3.1-70b-instruct"),
+        "vercel": getattr(cfg, "vercel_model", "openai/gpt-4o-mini"),
     }
     loop_cfg = LoopConfig(
         priorities=cfg.default_provider_priority or ["gemini", "groq", "openrouter"],
@@ -1163,7 +1167,7 @@ async def providers_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     # Keyed providers
     db_keys = await list_api_keys(user_id)
-    for provider in ["gemini", "groq", "openrouter"]:
+    for provider in ["gemini", "groq", "openrouter", "nvidia", "vercel", "openai", "anthropic"]:
         env_key = bool(os.environ.get(f"{provider.upper()}_API_KEY"))
         db_count = sum(1 for k in db_keys if k.get("provider", "").lower() == provider and not k["is_blacklisted"])
         blacklisted = sum(1 for k in db_keys if k.get("provider", "").lower() == provider and k["is_blacklisted"])

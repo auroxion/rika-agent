@@ -10,6 +10,8 @@ DEFAULT_ENDPOINTS = {
     "groq": "https://api.groq.com/openai",
     "openrouter": "https://openrouter.ai",
     "nvidia": "https://integrate.api.nvidia.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
 }
 

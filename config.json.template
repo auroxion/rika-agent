@@ -38,6 +38,8 @@
   "g4f_enabled": false,
   "g4f_model": "MiniMaxAI/MiniMax-M2.5",
 
+  "openai_model": "gpt-4o-mini",
+  "anthropic_model": "claude-sonnet-4-5",
   "nvidia_enabled": false,
   "nvidia_model": "z-ai/glm-5.1",
   "nvidia_auto_detect": true,

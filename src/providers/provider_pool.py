@@ -382,7 +382,9 @@ class ProviderPool:
 
     def _normalize(self, name: str) -> str:
         n = (name or "").lower().strip()
-        return "gemini" if n in ("google", "gemini") else n
+        if n in ("google", "gemini"):
+            return "gemini"
+        return "anthropic" if n in ("claude", "anthropic") else n
 
     def _cap_tools(self, provider: str, tool_schemas: list, reduced: bool = False) -> list:
         """Enforce per-provider tool count cap.
@@ -449,6 +451,12 @@ class ProviderPool:
         if norm == "nvidia":
             from src.providers.nvidia_provider import NvidiaProvider
             return NvidiaProvider(api_key)
+        if norm == "openai":
+            from src.providers.openai_provider import OpenAIProvider
+            return OpenAIProvider(api_key)
+        if norm == "anthropic":
+            from src.providers.anthropic_provider import AnthropicProvider
+            return AnthropicProvider(api_key)
         if norm == "vercel":
             from src.providers.vercel_provider import VercelProvider
             return VercelProvider(api_key)
@@ -461,7 +469,7 @@ class ProviderPool:
         db_keys = await key_store.list_api_keys(user_id)
         
         # Check common providers
-        for provider in ["gemini", "groq", "openrouter", "g4f", "vercel", "nvidia"]:
+        for provider in ["gemini", "groq", "openrouter", "g4f", "vercel", "nvidia", "openai", "anthropic"]:
             # Check env keys
             env_key = os.environ.get(f"{provider.upper()}_API_KEY", "")
             if env_key.strip():

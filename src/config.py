@@ -82,6 +82,10 @@ class Config(BaseModel):
     nvidia_model: str = "meta/llama-3.1-70b-instruct"
     nvidia_auto_detect: bool = True
 
+    # OpenAI and Anthropic (Claude). Used when a key exists; appended last in priority.
+    openai_model: str = "gpt-4o-mini"
+    anthropic_model: str = "claude-sonnet-4-5"
+
     # Vercel Postgres (auto-detected from POSTGRES_URL env var)
     vercel_postgres_enabled: bool = False
     vercel_postgres_pool_min: int = 2
@@ -206,6 +210,9 @@ class Config(BaseModel):
                     "vercel"
                 ] + cfg.default_provider_priority
             cfg.vercel_enabled = True
+        for _p in ("openai", "anthropic"):   # keys come from .env or /addkey; the pool skips providers without keys
+            if _p not in cfg.default_provider_priority:
+                cfg.default_provider_priority = cfg.default_provider_priority + [_p]
         env_name = _os.environ.get("AGENT_NAME", "").strip()
         if env_name:
             cfg.bot_name = env_name

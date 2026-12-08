@@ -38,7 +38,7 @@
 ---
 > **rika-agent** is a privacy first open source agentic system that you can control via Telegram (using a bot) and soon via other interfaces.
  
->v2.1.9 ships JSON-native function calling, provider failover with live countdown UX, a three-level code sandbox, background system monitoring, vision input, file delivery, encrypted memory, and support for Groq / Gemini / OpenRouter / NVIDIA NIM / Vercel AI / G4F — running entirely on your own server, with your data staying yours.
+>v2.1.9 ships JSON-native function calling, provider failover with live countdown UX, a three-level code sandbox, background system monitoring, vision input, file delivery, encrypted memory, and support for Groq / Gemini / OpenRouter / OpenAI / Anthropic / NVIDIA NIM / Vercel AI / G4F — running entirely on your own server, with your data staying yours.
 
 ---
 
@@ -218,6 +218,8 @@ AGENT_NAME=rika       # display name — purely cosmetic
 GEMINI_API_KEY=
 GROQ_API_KEY=
 OPENROUTER_API_KEY=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=    # Claude
 NVIDIA_API_KEY=       # auto-enables NVIDIA NIM when set (nvapi-...)
 VERCEL_API_KEY=       # Vercel AI Gateway — also set VERCEL=1
 VERCEL=1
@@ -255,6 +257,8 @@ KV_REST_API_TOKEN=
   "g4f_enabled": false,
   "g4f_model": "MiniMaxAI/MiniMax-M2.5",
 
+  "openai_model": "gpt-4o-mini",
+  "anthropic_model": "claude-sonnet-4-5",
   "nvidia_enabled": false,
   "nvidia_model": "z-ai/glm-5.1",
   "nvidia_auto_detect": true,
@@ -296,6 +300,8 @@ $EDITOR soul.md
 | **Gemini** | Yes (generous) | Best multimodal, 1M context, native vision |
 | **Groq** | Yes | Fastest inference — llama3.3-70b, mixtral |
 | **OpenRouter** | Pay-per-token | 200+ models including GPT-4o, Claude 3.5 |
+| **OpenAI** | Pay-per-token | Official API (Chat Completions), default gpt-4o-mini |
+| **Anthropic (Claude)** | Pay-per-token | Native Messages API, default claude-sonnet-4-5 |
 | **NVIDIA NIM** | Free credits | nemotron-4-340b, llama-3.1-70b, mixtral-8x7b, gemma-7b |
 | **Vercel AI** | Pay-per-token | AI Gateway with automatic provider routing |
 
@@ -304,6 +310,8 @@ Add any key via `/addkey` in Telegram:
 /addkey groq:"gsk_..."
 /addkey gemini:"AIza..."
 /addkey nvidia:"nvapi-..."
+/addkey openai:"sk-..."
+/addkey anthropic:"sk-ant-..."
 /addkey openrouter:"sk-or-..."
 /addkey vercel:"..."
 ```
@@ -319,6 +327,8 @@ Every provider reads `<PROVIDER>_BASE_URL` from `.env`. Empty or unset means the
 | `GEMINI_BASE_URL` | Google's default |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai` |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai` |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` |
 | `VERCEL_BASE_URL` | `https://ai-gateway.vercel.sh/v1` (old `VERCEL_GATEWAY_URL` still works) |
 
@@ -397,7 +407,7 @@ The setup wizard detects your environment and recommends the highest available l
 |---|---|
 | `/start` | Initialize the bot |
 | `/help` | Full command list |
-| `/addkey provider:"key"` | Add an API key (groq, gemini, openrouter, nvidia, vercel) |
+| `/addkey provider:"key"` | Add an API key (groq, gemini, openrouter, nvidia, vercel, openai, anthropic) |
 | `/status` | Keys, model, active agents, vector store state |
 | `/providers` | Provider connectivity |
 | `/stop` | Cancel the currently running task or countdown |
@@ -440,7 +450,7 @@ BackgroundAgentManager (singleton)
 └── WakeProcessor task     (1 LLM call per fired signal)
 
 ProviderPool (singleton)
-├── Keyed:    Gemini · Groq · OpenRouter · NVIDIA NIM · Vercel AI
+├── Keyed:    Gemini · Groq · OpenRouter · OpenAI · Anthropic · NVIDIA NIM · Vercel AI
 └── Keyless:  G4F
 
 Storage

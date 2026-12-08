@@ -15,6 +15,10 @@ def make(name):
         from src.providers.groq_provider import GroqProvider as P
     elif name == "openrouter":
         from src.providers.openrouter_provider import OpenRouterProvider as P
+    elif name == "openai":
+        from src.providers.openai_provider import OpenAIProvider as P
+    elif name == "anthropic":
+        from src.providers.anthropic_provider import AnthropicProvider as P
     elif name == "nvidia":
         from src.providers.nvidia_provider import NvidiaProvider as P
     else:
@@ -22,7 +26,7 @@ def make(name):
     return P("k")
 
 
-@pytest.mark.parametrize("name", ["groq", "openrouter", "nvidia", "vercel"])
+@pytest.mark.parametrize("name", ["groq", "openrouter", "nvidia", "vercel", "openai", "anthropic"])
 def test_default_and_custom(name, monkeypatch):
     assert make(name).base_url == DEFAULT_ENDPOINTS[name]
     monkeypatch.setenv(f"{name.upper()}_BASE_URL", "")
