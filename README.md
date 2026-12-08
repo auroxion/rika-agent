@@ -318,6 +318,15 @@ Add any key via `/addkey` in Telegram:
 
 Multiple keys per provider — the pool rotates automatically on rate limits or quota exhaustion. If all providers fail, rika shows a 30-second live countdown with Stop and Retry now buttons rather than giving up.
 
+### Model and order from the setup script
+
+`scripts/bot_setup.sh` asks per provider for the key (hidden), an optional model name and an optional endpoint, then asks in which order the providers are tried. Everything lands in `.env`:
+
+| Variable | Meaning |
+|---|---|
+| `<PROVIDER>_MODEL` | Model for that provider (e.g. `GROQ_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`). Empty = default from `config.json`. |
+| `PROVIDER_PRIORITY` | Comma-separated order, e.g. `groq,openai,anthropic`. Empty = `default_provider_priority`. |
+
 ### Custom endpoints
 
 Every provider reads `<PROVIDER>_BASE_URL` from `.env`. Empty or unset means the default endpoint. The setup wizard asks for it per provider.
