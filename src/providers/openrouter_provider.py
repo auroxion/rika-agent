@@ -6,13 +6,15 @@ from typing import Any, AsyncGenerator, Dict, List
 from src.providers.base_provider import (BaseProvider, ProviderAuthError, ProviderQuotaError,
                                           ProviderTransientError, StructuredResponse)
 from src.utils.logger import logger
+from src.providers.endpoints import endpoint
+
 
 class OpenRouterProvider(BaseProvider):
     SUPPORTS_FUNCTION_CALLING = True
 
     def __init__(self, api_key: str, provider_name: str = "openrouter"):
         super().__init__(api_key, provider_name)
-        self.base_url = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai")
+        self.base_url = endpoint("openrouter")
 
     def _headers(self) -> dict:
         return {

@@ -1,6 +1,6 @@
 """Tool schemas — JSON Schema definitions for every tool.
 
-Used by providers that support function calling (Groq, OpenRouter, Ollama,
+Used by providers that support function calling (Groq, OpenRouter,
 Gemini) to produce structured tool calls instead of free-text "TOOL: ..." output.
 
 Each schema has:
@@ -9,7 +9,7 @@ Each schema has:
   - parameters: JSON Schema object (OpenAI function-calling format)
 
 Providers convert these to their native format:
-  - OpenAI-compatible (Groq, OpenRouter, Ollama): used as-is
+  - OpenAI-compatible (Groq, OpenRouter): used as-is
   - Gemini: converted via to_gemini_declaration()
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ class ToolSchema:
         return params
 
     def to_openai(self, strip_enum: bool = False) -> Dict[str, Any]:
-        """OpenAI / Groq / OpenRouter / Ollama function calling format."""
+        """OpenAI / Groq / OpenRouter function calling format."""
         params = dict(self.parameters)
         if self.required_params:
             params["required"] = self.required_params

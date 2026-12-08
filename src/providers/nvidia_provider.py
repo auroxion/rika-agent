@@ -28,6 +28,7 @@ from src.providers.base_provider import (
     StructuredResponse,
 )
 from src.utils.logger import logger
+from src.providers.endpoints import endpoint
 
 
 class NvidiaProvider(BaseProvider):
@@ -46,9 +47,7 @@ class NvidiaProvider(BaseProvider):
 
     def __init__(self, api_key: str, provider_name: str = "nvidia"):
         super().__init__(api_key, provider_name)
-        self.base_url = os.environ.get(
-            "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"
-        ).rstrip("/")
+        self.base_url = endpoint("nvidia")
 
     def _headers(self) -> Dict[str, str]:
         return {

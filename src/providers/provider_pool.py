@@ -14,7 +14,7 @@ from src.utils.logger import logger
 
 _VIRTUAL_KEY_USAGE: Dict[str, datetime] = {}
 _MAX_TRANSIENT_PER_KEY = 3
-_KEYLESS_PROVIDERS = frozenset({"ollama", "g4f"})
+_KEYLESS_PROVIDERS = frozenset({"g4f"})
 
 _pool_instance: Optional["ProviderPool"] = None
 
@@ -443,9 +443,6 @@ class ProviderPool:
         if norm == "groq":
             from src.providers.groq_provider import GroqProvider
             return GroqProvider(api_key)
-        if norm == "ollama":
-            from src.providers.ollama_provider import OllamaProvider
-            return OllamaProvider()
         if norm == "g4f":
             from src.providers.g4f_provider import G4FProvider
             return G4FProvider()
@@ -464,7 +461,7 @@ class ProviderPool:
         db_keys = await key_store.list_api_keys(user_id)
         
         # Check common providers
-        for provider in ["gemini", "groq", "openrouter", "ollama", "g4f", "vercel", "nvidia"]:
+        for provider in ["gemini", "groq", "openrouter", "g4f", "vercel", "nvidia"]:
             # Check env keys
             env_key = os.environ.get(f"{provider.upper()}_API_KEY", "")
             if env_key.strip():

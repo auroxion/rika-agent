@@ -24,6 +24,91 @@ require_cmd() {
     fi
 }
 
+# ── Provider helpers ──────────────────────────────────────────────────────────
+# Each entry: id|label|key env var|where to get a key
+PROVIDERS=(
+    "gemini|Gemini|GEMINI_API_KEY|aistudio.google.com"
+    "groq|Groq|GROQ_API_KEY|console.groq.com"
+    "openrouter|OpenRouter|OPENROUTER_API_KEY|openrouter.ai"
+    "nvidia|NVIDIA NIM|NVIDIA_API_KEY|build.nvidia.com"
+    "vercel|Vercel AI Gateway|VERCEL_API_KEY|vercel.com/ai"
+)
+
+# Replace or add KEY="value" in .env without leaving duplicates.
+set_env() {
+    local key="$1" val="$2" tmp
+    tmp=$(mktemp)
+    { grep -v "^${key}=" .env 2>/dev/null || true; } > "$tmp"
+    printf '%s="%s"\n' "$key" "$val" >> "$tmp"
+    mv "$tmp" .env
+    chmod 600 .env
+}
+
+unset_env() {
+    local tmp
+    tmp=$(mktemp)
+    { grep -v "^${1}=" .env 2>/dev/null || true; } > "$tmp"
+    mv "$tmp" .env
+    chmod 600 .env
+}
+
+# Accept only http(s) URLs with no spaces or quotes (the value goes into .env).
+valid_url() { [[ "$1" =~ ^https?://[^[:space:]\"\'\\]+$ ]]; }
+
+configure_provider() {
+    local id="$1" label="$2" keyvar="$3" site="$4" key url urlvar
+    urlvar="$(echo "$id" | tr '[:lower:]' '[:upper:]')_BASE_URL"
+    echo ""
+    say "${W}${label}${NC}  (key from ${site})"
+    ask "API key (Enter to skip the key):"; read -rs key; echo ""
+    if [ -n "$key" ]; then
+        set_env "$keyvar" "$key"
+        [ "$id" = "vercel" ] && set_env "VERCEL" "1"
+        ok "Key saved"
+    else
+        info "No key set"
+    fi
+    while true; do
+        ask "Custom endpoint URL (leave empty for the default endpoint):"; read -r url
+        if [ -z "$url" ]; then
+            unset_env "$urlvar"
+            info "Using the default endpoint"
+            break
+        elif valid_url "$url"; then
+            set_env "$urlvar" "${url%/}"
+            ok "Endpoint set: ${url%/}"
+            break
+        else
+            warn "Not a valid http(s) URL (no spaces or quotes). Try again, or leave empty."
+        fi
+    done
+}
+
+provider_menu() {
+    local choice entry more i
+    while true; do
+        echo ""
+        say "Which provider do you want to configure?"
+        i=1
+        for entry in "${PROVIDERS[@]}"; do
+            IFS='|' read -r _ label _ _ <<< "$entry"
+            say "  ${W}${i}${NC}) ${label}"
+            i=$((i + 1))
+        done
+        ask "Number [1-${#PROVIDERS[@]}]:"; read -r choice
+        if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#PROVIDERS[@]}" ]; then
+            entry="${PROVIDERS[$((choice - 1))]}"
+            IFS='|' read -r pid plabel pkeyvar psite <<< "$entry"
+            configure_provider "$pid" "$plabel" "$pkeyvar" "$psite"
+        else
+            warn "Please enter a number from 1 to ${#PROVIDERS[@]}."
+            continue
+        fi
+        ask "Add another provider? [y/N]:"; read -r more
+        [[ "$more" =~ ^[Yy]$ ]] || break
+    done
+}
+
 clear
 echo ""
 echo -e "  ${C}╔════════════════════════════════════╗${NC}"
@@ -39,11 +124,14 @@ PY=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.
 MAJ=$(echo "$PY" | cut -d. -f1); MIN=$(echo "$PY" | cut -d. -f2)
 [[ "$MAJ" -lt 3 || ( "$MAJ" -eq 3 && "$MIN" -lt 12 ) ]] && { err "Python 3.12+ required. Got $PY"; exit 1; }
 ok "Python $PY"
-check_cmd git && ok "git" || warn "git not found (optional)"
+if check_cmd git; then ok "git"; else warn "git not found (optional)"; fi
 DOCKER_OK=false
-check_cmd docker && docker info &>/dev/null 2>&1 && DOCKER_OK=true \
-    && ok "Docker (available for sandbox level 2)" \
-    || info "Docker not found or not running"
+if check_cmd docker && docker info &>/dev/null; then
+    DOCKER_OK=true
+    ok "Docker (available for sandbox level 2)"
+else
+    info "Docker not found or not running"
+fi
 
 # ── Virtualenv ─────────────────────────────────────────────────────────────────
 header "Python environment"
@@ -53,6 +141,7 @@ if [ ! -d ".venv" ]; then
 else
     ok ".venv already exists"
 fi
+# shellcheck source=/dev/null
 source .venv/bin/activate
 info "Installing dependencies..."
 pip install --quiet --upgrade pip
@@ -78,7 +167,7 @@ if [ "$SKIP_ENV" -eq 0 ]; then
 
     echo ""
     say "Your Telegram user ID (message ${C}@userinfobot${NC} to find it):"
-    ask "Your Telegram ID (required for single-user auth):"; read -r OWNER_ID
+    ask "Your Telegram ID (required, the bot will not start without it):"; read -r OWNER_ID
     [[ -z "$OWNER_ID" ]] && warn "No owner ID set. The bot will refuse to start. Add OWNER_USER_ID to .env (or RIKA_ALLOW_OPEN=1 for local development only)."
 
     echo ""
@@ -99,28 +188,6 @@ if [ "$SKIP_ENV" -eq 0 ]; then
     ok ".env created (encryption key auto-generated)"
 
     echo ""
-    header "Provider API keys"
-    say "Press Enter to skip any. You can add them later with /addkey."
-    say "At least one key is required to use the agent."
-    echo ""
-    ask "Gemini   (aistudio.google.com):";         read -r GK
-    ask "Groq     (console.groq.com):";            read -r GROQK
-    ask "OpenRouter (openrouter.ai):";             read -r ORK
-    ask "NVIDIA NIM (build.nvidia.com):";          read -r NVIDIAK
-    ask "Vercel AI Gateway (vercel.com/ai):";      read -r VERCELK
-
-    [ -n "$GK" ]      && echo "GEMINI_API_KEY=\"$GK\""           >> .env
-    [ -n "$GROQK" ]   && echo "GROQ_API_KEY=\"$GROQK\""          >> .env
-    [ -n "$ORK" ]     && echo "OPENROUTER_API_KEY=\"$ORK\""      >> .env
-    [ -n "$NVIDIAK" ] && echo "NVIDIA_API_KEY=\"$NVIDIAK\""      >> .env
-    [ -n "$VERCELK" ] && {
-        echo "VERCEL_API_KEY=\"$VERCELK\""                       >> .env
-        echo "VERCEL=1"                                           >> .env
-    }
-
-    ok "Provider keys saved"
-
-    echo ""
     header "Optional: Postgres backend"
     say "By default rika uses SQLite. Set a POSTGRES_URL to use Postgres instead."
     say "Required for Vercel / Railway / Render deployments."
@@ -135,6 +202,16 @@ if [ "$SKIP_ENV" -eq 0 ]; then
         info "Using SQLite (default)"
     fi
 fi
+
+# ── Providers ─────────────────────────────────────────────────────────────────
+header "AI providers"
+say "Pick a provider, enter its key and an optional custom endpoint (for a proxy or"
+say "a self-hosted compatible server). You can add more providers, or use /addkey later."
+touch .env
+chmod 600 .env
+ask "Configure a provider now? [Y/n]:"; read -r DO_PROV
+[[ "$DO_PROV" =~ ^[Nn]$ ]] || provider_menu
+
 
 # ── soul.md ───────────────────────────────────────────────────────────────────
 header "Agent identity — soul.md"
@@ -182,32 +259,11 @@ ok "Sandbox level $SB_LEVEL configured"
 
 if [ "$SB_LEVEL" -eq 2 ] && $DOCKER_OK; then
     info "Pre-pulling Docker image python:3.12-slim..."
-    docker pull python:3.12-slim -q && ok "Docker image ready" \
-        || warn "Docker pull failed — will pull on first run"
-fi
-
-# ── Ollama (optional) ─────────────────────────────────────────────────────────
-header "Local LLM — Ollama (optional)"
-say "Use local models (llama3, mistral, qwen, etc.) for free."
-say "Install from ${C}https://ollama.com${NC} then run: ollama pull llama3.2"
-echo ""
-ask "Enable Ollama? [y/N]:"; read -r OL_EN
-if [[ "$OL_EN" =~ ^[Yy]$ ]]; then
-    ask "Ollama URL [http://localhost:11434]:"; read -r OL_URL
-    OL_URL="${OL_URL:-http://localhost:11434}"
-    ask "Default model [llama3.2]:"; read -r OL_MODEL
-    OL_MODEL="${OL_MODEL:-llama3.2}"
-    python3 - <<PYEOF
-import json, os
-c = json.load(open("config.json")) if os.path.exists("config.json") else {}
-c["ollama_enabled"] = True
-c["ollama_base_url"] = "$OL_URL"
-c["ollama_default_model"] = "$OL_MODEL"
-json.dump(c, open("config.json", "w"), indent=2)
-PYEOF
-    ok "Ollama enabled: $OL_URL ($OL_MODEL)"
-else
-    info "Ollama skipped"
+    if docker pull python:3.12-slim -q; then
+        ok "Docker image ready"
+    else
+        warn "Docker pull failed — will pull on first run"
+    fi
 fi
 
 # ── G4F (optional) ────────────────────────────────────────────────────────────
@@ -267,184 +323,4 @@ echo ""
 say "Add more API keys any time:"
 say "  ${C}/addkey groq:\"gsk_...\"${NC}"
 say "  ${C}/addkey nvidia:\"nvapi-...\"${NC}"
-echo ""
-
-PY=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-MAJ=$(echo "$PY" | cut -d. -f1); MIN=$(echo "$PY" | cut -d. -f2)
-[[ "$MAJ" -lt 3 || ( "$MAJ" -eq 3 && "$MIN" -lt 12 ) ]] && { err "Python 3.12+ required. Got $PY"; exit 1; }
-ok "Python $PY"
-check_cmd git && ok "git" || warn "git not found (optional)"
-DOCKER_OK=false; check_cmd docker && docker info &>/dev/null 2>&1 && DOCKER_OK=true && ok "Docker (available for sandbox level 2)" || info "Docker not found or not running"
-
-# ── Virtualenv ────────────────────────────────────────────────────────────────
-header "Python environment"
-if [ ! -d ".venv" ]; then
-    info "Creating .venv..."
-    python3 -m venv .venv; ok "Created .venv"
-else 
- echo ".venv already exists"; fi
-source .venv/bin/activate
-info "Installing dependencies..."
-pip install --quiet --upgrade pip
-pip install --quiet -r requirements.txt
-ok "Dependencies installed"
-
-# ── .env ─────────────────────────────────────────────────────────────────────
-header "Configuration — .env"
-SKIP_ENV=0
-if [ -f ".env" ]; then
-    warn ".env already exists."
-    ask "Reconfigure it? [y/N]"; read -r RE; [[ "$RE" =~ ^[Yy]$ ]] || SKIP_ENV=1
-fi
-
-if [ "$SKIP_ENV" -eq 0 ]; then
-    echo ""
-    say "Get a bot token from ${C}@BotFather${NC} on Telegram:"
-    say "  /newbot → follow prompts → copy the token"
-    echo ""
-    ask "Telegram bot token:"; read -r BOT_TOKEN
-    [[ -z "$BOT_TOKEN" ]] && { err "Token required."; exit 1; }
-
-    echo ""
-    say "Your Telegram user ID (message ${C}@userinfobot${NC} to find it):"
-    ask "Your Telegram ID (required, the bot will not start without it):"; read -r OWNER_ID
-
-    echo ""
-    say "Give your agent a name! (optional, press Enter for default)"
-    say "  Examples: lain, rei, Rika, aria, cipher"
-    ask "Agent name:"; read -r AGENT_NAME
-    AGENT_NAME="${AGENT_NAME:-}"
-
-    ENC_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-
-    {
-        echo "TELEGRAM_BOT_TOKEN=\"$BOT_TOKEN\""
-        echo "BOT_ENCRYPTION_KEY=\"$ENC_KEY\""
-        echo "DATABASE_PATH=./data/rk.db"
-        [ -n "$OWNER_ID" ] && echo "OWNER_USER_ID=\"$OWNER_ID\""
-        [ -n "$AGENT_NAME" ] && echo "AGENT_NAME=\"$AGENT_NAME\""
-        echo "LOG_LEVEL=info"
-    } > .env
-    ok ".env created (encryption key auto-generated)"
-
-    echo ""
-    header "Provider API keys"
-    say "Press Enter to skip any. You can add them later with /addkey."
-    echo ""
-    ask "Gemini (aistudio.google.com):";   read -r GK
-    ask "Groq (console.groq.com):";        read -r GROQK
-    ask "OpenRouter (openrouter.ai):";     read -r ORK
-
-    [ -n "$GK" ]    && echo "GEMINI_API_KEY=\"$GK\""        >> .env
-    [ -n "$GROQK" ] && echo "GROQ_API_KEY=\"$GROQK\""       >> .env
-    [ -n "$ORK" ]   && echo "OPENROUTER_API_KEY=\"$ORK\""   >> .env
-    ok "Provider keys saved"
-fi
-
-# ── soul.md ───────────────────────────────────────────────────────────────────
-header "Agent identity — soul.md"
-if [ ! -f "soul.md" ]; then
-    cp soul.md.template soul.md; ok "soul.md created from template"
-    say "Edit ${C}soul.md${NC} to customize the agent's personality."
-else
- echo "soul.md exists"; fi
-
-# ── Sandbox setup ─────────────────────────────────────────────────────────────
-header "Code execution sandbox"
-say "The sandbox controls how safely the agent runs Python code."
-say ""
-say "  ${W}Level 0${NC} — RestrictedPython   — in-process, no file/network access"
-say "  ${W}Level 1${NC} — Process + ulimit   — real Python, resource-limited   ${G}(recommended)${NC}"
-say "  ${W}Level 2${NC} — Docker             — full isolation, max security     ${C}(best if Docker available)${NC}"
-echo ""
-
-BEST_LEVEL=0
-if $DOCKER_OK; then
-    BEST_LEVEL=2
-    say "  Docker is available — ${C}Level 2 recommended${NC}"
-elif python3 -c "import platform; exit(0 if platform.system() in ('Linux','Darwin') else 1)" 2>/dev/null; then
-    BEST_LEVEL=1
-    say "  Linux/macOS detected — ${C}Level 1 recommended${NC}"
-else
-    say "  Windows detected — ${C}Level 0 recommended${NC}"
-fi
-echo ""
-ask "Sandbox level [0/1/2, Enter for $BEST_LEVEL]:"; read -r SB_INPUT
-SB_LEVEL="${SB_INPUT:-$BEST_LEVEL}"
-[[ "$SB_LEVEL" =~ ^[012]$ ]] || SB_LEVEL="$BEST_LEVEL"
-
-# Write sandbox_level to config.json
-if [ -f "config.json" ]; then
-    python3 -c "
-import json; c=json.load(open('config.json'))
-c['sandbox_level']=$SB_LEVEL
-json.dump(c,open('config.json','w'),indent=2)
-print('sandbox_level set to $SB_LEVEL')
-"
-else
-    echo "{\"sandbox_level\": $SB_LEVEL}" > config.json
-    ok "config.json created with sandbox_level=$SB_LEVEL"
-fi
-ok "Sandbox level $SB_LEVEL configured"
-
-if [ "$SB_LEVEL" -eq 2 ] && $DOCKER_OK; then
-    info "Pre-pulling Docker image python:3.12-slim..."
-    docker pull python:3.12-slim -q && ok "Docker image ready" || warn "Docker pull failed — will pull on first run"
-fi
-
-# ── Ollama (optional) ─────────────────────────────────────────────────────────
-header "Local LLM — Ollama (optional)"
-say "Ollama lets the agent use local models (llama3, mistral, etc.) for free."
-say "Install from ${C}https://ollama.com${NC} then run: ollama pull llama3.2"
-echo ""
-ask "Enable Ollama integration? [y/N]:"; read -r OL_EN
-if [[ "$OL_EN" =~ ^[Yy]$ ]]; then
-    ask "Ollama URL [http://localhost:11434]:"; read -r OL_URL
-    OL_URL="${OL_URL:-http://localhost:11434}"
-    ask "Default model [llama3.2]:"; read -r OL_MODEL
-    OL_MODEL="${OL_MODEL:-llama3.2}"
-    python3 -c "
-import json; c=json.load(open('config.json'))
-c['ollama_enabled']=True; c['ollama_base_url']='$OL_URL'; c['ollama_default_model']='$OL_MODEL'
-json.dump(c,open('config.json','w'),indent=2)
-"
-    ok "Ollama enabled: $OL_URL ($OL_MODEL)"
-else
- info "Ollama skipped"; fi
-
-# ── G4F (optional) ───────────────────────────────────────────────────────────
-header "Free providers — G4F (optional)"
-say "G4F provides free access to GPT-4, Claude, etc. via reverse-engineered APIs."
-warn "G4F is unstable and may break without notice. Use as a last-resort fallback."
-echo ""
-ask "Install and enable G4F? [y/N]:"; read -r G4F_EN
-if [[ "$G4F_EN" =~ ^[Yy]$ ]]; then
-    info "Installing g4f..."
-    pip install --quiet g4f
-    python3 -c "import json; c=json.load(open('config.json')); c['g4f_enabled']=True; json.dump(c,open('config.json','w'),indent=2)"
-    ok "G4F installed and enabled"
-else
- info "G4F skipped"; fi
-
-# ── Database ──────────────────────────────────────────────────────────────────
-header "Database"
-mkdir -p data
-info "Running migrations..."
-python3 -m src.db.migrate && ok "Database ready"
-
-# ── Workspace ─────────────────────────────────────────────────────────────────
-mkdir -p "$HOME/.Rika-Workspace"
-ok "Agent workspace: $HOME/.Rika-Workspace"
-
-# ── Done ──────────────────────────────────────────────────────────────────────
-echo ""
-echo -e "  ${G}╔══════════════════════════════════════════╗${NC}"
-echo -e "  ${G}║            Setup complete!               ║${NC}"
-echo -e "  ${G}╚══════════════════════════════════════════╝${NC}"
-echo ""
-say "Start the bot:"
-say "  ${C}bash scripts/start.sh${NC}"
-echo ""
-say "With Docker:"
-say "  ${C}docker compose up -d${NC}"
 echo ""
