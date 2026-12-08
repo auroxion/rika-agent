@@ -22,7 +22,7 @@
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?style=flat-square&logo=docker&logoColor=white)](docker-compose.yml)
 [![SQLite](https://img.shields.io/badge/Storage-SQLite_%2F_Postgres-003B57?style=flat-square&logo=sqlite&logoColor=white)](#architecture)
 [![Security](https://img.shields.io/badge/Keys-AES--256--GCM-dc2626?style=flat-square&logo=keepassxc&logoColor=white)](#security)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/piratheon/rika-agent)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/auroxion/rika-agent)
 
 **Online Providers:**
 
@@ -176,7 +176,7 @@ No copy-paste. No switching tabs. It just does it.
 **Requirements:** Python 3.12+, Telegram bot token from [@BotFather](https://t.me/BotFather)
 
 ```bash
-git clone https://github.com/piratheon/rika-agent
+git clone https://github.com/auroxion/rika-agent
 cd rika-agent
 bash scripts/bot_setup.sh
 ```
@@ -566,6 +566,6 @@ Issues and PRs welcome. For security issues, open a private issue rather than di
 
 <div align="center">
 
-Built in Zagora, Morocco, by [piratheon](https://github.com/piratheon) — inspired by the works of [Lain](https://lainchan.org/), [Rei](https://www.reddit.com/r/ReiAyanami/), and countless cyberpunk dreamers xD!
+Built in Zagora, Morocco, by [auroxion](https://github.com/auroxion) — inspired by the works of [Lain](https://lainchan.org/), [Rei](https://www.reddit.com/r/ReiAyanami/), and countless cyberpunk dreamers xD!
 
 </div>
