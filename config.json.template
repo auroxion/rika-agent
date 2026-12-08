@@ -34,10 +34,6 @@
   "openrouter_model": "google/gemini-2.0-flash-001",
   "gemini_model": "gemini-2.0-flash",
 
-  "ollama_enabled": false,
-  "ollama_base_url": "http://localhost:11434",
-  "ollama_default_model": "llama3.2",
-  "ollama_model": "llama3.2",
 
   "g4f_enabled": false,
   "g4f_model": "MiniMaxAI/MiniMax-M2.5",

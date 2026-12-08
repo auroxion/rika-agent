@@ -21,8 +21,6 @@ RestrictedPython
 beautifulsoup4
 lxml
 
-# Optional: Local LLM (no install needed for Ollama — it's HTTP-based)
-# Ollama itself runs as a separate process: https://ollama.com
 
 # Optional: Free providers (uncomment to enable)
 g4f

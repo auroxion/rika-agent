@@ -65,7 +65,6 @@ class Orchestrator:
             "groq": getattr(self.config, "groq_model", "llama-3.3-70b-versatile"),
             "openrouter": getattr(self.config, "openrouter_model", "google/gemini-2.0-flash-001"),
             "gemini": getattr(self.config, "gemini_model", "gemini-2.0-flash"),
-            "ollama": getattr(self.config, "ollama_model", "llama3.2"),
             "g4f": getattr(self.config, "g4f_model", "MiniMaxAI/MiniMax-M2.5"),
         }
     

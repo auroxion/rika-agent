@@ -14,6 +14,7 @@ try:
 except ImportError:
     HAS_GENAI = False
 
+from src.providers.endpoints import custom_endpoint
 _DEFAULT = "gemini-2.0-flash"
 
 def _part_text(text: str):
@@ -59,6 +60,9 @@ class GeminiProvider(BaseProvider):
 
     def _client(self):
         if not HAS_GENAI: raise ProviderTransientError("google-genai not installed")
+        url = custom_endpoint("gemini")
+        if url:
+            return genai.Client(api_key=self.api_key, http_options=types.HttpOptions(base_url=url))
         return genai.Client(api_key=self.api_key)
 
     def _loop(self):

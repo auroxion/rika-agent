@@ -244,7 +244,6 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/wakelog — Recent wake events\n\n"
         "To add API keys, send a message with provider:key pairs:\n"
         "<code>openrouter:\"sk-...\"  groq:\"gsk_...\"  google:AIza...</code>\n"
-        "For Ollama (local): enable in config.json, no key needed.\n"
         "For G4F (free): pip install g4f, then enable in config.json.\n\n"
         "<b>Command security:</b> dangerous commands are blocked automatically.\n"
         "Prefix with <code>CONFIRM: </code> to override a warning-level block."
@@ -267,7 +266,7 @@ async def addkey_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     keys = parse_keys(raw)
     if not keys:
-        allowed = ["gemini", "google", "openrouter", "groq", "anthropic", "openai", "nvidia", "vercel", "ollama", "g4f"]
+        allowed = ["gemini", "google", "openrouter", "groq", "anthropic", "openai", "nvidia", "vercel", "g4f"]
         tokens = [t.strip() for t in raw.replace(",", " ").split() if t.strip()]
         i = 0
         while i + 1 < len(tokens):
@@ -1411,7 +1410,6 @@ async def run_orchestration_background(
                 "groq": getattr(cfg, "groq_model", "llama-3.3-70b-versatile"),
                 "openrouter": getattr(cfg, "openrouter_model", "google/gemini-2.0-flash-001"),
                 "gemini": getattr(cfg, "gemini_model", "gemini-2.0-flash"),
-                "ollama": getattr(cfg, "ollama_model", "llama3.2"),
                 "g4f": getattr(cfg, "g4f_model", "MiniMaxAI/MiniMax-M2.5"),
             }
 
@@ -1750,18 +1748,6 @@ async def providers_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if blacklisted: status += f", {blacklisted} blacklisted"
         if db_count == 0 and not env_key: status = "no keys"
         lines.append(f"  {provider}: {status}")
-
-    # Ollama
-    if cfg.ollama_enabled:
-        try:
-            from src.providers.ollama_provider import OllamaProvider
-            op = OllamaProvider()
-            models = await op.list_models()
-            lines.append(f"  ollama: {len(models)} model(s) — {', '.join(models[:3])}" + ("..." if len(models) > 3 else ""))
-        except Exception as exc:
-            lines.append(f"  ollama: unreachable ({exc})")
-    else:
-        lines.append("  ollama: disabled (set ollama_enabled: true in config.json)")
 
     # G4F
     if cfg.g4f_enabled:

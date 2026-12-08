@@ -9,6 +9,8 @@ from src.utils.logger import logger
 
 _DEFAULT_MODEL = "llama-3.3-70b-versatile"
 _VISION_MODEL  = "llama-3.2-11b-vision-preview"
+from src.providers.endpoints import endpoint
+
 
 class GroqToolUseFailedError(Exception):
     """Groq rejected the tool schema (too many tools / malformed generation).
@@ -23,7 +25,7 @@ class GroqProvider(BaseProvider):
 
     def __init__(self, api_key: str, provider_name: str = "groq"):
         super().__init__(api_key, provider_name)
-        self.base_url = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai")
+        self.base_url = endpoint("groq")
 
     def _fix_model(self, payload: dict) -> dict:
         model = payload.get("model", "")

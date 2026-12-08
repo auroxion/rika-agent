@@ -38,7 +38,7 @@
 ---
 > **rika-agent** is a privacy first open source agentic system that you can control via Telegram (using a bot) and soon via other interfaces.
  
->v2.1.9 ships JSON-native function calling, provider failover with live countdown UX, a three-level code sandbox, background system monitoring, vision input, file delivery, encrypted memory, and support for Groq / Gemini / OpenRouter / NVIDIA NIM / Vercel AI / Ollama / G4F — running entirely on your own server, with your data staying yours.
+>v2.1.9 ships JSON-native function calling, provider failover with live countdown UX, a three-level code sandbox, background system monitoring, vision input, file delivery, encrypted memory, and support for Groq / Gemini / OpenRouter / NVIDIA NIM / Vercel AI / G4F — running entirely on your own server, with your data staying yours.
 
 ---
 
@@ -80,7 +80,6 @@ No copy-paste. No switching tabs. It just does it.
 
 **Providers**
 - Gemini, Groq, OpenRouter, NVIDIA NIM, Vercel AI — key rotation with LRU selection
-- Ollama — local models, zero cost, zero data egress
 - G4F — free endpoints (GPT-4o, Llama), no key needed
 - Live 30s countdown with **Stop / Retry now** buttons when all providers fail
 - Blacklist + quota-reset scheduling per provider
@@ -182,7 +181,7 @@ cd rika-agent
 bash scripts/bot_setup.sh
 ```
 
-The setup wizard handles everything: bot token, owner Telegram ID, agent name, provider keys, sandbox level detection, optional Ollama/G4F/NVIDIA/Vercel configuration, and database migration. When done:
+The setup wizard handles everything: bot token, owner Telegram ID, agent name, provider keys, sandbox level detection, per-provider custom endpoints, optional G4F, and, and database migration. When done:
 
 ```bash
 bash scripts/start.sh
@@ -251,9 +250,6 @@ KV_REST_API_TOKEN=
   "provider_max_retries": 2,
   "provider_retry_delay": 2.0,
 
-  "ollama_enabled": false,
-  "ollama_base_url": "http://localhost:11434",
-  "ollama_default_model": "llama3.2",
 
   "g4f_enabled": false,
   "g4f_model": "MiniMaxAI/MiniMax-M2.5",
@@ -274,7 +270,6 @@ KV_REST_API_TOKEN=
   "groq_model": "llama-3.3-70b-versatile",
   "openrouter_model": "google/gemini-2.0-flash-001",
   "gemini_model": "gemini-2.0-flash",
-  "ollama_model": "llama3.2"
 }
 ```
 
@@ -314,29 +309,19 @@ Add any key via `/addkey` in Telegram:
 
 Multiple keys per provider — the pool rotates automatically on rate limits or quota exhaustion. If all providers fail, rika shows a 30-second live countdown with Stop and Retry now buttons rather than giving up.
 
-### Ollama & G4F
+### Custom endpoints
 
-<details>
-<summary><b>Ollama — local inference, zero cost, data never leaves your machine</b></summary>
+Every provider reads `<PROVIDER>_BASE_URL` from `.env`. Empty or unset means the default endpoint. The setup wizard asks for it per provider.
 
-```bash
-# Install: https://ollama.com
-ollama pull llama3.2
-ollama serve
-```
+| Variable | Default |
+|---|---|
+| `GEMINI_BASE_URL` | Google's default |
+| `GROQ_BASE_URL` | `https://api.groq.com/openai` |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai` |
+| `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` |
+| `VERCEL_BASE_URL` | `https://ai-gateway.vercel.sh/v1` (old `VERCEL_GATEWAY_URL` still works) |
 
-```json
-{
-  "ollama_enabled": true,
-  "ollama_base_url": "http://localhost:11434",
-  "ollama_default_model": "llama3.2",
-  "default_provider_priority": ["ollama", "groq", "gemini"]
-}
-```
-
-Auto-discovers models via `/api/tags`. Falls back to first available if requested model not found.
-
-</details>
+### G4F
 
 <details>
 <summary><b>G4F — free access to GPT-4o, Claude, Gemini Pro</b></summary>
@@ -411,9 +396,9 @@ The setup wizard detects your environment and recommends the highest available l
 |---|---|
 | `/start` | Initialize the bot |
 | `/help` | Full command list |
-| `/addkey provider:"key"` | Add an API key (groq, gemini, openrouter, nvidia, vercel, ollama) |
+| `/addkey provider:"key"` | Add an API key (groq, gemini, openrouter, nvidia, vercel) |
 | `/status` | Keys, model, active agents, vector store state |
-| `/providers` | Provider connectivity + Ollama model list |
+| `/providers` | Provider connectivity |
 | `/stop` | Cancel the currently running task or countdown |
 | `/reload` | Hot-reload config (owner only) |
 | `/broadcast` | Send a message to all users (owner only) |
@@ -455,7 +440,7 @@ BackgroundAgentManager (singleton)
 
 ProviderPool (singleton)
 ├── Keyed:    Gemini · Groq · OpenRouter · NVIDIA NIM · Vercel AI
-└── Keyless:  Ollama · G4F
+└── Keyless:  G4F
 
 Storage
 ├── SQLite / Postgres  users · api_keys [AES-256-GCM] · chat_history
@@ -499,7 +484,6 @@ rika-agent/
 │   │   ├── openrouter_provider.py
 │   │   ├── nvidia_provider.py  NVIDIA NIM (OpenAI-compatible)
 │   │   ├── vercel_provider.py  Vercel AI Gateway (OpenAI-compatible)
-│   │   ├── ollama_provider.py  local LLM
 │   │   ├── g4f_provider.py     free endpoints
 │   │   └── provider_pool.py    singleton, key rotation, cap enforcement, failover
 │   ├── tools/

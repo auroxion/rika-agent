@@ -26,6 +26,7 @@ from src.utils.logger import logger
 
 _DEFAULT_MODEL = "openai/gpt-4o-mini"
 _GATEWAY_BASE = "https://ai-gateway.vercel.sh/v1"
+from src.providers.endpoints import endpoint
 
 
 class VercelProvider(BaseProvider):
@@ -33,7 +34,7 @@ class VercelProvider(BaseProvider):
 
     def __init__(self, api_key: str, provider_name: str = "vercel") -> None:
         super().__init__(api_key, provider_name)
-        self.base_url = os.environ.get("VERCEL_GATEWAY_URL", _GATEWAY_BASE).rstrip("/")
+        self.base_url = endpoint("vercel", "VERCEL_GATEWAY_URL")
 
     # ------------------------------------------------------------------
     # Internals

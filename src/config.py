@@ -61,9 +61,6 @@ class Config(BaseModel):
     provider_max_retries: int = 2       # retries per provider on transient errors
     provider_retry_delay: float = 2.0   # base delay in seconds (doubles each attempt)
 
-    ollama_enabled: bool = False
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_default_model: str = "llama3.2"
     g4f_enabled: bool = False
 
     # Vercel AI Gateway
@@ -93,7 +90,6 @@ class Config(BaseModel):
     groq_model: str = "llama-3.3-70b-versatile"
     openrouter_model: str = "google/gemini-2.0-flash-001"
     gemini_model: str = "gemini-2.0-flash"
-    ollama_model: str = "llama3.2"
     g4f_model: str = "MiniMaxAI/MiniMax-M2.5"  # DeepInfra provider
     
     max_background_agents_per_user: int = 10
