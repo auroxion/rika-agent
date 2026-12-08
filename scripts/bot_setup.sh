@@ -26,6 +26,7 @@ require_cmd() {
 
 # ── Provider helpers ──────────────────────────────────────────────────────────
 # Each entry: id|label|key env var|where to get a key
+CONFIGURED=()
 PROVIDERS=(
     "gemini|Gemini|GEMINI_API_KEY|aistudio.google.com"
     "groq|Groq|GROQ_API_KEY|console.groq.com"
@@ -58,8 +59,9 @@ unset_env() {
 valid_url() { [[ "$1" =~ ^https?://[^[:space:]\"\'\\]+$ ]]; }
 
 configure_provider() {
-    local id="$1" label="$2" keyvar="$3" site="$4" key url urlvar
+    local id="$1" label="$2" keyvar="$3" site="$4" key url urlvar model modelvar
     urlvar="$(echo "$id" | tr '[:lower:]' '[:upper:]')_BASE_URL"
+    modelvar="$(echo "$id" | tr '[:lower:]' '[:upper:]')_MODEL"
     echo ""
     say "${W}${label}${NC}  (key from ${site})"
     ask "API key (Enter to skip the key):"; read -rs key; echo ""
@@ -70,6 +72,21 @@ configure_provider() {
     else
         info "No key set"
     fi
+    if [ -n "$key" ]; then CONFIGURED+=("$id"); fi
+    while true; do
+        ask "Model name (leave empty for the default model):"; read -r model
+        if [ -z "$model" ]; then
+            unset_env "$modelvar"
+            info "Using the default model"
+            break
+        elif [[ "$model" =~ ^[A-Za-z0-9._:/@+-]+$ ]]; then
+            set_env "$modelvar" "$model"
+            ok "Model set: $model"
+            break
+        else
+            warn "Model names use letters, digits and . _ : / @ + - only. Try again, or leave empty."
+        fi
+    done
     while true; do
         ask "Custom endpoint URL (leave empty for the default endpoint):"; read -r url
         if [ -z "$url" ]; then
@@ -108,6 +125,38 @@ provider_menu() {
         fi
         ask "Add another provider? [y/N]:"; read -r more
         [[ "$more" =~ ^[Yy]$ ]] || break
+    done
+    choose_priority
+}
+
+# Ask in which order providers are tried (only when 2+ got a key in this run).
+choose_priority() {
+    local order p e found ok_all clean picked
+    [ "${#CONFIGURED[@]}" -ge 2 ] || return 0
+    while true; do
+        echo ""
+        say "Provider order: the first one is tried first, the next ones are fallbacks."
+        say "  Configured now: ${CONFIGURED[*]}"
+        ask "Order, comma separated (Enter to keep the default order):"; read -r order
+        if [ -z "$order" ]; then
+            unset_env "PROVIDER_PRIORITY"
+            info "Using the default order"
+            return 0
+        fi
+        clean="${order// /}"
+        ok_all=true
+        IFS=',' read -ra picked <<< "$clean"
+        for p in "${picked[@]}"; do
+            found=false
+            for e in "${PROVIDERS[@]}"; do [ "${e%%|*}" = "$p" ] && found=true; done
+            $found || ok_all=false
+        done
+        if $ok_all; then
+            set_env "PROVIDER_PRIORITY" "$clean"
+            ok "Order set: $clean"
+            return 0
+        fi
+        warn "Use provider ids such as groq, gemini, openai. Try again."
     done
 }
 

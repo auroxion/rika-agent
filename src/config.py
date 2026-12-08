@@ -210,6 +210,14 @@ class Config(BaseModel):
                     "vercel"
                 ] + cfg.default_provider_priority
             cfg.vercel_enabled = True
+        # Script-friendly overrides, written to .env by scripts/bot_setup.sh
+        for _p in ("groq", "openrouter", "gemini", "g4f", "openai", "anthropic", "nvidia", "vercel"):
+            _m = _os.environ.get(f"{_p.upper()}_MODEL", "").strip()
+            if _m:
+                setattr(cfg, f"{_p}_model", _m)
+        _order = [x.strip().lower() for x in _os.environ.get("PROVIDER_PRIORITY", "").split(",") if x.strip()]
+        if _order:
+            cfg.default_provider_priority = _order
         for _p in ("openai", "anthropic"):   # keys come from .env or /addkey; the pool skips providers without keys
             if _p not in cfg.default_provider_priority:
                 cfg.default_provider_priority = cfg.default_provider_priority + [_p]

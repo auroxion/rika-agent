@@ -57,3 +57,16 @@ def test_ollama_is_gone():
     assert not pathlib.Path("src/providers/ollama_provider.py").exists()
     from src.utils.parse_keys import parse_keys
     assert parse_keys('ollama:"abcdefghijklmnop"') == {}
+
+
+def test_model_and_priority_env_overrides(monkeypatch):
+    from src.config import Config
+    monkeypatch.setenv("GROQ_MODEL", "my-groq-model")
+    monkeypatch.setenv("OPENAI_MODEL", " gpt-x ")
+    monkeypatch.setenv("PROVIDER_PRIORITY", "openai, groq")
+    cfg = Config.load()
+    assert cfg.groq_model == "my-groq-model" and cfg.openai_model == "gpt-x"
+    assert cfg.default_provider_priority[:2] == ["openai", "groq"]
+    monkeypatch.delenv("GROQ_MODEL"); monkeypatch.delenv("OPENAI_MODEL"); monkeypatch.delenv("PROVIDER_PRIORITY")
+    cfg = Config.load()
+    assert cfg.groq_model == "llama-3.3-70b-versatile"
