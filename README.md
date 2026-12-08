@@ -208,7 +208,8 @@ BOT_ENCRYPTION_KEY=   # generate: python3 -c "import secrets; print(secrets.toke
 
 # Security — strongly recommended for any non-local deployment
 OWNER_USER_ID=        # your Telegram user ID (message @userinfobot to find it)
-                      # if unset, the bot responds to ALL Telegram users
+                      # required: if unset the bot refuses to start
+                      # (RIKA_ALLOW_OPEN=1 overrides, local development only)
 
 # Optional
 DATABASE_PATH=./data/rk.db
@@ -537,7 +538,7 @@ Set `OWNER_USER_ID` in `.env` (your Telegram user ID — send any message to [@u
 OWNER_USER_ID=123456789
 ```
 
-If `OWNER_USER_ID` is unset, the bot responds to all Telegram users. This is fine for local development but should not be used if the bot is reachable from the internet.
+If `OWNER_USER_ID` is unset, the bot refuses to start (the agent has shell access). `RIKA_ALLOW_OPEN=1` overrides this for local development only.
 
 </details>
 

@@ -134,26 +134,6 @@ ALL_SCHEMAS: List[ToolSchema] = [
     ),
 
     ToolSchema(
-        name="end_thinking",
-        description=(
-            "Signal the end of the processing loop and deliver your final response "
-            "to the user. This is the ONLY valid way to finish a task. "
-            "Call this when you have a complete answer ready. "
-            "Never output raw text without a tool call — always use end_thinking."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "message": _str_param(
-                    "Your complete, final response to the user. "
-                    "Write it as if speaking directly to them."
-                ),
-            },
-        },
-        required_params=["message"],
-    ),
-
-    ToolSchema(
         name="web_search",
         description=(
             "Search the web using DuckDuckGo. Returns a list of results with "
@@ -335,6 +315,54 @@ ALL_SCHEMAS: List[ToolSchema] = [
     ),
 
     ToolSchema(
+        name="create_trigger",
+        description=(
+            "Start a background trigger that watches something and messages the user when it fires. "
+            "Use this when the user asks to be alerted, monitored, or reminded on a schedule. "
+            "kind: system (CPU/RAM/disk; optional cpu_threshold, mem_threshold, disk_threshold), "
+            "process (target = process name), url (target = http(s) URL; optional expect_status), "
+            "port (target = port number; optional host), log (target = file path, pattern = regex), "
+            "cron (task = what to do each time; runs on the interval), "
+            "script (target = script path inside the workspace; prints ALERT: ... when something is wrong). "
+            "interval accepts 30s, 5m or 1h. Check list_triggers first to avoid duplicates."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "kind": _str_param("system, process, url, port, log, cron or script."),
+                "target": _str_param("What to watch, depending on kind.", required=False),
+                "pattern": _str_param("Regex for log triggers.", required=False),
+                "task": _str_param("Task description for cron triggers.", required=False),
+                "interval": _str_param("How often to check, e.g. 30s, 5m, 1h.", required=False),
+                "host": _str_param("Host for port triggers (default localhost).", required=False),
+                "expect_status": _int_param("Expected HTTP status for url triggers.", default=200),
+                "cpu_threshold": _int_param("CPU percent for system triggers."),
+                "mem_threshold": _int_param("Memory percent for system triggers."),
+                "disk_threshold": _int_param("Disk percent for system triggers."),
+                "cooldown_seconds": _int_param("Minimum seconds between alerts for script triggers.", default=120),
+            },
+        },
+        required_params=["kind"],
+    ),
+
+    ToolSchema(
+        name="list_triggers",
+        description="List the user's active and stopped triggers with their ids.",
+        parameters={"type": "object", "properties": {}},
+        required_params=[],
+    ),
+
+    ToolSchema(
+        name="remove_trigger",
+        description="Stop and remove a trigger by id (see list_triggers).",
+        parameters={
+            "type": "object",
+            "properties": {"trigger_id": _str_param("The trigger id, e.g. url_ab12cd34.")},
+        },
+        required_params=["trigger_id"],
+    ),
+
+    ToolSchema(
         name="use_skill",
         description=(
             "Load and execute a stored skill by name. "
@@ -354,14 +382,16 @@ ALL_SCHEMAS: List[ToolSchema] = [
     ToolSchema(
         name="watch_task_logs",
         description=(
-            "Watch a log file for recent entries. Returns the last N lines of the file. "
-            "Use for checking application logs, system logs, or any text file that grows over time."
+            "Watch a log file and return lines appended during the watch window. "
+            "Waits up to `timeout` seconds (5 to 120) for new entries, then returns what arrived. "
+            "Use for application logs, system logs, or any text file that grows over time. "
+            "To read existing content, use read_file or run_shell_command with tail."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "file_path": _str_param("Path to the log file to watch."),
-                "lines": _int_param("Number of lines to return.", default=30),
+                "timeout": _int_param("Seconds to wait for new entries (5 to 120).", default=30),
             },
         },
         required_params=["file_path"],

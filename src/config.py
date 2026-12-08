@@ -27,7 +27,6 @@ class Config(BaseModel):
     default_provider_priority: List[str] = ["groq", "openrouter", "gemini"]
     max_api_keys_per_user: int = 10
     max_context_messages: int = 10
-    summarization_interval: int = 8
     # sliding window — raw messages kept
     summarization_interval: int = 8    # trigger incremental summary every N messages
     max_pinned_memories: int = 5       # hard cap on always-injected memories
@@ -57,10 +56,6 @@ class Config(BaseModel):
     provider_max_retries: int = 2       # retries per provider on transient errors
     provider_retry_delay: float = 2.0   # base delay in seconds (doubles each attempt)
 
-    # Provider retry policy
-    provider_max_retries: int = 2       # retries per provider on transient errors
-    provider_retry_delay: float = 2.0   # base delay in seconds (doubles each attempt)
-
     ollama_enabled: bool = False
     ollama_base_url: str = "http://localhost:11434"
     ollama_default_model: str = "llama3.2"
@@ -70,11 +65,6 @@ class Config(BaseModel):
     vercel_enabled: bool = False
     vercel_model: str = "openai/gpt-4o-mini"
     vercel_auto_detect: bool = True   # auto-add to priority when VERCEL=1
-
-    # NVIDIA NIM (auto-detected from NVIDIA_API_KEY)
-    nvidia_enabled: bool = False
-    nvidia_model: str = "meta/llama-3.1-70b-instruct"
-    nvidia_auto_detect: bool = True
 
     # NVIDIA NIM (auto-detected from NVIDIA_API_KEY)
     nvidia_enabled: bool = False
@@ -117,18 +107,16 @@ class Config(BaseModel):
         "   - Factual questions from your training knowledge\n"
         "   - Analysis, explanations, creative tasks\n"
         "   - Any task that doesn't require real-time data or system access\n"
-        "4. TOOLS require background watchers: For tool execution (web_search, shell commands, etc.),\n"
-        "   the user must have active watchers. Suggest /watch or /autowatch if they need tools.\n"
-        "5. NO HALLUCINATION: If a tool fails or isn't available, be honest. Never fabricate results.\n"
-        "6. WORKSPACE: Your sandbox is ~/.rika/shared (path in runtime context).\n"
+        "4. NO HALLUCINATION: If a tool fails or isn't available, be honest. Never fabricate results.\n"
+        "5. WORKSPACE: Your sandbox is ~/.rika/shared (path in runtime context).\n"
         "   Write temp files, scripts, and analysis artifacts there by default.\n"
-        "7. COMMAND SECURITY: Destructive commands are blocked automatically.\n"
+        "6. COMMAND SECURITY: Destructive commands are blocked automatically.\n"
         "   Prefix medium-risk commands with 'CONFIRM: ' after warning the user.\n"
-        "8. NARRATION: Before starting any group of 2+ tool calls for a distinct goal,\n"
+        "7. NARRATION: Before starting any group of 2+ tool calls for a distinct goal,\n"
         "   call declare_step(title=\"...\") first. After completion call\n"
         "   declare_step(title=\"...\", status=\"done\") or status=\"failed\".\n"
         "   Keep titles short and action-oriented: 'Creating backend', not 'I will now create...'\n"
-        "9. FINISHING: When you have a final answer, you MUST call end_thinking(message=\"...\").\n"
+        "8. FINISHING: When you have a final answer, you MUST call end_thinking(message=\"...\").\n"
         "   This is the ONLY valid way to end the processing loop.\n"
         "   NEVER produce raw text output without a tool call.\n"
     )
@@ -154,6 +142,8 @@ class Config(BaseModel):
             "- save_skill: Store a reusable skill/code snippet. Format: 'name | code'.",
             "- use_skill: Load a stored skill by name. Format: 'skill_name'.",
             "- delegate_task: Spawn a research sub-agent for a specific query.",
+            "- create_trigger / list_triggers / remove_trigger: background watches that message the user. "
+            "Use them when the user asks to be alerted or monitored. There are no /watch commands.",
         ]
         if not tools:
             return "\nNote: No external tools enabled."
@@ -184,6 +174,10 @@ class Config(BaseModel):
         load_dotenv()
         p = Path(path)
         data = json.loads(p.read_text()) if p.exists() else {}
+        unknown = sorted(k for k in data if k not in cls.model_fields and not k.startswith("_"))
+        if unknown:
+            from src.utils.logger import logger
+            logger.warning("config_unknown_keys", keys=unknown)
         cfg = cls(**data)
 
         # Auto-detect Vercel deployment and prepend vercel to provider priority

@@ -5,10 +5,9 @@ Changes vs v1:
 - document_handler no longer mutates the frozen Update object.
 - Per-user orchestration semaphore (max 2 concurrent tasks).
 - Background agent manager initialized in main().
-- /watch, /watchers, /stopwatch, /wakelog commands.
+- Triggers are agent tools (create_trigger, list_triggers, remove_trigger); no watch commands.
 - /memory, /deletememory commands.
 - Sentinel promoted to BackgroundAgentManager with system watcher.
-- Streaming path wired through LiveBubble for direct replies.
 - Core logic extracted to src.core for reuse across interfaces.
 """
 
@@ -55,30 +54,19 @@ from src.core import (
     AgentState,
     AgentStatus,
     ContextBuilder,
-    Orchestrator,
     ToolCall,
     ToolResult,
     classify_complexity,
 )
 
+from src.agents.loop import build_turn_messages, is_fatal_provider_error as _is_fatal_provider_error  # noqa: F401
 from src.utils.logger import logger
 
 # Per-user semaphore map — limits concurrent orchestration tasks
-_USER_SEMAPHORES: Dict[int, asyncio.Semaphore] = {}
 
 # Active task tracking — for stop button
-_ACTIVE_TASKS: Dict[int, asyncio.Task] = {}  # user_id → task
 _CANCEL_FLAGS: Dict[int, bool] = {}  # user_id → cancel flag
-_RETRY_EVENTS: Dict[int, asyncio.Event] = {}  # set when user clicks Retry now
-_STOP_EVENTS:  Dict[int, asyncio.Event] = {}  # set when user clicks Stop during countdown
-
-def _get_semaphore(user_id: int) -> asyncio.Semaphore:
-    cfg = Config.get()
-    limit = cfg.max_concurrent_orchestrations_per_user or 2
-    if user_id not in _USER_SEMAPHORES:
-        _USER_SEMAPHORES[user_id] = asyncio.Semaphore(limit)
-    return _USER_SEMAPHORES[user_id]
-
+_WORKER_UI: Dict[str, tuple] = {}  # worker id -> (retry_event, stop_event)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -112,26 +100,6 @@ def _extract_response_text(resp: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-def _is_fatal_provider_error(err_str: str) -> bool:
-    """Return True for errors that should skip to the next provider immediately.
-
-    Includes tool_use_failed: Groq's function-calling schema rejection is a
-    capability/context issue for this turn — retrying burns TPM quota.
-    """
-    e = err_str.lower()
-    return (
-        "429" in e
-        or "quota" in e
-        or "exhausted" in e
-        or "rate limit" in e
-        or "401" in e
-        or "unauthorized" in e
-        or "invalid api key" in e
-        or "tool_use_failed" in e
-        or "no api key available" in e
-    )
-
-
 def _is_retryable_provider_error(exc: Exception | None, err_str: str) -> bool:
     """Return True for transient errors worth retrying (timeout, 403, network)."""
     if isinstance(exc, asyncio.TimeoutError):
@@ -165,7 +133,11 @@ async def _auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     """
     owner = os.environ.get("OWNER_USER_ID", "").strip()
     if not owner:
-        return  # OWNER_USER_ID not set — open mode (development only)
+        if os.environ.get("RIKA_ALLOW_OPEN", "").strip() == "1":
+            return  # explicit opt-in open mode (local development only)
+        # Fail closed: without an owner id nobody is allowed in.
+        from telegram.ext import ApplicationHandlerStop
+        raise ApplicationHandlerStop
     uid = update.effective_user.id if update.effective_user else None
     if uid is None or str(uid) != owner:
         # Silent to the sender (do not reveal the bot exists), but logged
@@ -191,19 +163,9 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.message.reply_html(
         f"<b>{cfg.bot_name}</b> is active.\n"
         "Send /help for commands.\n\n"
-        "To start background monitoring: /watch system\n"
+        "To start monitoring, just ask: \"alert me if disk goes above 85%\"\n"
         "To add API keys: /addkey provider:\"key\""
     )
-
-    # Start background agent manager if not already running
-    from src.agents.background.manager import BackgroundAgentManager
-    manager = BackgroundAgentManager.get()
-    if manager is not None:
-        # Register a sentinel system watcher for this user if they don't have one already
-        existing = await manager.list_for_user(user_id)
-        has_system = any(a.watcher_type == "system" for a in existing if a.enabled)
-        if not has_system:
-            pass  # User must explicitly call /watch system — don't auto-register
 
 
 # ---------------------------------------------------------------------------
@@ -232,16 +194,8 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/cleanworkspace — Wipe workspace contents\n"
         "/cmdhistory — Recent command execution log\n\n"
         "<b>Background monitoring</b>\n"
-        "/autowatch &lt;goal&gt; — AI decides what to monitor and sets it up\n"
-        "/watch system — Monitor CPU / memory / disk\n"
-        "/watch process &lt;name&gt; — Watch if a process is running\n"
-        "/watch url &lt;url&gt; — HTTP health check\n"
-        "/watch port &lt;port&gt; — TCP port availability\n"
-        "/watch log &lt;path&gt; &lt;pattern&gt; — Watch log for regex\n"
-        "/watch cron &lt;interval&gt; &lt;task&gt; — Scheduled AI task\n"
-        "/watchers — List active background agents\n"
-        "/stopwatch &lt;id&gt; — Stop a background agent\n"
-        "/wakelog — Recent wake events\n\n"
+        "No commands. Just tell me what to watch, for example: <i>alert me if disk goes above 85%</i>. "
+        "Ask me to list or remove triggers any time. /status shows active tasks.\n\n"
         "To add API keys, send a message with provider:key pairs:\n"
         "<code>openrouter:\"sk-...\"  groq:\"gsk_...\"  google:AIza...</code>\n"
         "For Ollama (local): enable in config.json, no key needed.\n"
@@ -346,7 +300,8 @@ async def status_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"DB keys: {len(keys)} ({len(active)} active)\n"
         f"Env keys: {env_count}\n"
         f"Current model: <code>{cfg.default_model}</code>\n"
-        f"Background agents: {bg_count} active"
+        f"Triggers: {bg_count} active\n\n"
+        f"<b>Tasks</b>\n<pre>{_escape_html(await _get_front(context.bot).status_text(user_id))}</pre>"
     )
     await update.message.reply_html(msg)
     logger.info("status_handler_response_sent")
@@ -386,298 +341,6 @@ async def deletememory_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     for mem_type in ("memory", "skill"):
         await delete_rika_memory(user_id, key, mem_type)
     await update.message.reply_text(f"Deleted memory entry: {key}")
-
-
-# ---------------------------------------------------------------------------
-# /watch — register a background monitoring agent
-# ---------------------------------------------------------------------------
-
-async def watch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.agent_models import BackgroundAgentConfig
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-
-    args = context.args or []
-    if not args:
-        await update.message.reply_html(
-            "<b>Usage examples:</b>\n"
-            "/watch system — monitor CPU/RAM/disk\n"
-            "/watch process nginx — watch if nginx is running\n"
-            "/watch url https://example.com — HTTP health check\n"
-            "/watch port 8080 — check if port is open\n"
-            "/watch log /var/log/syslog ERROR — watch for pattern\n"
-            "/watch cron 10m check disk usage and report\n"
-        )
-        return
-
-    tg_user = update.effective_user
-    chat_id = update.effective_chat.id
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Error: background agent manager is not running.")
-        return
-
-    watcher_type = args[0].lower()
-    rest = args[1:]
-    agent_id = str(uuid.uuid4())[:8]
-
-    try:
-        if watcher_type == "system":
-            cfg_dict: dict = {}
-            # Optional threshold overrides: cpu:90 mem:95 disk:85
-            for token in rest:
-                if ":" in token:
-                    k, v = token.split(":", 1)
-                    cfg_dict[f"{k.strip()}_threshold"] = float(v.strip())
-            agent_cfg = BackgroundAgentConfig(
-                id=f"sys_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="system",
-                name="System Monitor",
-                description="Monitor system health: CPU load, memory usage, and disk space.",
-                config=cfg_dict,
-                interval_seconds=120,
-            )
-            description = "System health monitor (CPU / RAM / disk)"
-
-        elif watcher_type == "process":
-            if not rest:
-                await update.message.reply_text("Usage: /watch process <process_name>")
-                return
-            proc = rest[0]
-            interval = 30
-            agent_cfg = BackgroundAgentConfig(
-                id=f"proc_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="process",
-                name=f"Process: {proc}",
-                description=f"Alert me if the '{proc}' process stops running.",
-                config={"process_name": proc},
-                interval_seconds=interval,
-            )
-            description = f"Process watcher: {proc}"
-
-        elif watcher_type == "url":
-            if not rest:
-                await update.message.reply_text("Usage: /watch url <url> [expect:<status>]")
-                return
-            url = rest[0]
-            expected = 200
-            for token in rest[1:]:
-                if token.startswith("expect:"):
-                    expected = int(token.split(":")[1])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"url_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="url",
-                name=f"URL: {url[:40]}",
-                description=f"Alert me when {url} becomes unreachable (expected HTTP {expected}).",
-                config={"url": url, "expected_status": expected},
-                interval_seconds=60,
-            )
-            description = f"URL health check: {url}"
-
-        elif watcher_type == "port":
-            if not rest:
-                await update.message.reply_text("Usage: /watch port <port> [host:<host>]")
-                return
-            port = int(rest[0])
-            host = "localhost"
-            for token in rest[1:]:
-                if token.startswith("host:"):
-                    host = token.split(":", 1)[1]
-            agent_cfg = BackgroundAgentConfig(
-                id=f"port_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="port",
-                name=f"Port {port} on {host}",
-                description=f"Alert me if port {port} on {host} closes.",
-                config={"host": host, "port": port},
-                interval_seconds=60,
-            )
-            description = f"Port watcher: {host}:{port}"
-
-        elif watcher_type == "log":
-            if len(rest) < 2:
-                await update.message.reply_text("Usage: /watch log <file_path> <pattern>")
-                return
-            file_path = rest[0]
-            pattern = " ".join(rest[1:])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"log_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="log",
-                name=f"Log: {os.path.basename(file_path)}",
-                description=f"Alert me when pattern '{pattern}' appears in {file_path}.",
-                config={"file_path": file_path, "pattern": pattern},
-                interval_seconds=30,
-            )
-            description = f"Log watcher: {file_path} pattern={pattern}"
-
-        elif watcher_type == "cron":
-            if len(rest) < 2:
-                await update.message.reply_text(
-                    "Usage: /watch cron <interval> <task description>\n"
-                    "Example: /watch cron 1h check disk usage and warn if above 80%"
-                )
-                return
-            interval_str = rest[0].lower()
-            task_desc = " ".join(rest[1:])
-            # Parse interval: 30s, 5m, 1h, 2h
-            interval_seconds = _parse_interval(interval_str)
-            agent_cfg = BackgroundAgentConfig(
-                id=f"cron_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="cron",
-                name=f"Cron: {task_desc[:30]}",
-                description=task_desc,
-                config={"task_description": task_desc},
-                interval_seconds=interval_seconds,
-            )
-            description = f"Scheduled task every {interval_str}: {task_desc[:60]}"
-        elif watcher_type == "script":
-            if not rest:
-                await update.message.reply_text(
-                    "Usage: /watch script <script_path> [cooldown:<seconds>]\n"
-                    "The script should print ALERT: <msg> on problems, exit 0 if fine."
-                )
-                return
-            script_path = rest[0]
-            cooldown = 120
-            for token in rest[1:]:
-                if token.startswith("cooldown:"):
-                    cooldown = int(token.split(":")[1])
-            agent_cfg = BackgroundAgentConfig(
-                id=f"scr_{agent_id}",
-                user_id=user_id,
-                chat_id=chat_id,
-                watcher_type="script",
-                name=f"Script: {os.path.basename(script_path)}",
-                description=f"Run {script_path} and alert on non-zero exit or ALERT: output.",
-                config={"script_path": script_path, "cooldown_seconds": cooldown},
-                interval_seconds=60,
-            )
-            description = f"Script watcher: {script_path}"
-
-        else:
-            await update.message.reply_text(
-                f"Unknown watcher type: '{watcher_type}'. "
-                "Use: system, process, url, port, log, cron, script"
-            )
-            return
-
-        await manager.register(agent_cfg)
-        await update.message.reply_html(
-            f"Background agent started.\n\n"
-            f"<b>ID:</b> <code>{agent_cfg.id}</code>\n"
-            f"<b>Type:</b> {watcher_type}\n"
-            f"<b>Task:</b> {_escape_html(description)}\n\n"
-            f"Use /stopwatch {agent_cfg.id} to stop it."
-        )
-    except ValueError as exc:
-        await update.message.reply_text(f"Configuration error: {exc}")
-    except Exception as exc:
-        logger.exception("watch_handler_failed", error=str(exc))
-        await update.message.reply_text(f"Failed to start background agent: {exc}")
-
-
-def _parse_interval(s: str) -> int:
-    """Parse interval strings like '30s', '5m', '1h' into seconds."""
-    s = s.strip().lower()
-    if s.endswith("s"):
-        return max(10, int(s[:-1]))
-    if s.endswith("m"):
-        return max(60, int(s[:-1]) * 60)
-    if s.endswith("h"):
-        return max(300, int(s[:-1]) * 3600)
-    return max(60, int(s))
-
-
-# ---------------------------------------------------------------------------
-# /watchers — list background agents
-# ---------------------------------------------------------------------------
-
-async def watchers_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-    tg_user = update.effective_user
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Background agent manager not running.")
-        return
-    agents = await manager.list_for_user(user_id)
-    if not agents:
-        await update.message.reply_text("No background agents registered.")
-        return
-    lines = ["<b>Your background agents:</b>\n"]
-    for a in agents:
-        status = "active" if a.enabled else "stopped"
-        lines.append(
-            f"<code>{a.id}</code> [{status}] <b>{_escape_html(a.name)}</b>\n"
-            f"  Type: {a.watcher_type} | Every {a.interval_seconds}s"
-        )
-    lines.append(f"\n/stopwatch &lt;id&gt; to stop one")
-    await update.message.reply_html("\n".join(lines))
-
-
-# ---------------------------------------------------------------------------
-# /stopwatch — stop a background agent
-# ---------------------------------------------------------------------------
-
-async def stopwatch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.agents.background.manager import BackgroundAgentManager
-    agent_id = " ".join(context.args).strip() if context.args else ""
-    if not agent_id:
-        await update.message.reply_text("Usage: /stopwatch <agent_id>")
-        return
-    manager = BackgroundAgentManager.get()
-    if manager is None:
-        await update.message.reply_text("Background agent manager not running.")
-        return
-    stopped = await manager.stop_agent(agent_id)
-    if stopped:
-        await update.message.reply_text(f"Agent {agent_id} stopped.")
-    else:
-        await update.message.reply_text(f"No active agent with id: {agent_id}")
-
-
-# ---------------------------------------------------------------------------
-# /wakelog — show recent wake events
-# ---------------------------------------------------------------------------
-
-async def wakelog_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    from src.db.background_store import get_wake_events
-    from src.db.key_store import upsert_user
-    tg_user = update.effective_user
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    limit = 10
-    if context.args:
-        try:
-            limit = int(context.args[0])
-        except ValueError:
-            pass
-    events = await get_wake_events(user_id, limit)
-    if not events:
-        await update.message.reply_text("No wake events recorded yet.")
-        return
-    lines = [f"<b>Last {len(events)} wake events:</b>\n"]
-    for e in events:
-        sev = e["severity"].upper()
-        at = e["at"][:16] if e["at"] else "?"
-        analysis = (e["analysis"] or "")[:100]
-        lines.append(
-            f"[{sev}] <code>{e['agent_id']}</code> — {e['event_type']}\n"
-            f"  {at}: {_escape_html(analysis)}"
-        )
-    await update.message.reply_html("\n\n".join(lines))
 
 
 # ---------------------------------------------------------------------------
@@ -739,31 +402,33 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
 # Stop task button handler
 # ---------------------------------------------------------------------------
 
+def _cancel_workers(key: str, tg_user_id: int) -> int:
+    """Cancel one worker if key is a worker id, otherwise all of the user's workers."""
+    ui = _WORKER_UI.get(key)
+    if ui:
+        ui[1].set()  # wakes a retry countdown
+    if _FRONT is None:
+        return 0
+    if key and key in _FRONT.sup._tasks:
+        return _FRONT.sup.cancel(key)
+    return _FRONT.sup.cancel_user(_FRONT_USERS.get(tg_user_id, -1))
+
+
 async def stop_task_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle stop button click — cancels active task or countdown wait."""
+    """Handle Stop button: cancels one worker (id in the button) or all of the user's."""
     query = update.callback_query
-    user_id = query.from_user.id
-
-    _CANCEL_FLAGS[user_id] = True
-
-    # If we are in a retry countdown, signal it to stop immediately
-    if user_id in _STOP_EVENTS:
-        _STOP_EVENTS[user_id].set()
-
-    task = _ACTIVE_TASKS.get(user_id)
-    if task and not task.done():
-        task.cancel()
+    key = (query.data or "").split(":", 1)[-1]
+    _CANCEL_FLAGS[query.from_user.id] = True
+    n = _cancel_workers(key, query.from_user.id)
+    if n:
         await query.answer("Stopping…")
         try:
             await query.edit_message_text("⏹ Task stopped by user.", reply_markup=None)
         except Exception:
             pass
-        logger.info("task_cancelled_by_user", user_id=user_id)
+        logger.info("task_cancelled_by_user", user_id=query.from_user.id, cancelled=n)
         return
-
     await query.answer("No active task.")
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -771,16 +436,12 @@ async def stop_task_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 # ---------------------------------------------------------------------------
 
 async def retry_now_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle Retry-now button — breaks the active countdown immediately."""
+    """Handle Retry-now button for one worker's countdown."""
     query = update.callback_query
-    data = query.data or ""
-    try:
-        uid = int(data.split(":", 1)[1])
-    except (ValueError, IndexError):
-        uid = query.from_user.id
-
-    if uid in _RETRY_EVENTS:
-        _RETRY_EVENTS[uid].set()
+    key = (query.data or "").split(":", 1)[-1]
+    ui = _WORKER_UI.get(key)
+    if ui:
+        ui[0].set()
         await query.answer("Retrying now…")
     else:
         await query.answer("Nothing to retry.")
@@ -791,21 +452,14 @@ async def retry_now_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 # ---------------------------------------------------------------------------
 
 async def stop_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /stop command — cancels active task or countdown wait."""
-    user_id = update.effective_user.id
-
-    _CANCEL_FLAGS[user_id] = True
-
-    if user_id in _STOP_EVENTS:
-        _STOP_EVENTS[user_id].set()
-
-    task = _ACTIVE_TASKS.get(user_id)
-    if task and not task.done():
-        task.cancel()
-        logger.info("task_cancelled_by_command", user_id=user_id)
-        await update.message.reply_text("⏹ Task stopped.")
+    """Handle /stop command: cancels all of the user's running workers."""
+    tg_id = update.effective_user.id
+    _CANCEL_FLAGS[tg_id] = True
+    n = _cancel_workers("", tg_id)
+    if n:
+        logger.info("task_cancelled_by_command", user_id=tg_id, cancelled=n)
+        await update.message.reply_text(f"⏹ Stopped {n} task(s).")
         return
-
     await update.message.reply_text("No active task to stop.")
 
 
@@ -879,7 +533,6 @@ async def _process_message(
         count_messages_since,
     )
     from src.db.key_store import add_api_key, init_db, list_api_keys, upsert_user
-    from src.live.live_bubble import LiveBubble
     from src.utils.parse_keys import parse_keys
 
     text = override_text or (update.message.text or "").strip()
@@ -896,14 +549,14 @@ async def _process_message(
         if os.environ.get(f"{p}_API_KEY")
     ]
 
-    # Log user message
-    await add_chat_message(user_id, "user", text)
-
-    # Try key submission first
+    # Try key submission first. Never write it to chat history (it holds secrets).
     parsed_keys = parse_keys(text)
     if parsed_keys:
         await _handle_key_submission(update, context, user_id, parsed_keys, cfg)
         return
+
+    # Log user message
+    await add_chat_message(user_id, "user", text)
 
     # No keys — check availability
     if not keys_list and not env_keys:
@@ -930,43 +583,66 @@ async def _process_message(
     context_str = "\n".join(context_parts)
 
     # Complexity check — LLM-based routing
-    is_complex = await _classify_complexity(text, cfg, pool, user_id)
-    logger.debug("complexity_routing", is_complex=is_complex, text_len=len(text))
+    front = _get_front(context.bot)
+    chat_id = update.effective_chat.id
+    _FRONT_USERS[tg_user.id] = user_id
 
-    if not is_complex:
+    async def _direct() -> None:
         await _handle_direct_reply(update, context, user_id, text, context_str, history, summary, cfg, pool, last_msg_id)
-    else:
-        # Create stop button with proper InlineKeyboardMarkup
+
+    def _make_runner():
+        return _worker_runner(context.bot, chat_id, user_id, context_str, text, history, summary, cfg)
+
+    await front.handle(user_id, chat_id, text, _direct, _make_runner)
+
+
+def _worker_runner(bot, chat_id: int, user_id: int, context_str: str, text: str,
+                   history: list, summary, cfg: Config):
+    """Build the supervisor runner for one request."""
+    async def _runner(ctx) -> Optional[str]:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop_task:{user_id}")]])
-        sent = await update.message.reply_text(
-            f"{_agent_name(cfg)} is thinking...\n\n_This may take up to 60 seconds. Click Stop to cancel._",
+        from src.core.request_context import current_chat_id
+        current_chat_id.set(chat_id)
+        wid = ctx.outcome.id
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop_task:{wid}")]])
+        sent = await bot.send_message(
+            chat_id=chat_id,
+            text=f"{_agent_name(cfg)} is working on [{wid}]...",
             reply_markup=keyboard,
-            parse_mode="Markdown"
         )
-        sem = _get_semaphore(user_id)
-        
-        # Use Telegram user_id as session key so the stop button can
-        # find the task (it knows only the Telegram ID, not the DB ID).
-        _tg_id = tg_user.id
-        _CANCEL_FLAGS[_tg_id] = False
-        _RETRY_EVENTS[_tg_id] = asyncio.Event()
-        _STOP_EVENTS[_tg_id]  = asyncio.Event()
-
-        # Create and track task
-        task = asyncio.create_task(
-            _run_orchestration_guarded(
-                sem, context.bot, update.effective_chat.id, sent.message_id,
-                user_id, context_str, text, history, summary, cfg, keyboard,
-                tg_user_id=_tg_id,
-            )
+        return await run_orchestration_background(
+            bot, chat_id, sent.message_id, user_id,
+            context_str, text, history, summary, keyboard, worker_id=wid,
         )
-        _ACTIVE_TASKS[_tg_id] = task
+    return _runner
 
-        # Clean up task tracking when done
-        def cleanup(t):
-            _ACTIVE_TASKS.pop(_tg_id, None)
-        task.add_done_callback(cleanup)
+
+_FRONT = None
+_FRONT_USERS: Dict[int, int] = {}  # telegram id -> db user id
+
+
+def _get_front(bot):
+    """Build the front agent once. Worker results arrive as new messages."""
+    global _FRONT
+    if _FRONT is None:
+        from src.front.front_agent import FrontAgent
+        from src.front.supervisor import Supervisor
+
+        async def _send(chat_id: int, text: str) -> None:
+            for part in _split_message(text, 4000):
+                try:
+                    await bot.send_message(chat_id=chat_id, text=part, parse_mode="HTML")
+                except Exception:
+                    # Model output is not always valid HTML. Send it as plain text.
+                    await bot.send_message(chat_id=chat_id, text=part)
+
+        async def _is_complex(uid: int, t: str) -> bool:
+            return await classify_complexity(t, Config.get(), get_pool(), uid)
+
+        sup = Supervisor(max_concurrent_per_user=Config.get().max_concurrent_orchestrations_per_user or 2)
+        _FRONT = FrontAgent(sup, _send, _is_complex)
+        sup.notifier = _FRONT.deliver
+    return _FRONT
 
 
 async def _classify_complexity(text: str, cfg: Config, pool, user_id: int) -> bool:
@@ -1082,13 +758,12 @@ async def _handle_direct_reply(
     )
     if _TOOL_PROTO_RE.search(reply):
         logger.info("direct_reply_reroute_to_orchestration")
-        sent = await update.message.reply_text(f"{_agent_name(cfg)} is processing...")
-        sem = _get_semaphore(user_id)
-        asyncio.create_task(
-            _run_orchestration_guarded(
-                sem, context.bot, update.effective_chat.id, sent.message_id,
-                user_id, context_str, text, history, summary, cfg
-            )
+        front = _get_front(context.bot)
+        _FRONT_USERS[update.effective_user.id] = user_id
+        await front.sup.submit(
+            user_id, update.effective_chat.id, text,
+            _worker_runner(context.bot, update.effective_chat.id, user_id,
+                           context_str, text, history, summary, cfg),
         )
         return
 
@@ -1101,60 +776,20 @@ async def _handle_direct_reply(
         logger.exception("direct_reply_send_failed", error=str(exc))
 
 
-async def _run_orchestration_guarded(
-    sem: asyncio.Semaphore, bot, chat_id, message_id, user_id,
-    context_str, original_text, history, summary, cfg, keyboard=None,
-    tg_user_id: int = 0,
-) -> None:
-    if sem.locked() and sem._value == 0:  # type: ignore[attr-defined]
-        try:
-            await bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id,
-                text="Another task is already running. Please wait.",
-                reply_markup=keyboard
-            )
-        except Exception:
-            pass
-        return
-    async with sem:
-        await run_orchestration_background(
-            bot, chat_id, message_id, user_id,
-            context_str, original_text, history, summary, keyboard,
-            tg_user_id=tg_user_id,
-        )
-
-
 async def _handle_key_submission(update, context, user_id, keys, cfg) -> None:
     from src.db.key_store import add_api_key
-    from src.live.live_bubble import LiveBubble
-    
-    sent = await update.message.reply_text(f"Validating keys...")
-    bubble = LiveBubble(throttle_ms=800)
 
-    async def flush(text: str) -> None:
-        try:
-            await context.bot.edit_message_text(
-                chat_id=sent.chat_id, message_id=sent.message_id, text=text
-            )
-        except Exception:
-            pass
-
-    await bubble.start(flush)
+    sent = await update.message.reply_text("Validating keys...")
     pool = get_pool()
     lines = []
     for provider, raw_key in keys.items():
-        bubble.update(provider, "storing...")
         try:
             kid = await add_api_key(user_id, provider, raw_key)
-            bubble.update(provider, "validating...")
             ok = await pool.get_healthy_key(user_id, provider)
             status = "valid" if ok else "invalid"
             lines.append(f"{provider}: stored (id={kid}), {status}")
-            bubble.update(provider, status)
         except Exception as exc:
             lines.append(f"{provider}: error — {exc}")
-            bubble.update(provider, f"error: {exc}")
-    await bubble.stop()
     try:
         await context.bot.edit_message_text(
             chat_id=sent.chat_id,
@@ -1169,14 +804,7 @@ async def _handle_key_submission(update, context, user_id, keys, cfg) -> None:
 # Orchestration background loop
 # ---------------------------------------------------------------------------
 
-_CORRECTION_WARNING = (
-    "[SYSTEM — DO NOT REPEAT THIS TO THE USER]\n"
-    "You produced text output without a tool call. This is not allowed.\n"
-    "You MUST respond with a tool call. Either:\n"
-    '  1. end_thinking(message=\"...\") to deliver your final answer\n'
-    "  2. Any other tool to continue processing\n\n"
-    "Your unsent text (copy into end_thinking if it is your final answer):\n"
-)
+
 
 
 
@@ -1275,8 +903,7 @@ async def _show_retry_countdown(
     """
     retry_event = asyncio.Event()
     stop_event  = asyncio.Event()
-    _RETRY_EVENTS[user_id] = retry_event
-    _STOP_EVENTS[user_id]  = stop_event
+    _WORKER_UI[str(user_id)] = (retry_event, stop_event)
 
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("⏹ Stop",       callback_data=f"stop_task:{user_id}"),
@@ -1333,342 +960,139 @@ async def run_orchestration_background(
     bot, chat_id: int, message_id: int, user_id: int,
     context_str: str, original_text: str,
     history: list, summary: Optional[str], keyboard=None,
-    tg_user_id: int = 0,
-) -> None:
-    # Prefer Telegram user_id for session-state dicts so the stop button
-    # (which knows only the Telegram ID) can find the running task.
-    _session_id = tg_user_id if tg_user_id else user_id
+    worker_id: str = "",
+) -> str:
+    """Run one worker task with the shared loop and show it in a Telegram message.
+
+    Everything per-task (cancel, retry button) is keyed by worker_id, so several
+    workers can run at once. Cancel the asyncio task to stop it.
+    """
+    from src.agents.loop import LoopConfig, run_loop
     from src.db.chat_store import add_chat_message
-    from src.live.live_bubble import LiveBubble
+    from src.front.status import WorkerStatus
+    from src.tools.schemas import get_all_schemas
 
     cfg = Config.get()
     pool = get_pool()
-    bubble = LiveBubble(throttle_ms=cfg.live_bubble_throttle_ms)
+    bubble = WorkerStatus(worker_id)
 
     async def flush(text: str) -> None:
         try:
             await bot.edit_message_text(
                 chat_id=chat_id, message_id=message_id,
-                text=text, parse_mode="HTML",
-                reply_markup=keyboard  # Preserve stop button
+                text=text, parse_mode="HTML", reply_markup=keyboard,
             )
         except Exception:
             pass
 
-    await bubble.start(flush)
-
-    # Semantic memory fragments
     from src.db.vector_store import vector_store
     fragments = await vector_store.search_memories(user_id, original_text, limit=3)
     fragment_str = ""
     if fragments:
-        fragment_str = "\n\nRELEVANT PAST CONTEXT:\n" + "\n".join(
-            f"- {f['text']}" for f in fragments
-        )
+        fragment_str = "\n\nRELEVANT PAST CONTEXT:\n" + "\n".join(f"- {f['text']}" for f in fragments)
 
     thought_history = [
         {"role": "system", "content": cfg.system_prompt},
-        {
-            "role": "user",
-            "content": f"Request: {original_text}{fragment_str}\n\nContext:\n{context_str}",
-        },
+        {"role": "user", "content": f"Request: {original_text}{fragment_str}\n\nContext:\n{context_str}"},
     ]
 
-    agent_results: dict = {}
-    narrative_chunks: list = []
-    priorities = cfg.default_provider_priority or ["gemini", "groq", "openrouter"]
-    _final_message: str | None = None  # set when end_thinking is called
-    _no_tool_corr: int = 0             # consecutive turns without a tool call
-    _provider_retry: int = 0           # how many times all providers have failed *this turn*
-    _pending_content: str | None = None  # last no-tool-call answer, used as fallback
-
-    # Reset adaptive tool-schema caps for every new user message so a bad
-    # turn cannot permanently zero out function calling for this session.
+    # Reset adaptive tool-schema caps for every new user message.
     pool.reset_tool_caps()
 
+    model_map = {
+        "groq": getattr(cfg, "groq_model", "llama-3.3-70b-versatile"),
+        "openrouter": getattr(cfg, "openrouter_model", "google/gemini-2.0-flash-001"),
+        "gemini": getattr(cfg, "gemini_model", "gemini-2.0-flash"),
+        "ollama": getattr(cfg, "ollama_model", "llama3.2"),
+        "g4f": getattr(cfg, "g4f_model", "MiniMaxAI/MiniMax-M2.5"),
+    }
+    loop_cfg = LoopConfig(
+        priorities=cfg.default_provider_priority or ["gemini", "groq", "openrouter"],
+        model_for=lambda name: model_map.get(name, cfg.default_model),
+        max_turns=getattr(cfg, "max_turns", 20),
+        max_retries=getattr(cfg, "provider_max_retries", 2),
+        retry_delay=getattr(cfg, "provider_retry_delay", 2.0),
+    )
+
+    from src.agents.agent_factory import execute_tool
+
+    async def execute(name: str, args: dict) -> str:
+        result = await execute_tool(name, args, user_id, system_prompt=cfg.system_prompt, bubble=bubble)
+        if result.startswith("__SEND_FILE__:"):
+            parts = result.split(":", 2)
+            file_path = parts[1] if len(parts) > 1 else ""
+            caption = parts[2] if len(parts) > 2 else ""
+            if file_path:
+                sent = await _send_agent_file(bot, chat_id, cfg.workspace_path, file_path, caption)
+                result = f"File sent: {file_path}" if sent else f"Failed to send file: {file_path}"
+        return result
+
+    async def on_provider_failure(attempt: int, last_error) -> bool:
+        action = await _show_retry_countdown(
+            bot, chat_id, message_id, worker_id or str(user_id),
+            wait_seconds=30, attempt=attempt,
+        )
+        return action != "stop"
+
     try:
-        max_turns = getattr(cfg, "max_turns", 20)
-        turn = 0
-
-        while turn < max_turns:
-            # Check cancel flag
-            if _CANCEL_FLAGS.get(_session_id, False):
-                await flush(f"{_agent_name(cfg)} task stopped by user.")
-                _CANCEL_FLAGS[_session_id] = False
-                return
-            
-            bubble.update("Thinking", f"turn {turn + 1}...")
-            
-            # Get tool schemas for JSON function calling
-            from src.tools.schemas import get_all_schemas
-            tool_schemas = get_all_schemas()
-            logger.info("tool_schemas_loaded", count=len(tool_schemas))
-            # Pass ToolSchema objects - providers will call to_openai() themselves
-            openai_schemas = tool_schemas
-            
-            # Use provider-specific models from config (with fallbacks)
-            model_map = {
-                "groq": getattr(cfg, "groq_model", "llama-3.3-70b-versatile"),
-                "openrouter": getattr(cfg, "openrouter_model", "google/gemini-2.0-flash-001"),
-                "gemini": getattr(cfg, "gemini_model", "gemini-2.0-flash"),
-                "ollama": getattr(cfg, "ollama_model", "llama3.2"),
-                "g4f": getattr(cfg, "g4f_model", "MiniMaxAI/MiniMax-M2.5"),
-            }
-
-            resp = None
-            last_error = None
-            for p_name in priorities:
-                # Check cancel between providers
-                if _CANCEL_FLAGS.get(_session_id, False):
-                    await flush(f"{_agent_name(cfg)} task stopped by user.")
-                    _CANCEL_FLAGS[_session_id] = False
-                    return
-                
-                # Build payload with correct model for this provider
-                payload = {
-                    "model": model_map.get(p_name, cfg.default_model),
-                    "messages": thought_history,
-                }
-                
-                _max_retries = getattr(cfg, "provider_max_retries", 2)
-                _base_delay  = getattr(cfg, "provider_retry_delay", 2.0)
-                for _attempt in range(_max_retries + 1):
-                    try:
-                        resp = await asyncio.wait_for(
-                            pool.request_with_key_structured(user_id, p_name, payload, openai_schemas),
-                            timeout=60.0,
-                        )
-                        if resp.has_tool_calls or resp.content:
-                            break
-                    except asyncio.TimeoutError as _exc:
-                        last_error = f"Provider {p_name} timed out"
-                        logger.warning(
-                            "orchestration_provider_timeout",
-                            provider=p_name,
-                            attempt=_attempt + 1,
-                            timeout=60,
-                        )
-                        if _attempt < _max_retries:
-                            await asyncio.sleep(_base_delay * (2 ** _attempt))
-                            continue
-                        resp = None
-                        break
-                    except Exception as _exc:
-                        last_error = str(_exc)
-                        if _is_fatal_provider_error(last_error):
-                            logger.warning(
-                                "orchestration_provider_failed",
-                                provider=p_name,
-                                error=last_error,
-                            )
-                            resp = None
-                            break
-                        logger.warning(
-                            "orchestration_provider_transient",
-                            provider=p_name,
-                            attempt=_attempt + 1,
-                            error=last_error,
-                        )
-                        if _attempt < _max_retries:
-                            await asyncio.sleep(_base_delay * (2 ** _attempt))
-                            continue
-                        resp = None
-                        break
-                if resp and (resp.has_tool_calls or resp.content):
-                    break
-
-            if not resp:
-                _provider_retry += 1
-                logger.warning("all_providers_failed_retrying", turn=turn,
-                               retry=_provider_retry, last_error=last_error)
-
-                # Deadlock guard: if all providers fail repeatedly on the SAME
-                # turn (e.g. Groq deterministically rejects this exact history
-                # with tool_use_failed every time), stop looping forever.
-                # Deliver the last known-good no-tool-call answer if we have one.
-                if _provider_retry >= 3 and _pending_content is not None:
-                    logger.warning("orchestration_same_turn_retry_limit", turn=turn,
-                                   has_pending=_pending_content is not None)
-                    await bubble.stop()
-                    if _pending_content:
-                        _final_message = _pending_content
-                    else:
-                        _final_message = ('I ran into repeated provider errors and could not finish this task. ' + _friendly_provider_error(last_error))
-                    break
-
-                await bubble.stop()
-                action = await _show_retry_countdown(
-                    bot, chat_id, message_id, _session_id,
-                    wait_seconds=30, attempt=_provider_retry,
-                )
-                if action == "stop":
-                    _CANCEL_FLAGS[_session_id] = False
-                    return
-                await bubble.start(flush)
-                bubble.update("Thinking", f"turn {turn + 1} (retry {_provider_retry})...")
-                continue  # retry same turn
-            
-            # Handle tool calls from JSON response
-            if resp.has_tool_calls:
-                for tool_call in resp.tool_calls:
-                    t_name = tool_call.name
-                    t_args = tool_call.arguments  # Already parsed as dict!
-                    
-                    logger.info("tool_call_received", tool=t_name, arguments=t_args)
-                    
-                    preamble = ""  # No preamble for tool calls
-                    if preamble and len(preamble) > 5:
-                        narrative_chunks.append(preamble)
-                    
-                    bubble.update("Tool", f"running {t_name}...")
-                    from src.agents.agent_factory import execute_tool
-                    tool_result = await execute_tool(t_name, t_args, user_id, system_prompt=cfg.system_prompt, bubble=bubble)
-                    
-                    logger.info("tool_result", tool=t_name, result_preview=tool_result[:100] if tool_result else None)
-                    
-                    # Handle file delivery marker
-                    if tool_result.startswith("__SEND_FILE__:"):
-                        parts = tool_result.split(":", 2)
-                        file_path = parts[1] if len(parts) > 1 else ""
-                        file_caption = parts[2] if len(parts) > 2 else ""
-                        if file_path:
-                            sent = await _send_agent_file(bot, chat_id, cfg.workspace_path, file_path, file_caption)
-                            tool_result = f"File sent: {file_path}" if sent else f"Failed to send file: {file_path}"
-
-                    # end_thinking sentinel — extract final message, exit both loops
-                    if tool_result.startswith("__END_THINKING__:"):
-                        _final_message = tool_result[len("__END_THINKING__:"):]
-                        thought_history.append({
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": tool_call.call_id,
-                                "type": "function",
-                                "function": {"name": t_name, "arguments": json.dumps(t_args)},
-                            }],
-                        })
-                        thought_history.append({
-                            "role": "tool",
-                            "content": "[end_thinking acknowledged]",
-                            "tool_call_id": tool_call.call_id,
-                        })
-                        logger.info("end_thinking_received", preview=_final_message[:80])
-                        break  # break inner tool loop
-
-                    thought_history.append({"role": "assistant", "content": None, "tool_calls": [{"id": tool_call.call_id, "type": "function", "function": {"name": t_name, "arguments": json.dumps(t_args)}}]})
-                    thought_history.append({"role": "tool", "content": tool_result, "tool_call_id": tool_call.call_id})
-                    if f"turn_{turn}" not in agent_results:
-                        agent_results[f"turn_{turn}"] = []
-                    agent_results[f"turn_{turn}"].append({"output": tool_result, "tool_used": t_name})
-
-                # end_thinking was called — exit turn loop cleanly
-                if _final_message is not None:
-                    break
-
-                turn += 1  # advance to next turn
-                _provider_retry = 0
-                _pending_content = None
-                continue  # while loop
-
-            # No tool call — LLM produced raw text. Inject correction warning.
-            _no_tool_corr += 1
-            logger.warning(
-                "orchestration_no_tool_call",
-                turn=turn,
-                correction=_no_tool_corr,
-                preview=(resp.content or "")[:80],
-            )
-            if _no_tool_corr > 3:
-                logger.warning("orchestration_correction_limit_reached", turn=turn)
-                _final_message = (resp.content or "").strip() or "Task complete."
-                break
-            _pending_content = (resp.content or "").strip() or _pending_content
-            thought_history.append({
-                "role": "user",
-                "content": _CORRECTION_WARNING + (resp.content or ""),
-            })
-            _provider_retry = 0  # reset — fresh attempt on the correction
-            continue  # while loop — same turn, no increment
-
-        # ---- Post-loop: render final message ----
-        if _final_message is None:
-            _final_message = (resp.content or "").strip() if resp else ""
-            if not _final_message:
-                _final_message = "Task complete."
-            logger.warning("orchestration_max_turns_no_end_thinking")
-
-        output = _final_message
-        bubble.update("Thinking", "done")
-        await bubble.stop()
-
-        final = _strip_legacy_tool_syntax(output)
-        if final:
-            narrative_chunks.append(final)
-
-            unique = []
-            for c in narrative_chunks:
-                if c not in unique and len(c) > 2:
-                    unique.append(c)
-            full_text = "\n\n".join(unique) or "Task complete."
-
-            # Strip leaked tool markers from final display
-            for marker in ("RESEARCH_FINDINGS", "SYSTEM_DATA", "TOOL_RESULT"):
-                if marker in full_text:
-                    full_text = full_text.split(marker)[0].strip()
-
-            findings_block = ""
-            cfg_debug = getattr(cfg, "log_level", "info").lower() == "debug"
-            if agent_results and cfg_debug:
-                findings_block = "\n\n<b>Process log:</b>\n"
-                for aid, res in agent_results.items():
-                    if res.get("tool_used") == "declare_step":
-                        continue
-                    tool = res.get("tool_used", "analysis")
-                    preview = str(res.get("output", "done"))
-                    preview = (preview[:120] + "...") if len(preview) > 120 else preview
-                    findings_block += f"  {tool}: {_escape_html(preview)}\n"
-
-            full_response = full_text + findings_block
-            await add_chat_message(user_id, "assistant", full_text, metadata=agent_results)
-
-            # Send in chunks if too long
-            chunks = _split_message(full_response, 4000)
-            for i, chunk in enumerate(chunks):
-                if i == 0:
-                    try:
-                        await bot.edit_message_text(
-                            chat_id=chat_id, message_id=message_id, text=chunk, parse_mode="HTML"
-                        )
-                    except Exception:
-                        await bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=chunk)
-                else:
-                    try:
-                        await bot.send_message(chat_id=chat_id, text=chunk, parse_mode="HTML")
-                    except Exception:
-                        await bot.send_message(chat_id=chat_id, text=chunk)
-
-            if len(history) >= cfg.max_context_messages:
-                asyncio.create_task(_trigger_summarization(user_id, history, summary, pool, cfg))
-            return
-
-        # Turn limit reached
-        await bubble.stop()
-        await bot.edit_message_text(
-            chat_id=chat_id, message_id=message_id,
-            text="The reasoning loop reached its turn limit. Please rephrase your request."
+        result = await run_loop(
+            thought_history, user_id=user_id, pool=pool, schemas=get_all_schemas(),
+            execute=execute, cfg=loop_cfg, on_status=bubble.update,
+            on_provider_failure=on_provider_failure,
         )
 
-    except asyncio.CancelledError:
-        # Task was cancelled by stop button
-        logger.info("orchestration_cancelled", user_id=user_id)
-        await bubble.stop()
-        # Message already updated by cancel flag check
-        return
+        if result.ended == "provider_failure":
+            if result.text:
+                output = result.text
+            else:
+                output = ("I ran into repeated provider errors and could not finish this task. "
+                          + _friendly_provider_error(result.last_error))
+        else:
+            output = result.text or "Task complete."
+        if result.ended == "max_turns":
+            logger.warning("orchestration_max_turns_no_end_thinking")
 
+        agent_results: dict = {}
+        for entry in result.tool_log:
+            agent_results.setdefault(f"turn_{entry['turn']}", []).append(
+                {"output": entry["output"], "tool_used": entry["tool"]})
+
+        full_text = _strip_legacy_tool_syntax(output) or "Task complete."
+        for marker in ("RESEARCH_FINDINGS", "SYSTEM_DATA", "TOOL_RESULT"):
+            if marker in full_text:
+                full_text = full_text.split(marker)[0].strip()
+
+        await add_chat_message(user_id, "assistant", full_text, metadata=agent_results)
+
+        # The working message becomes a short marker. The answer itself is
+        # delivered by the front agent as a new message (so it notifies).
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text=f"✅ [{worker_id}] done" if worker_id else "✅ done",
+            )
+        except Exception:
+            pass
+
+        if len(history) >= cfg.max_context_messages:
+            asyncio.create_task(_trigger_summarization(user_id, history, summary, pool, cfg))
+        return full_text
+
+    except asyncio.CancelledError:
+        logger.info("orchestration_cancelled", user_id=user_id, worker=worker_id)
+        await flush(f"{_agent_name(cfg)} task stopped.")
+        raise  # let the supervisor record it as cancelled
     except Exception as exc:
         logger.exception("orchestration_loop_failed", error=str(exc))
-        await bubble.stop()
-        await bot.send_message(chat_id=chat_id, text=f"A fatal error occurred: {_escape_html(str(exc))}")
+        try:
+            await bot.edit_message_text(chat_id=chat_id, message_id=message_id,
+                                        text=f"❌ [{worker_id}] failed" if worker_id else "❌ failed")
+        except Exception:
+            pass
+        raise  # supervisor records the failure and the front agent reports it
+    finally:
+        _WORKER_UI.pop(worker_id, None)
+        bubble.close()
 
 
 def _split_message(text: str, max_len: int) -> list:
@@ -1913,72 +1337,6 @@ async def _send_agent_file(bot, chat_id: int, workspace: str,
         return False
 
 
-# ---------------------------------------------------------------------------
-# /autowatch — natural language watcher creation
-# ---------------------------------------------------------------------------
-
-async def autowatch_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/autowatch <goal> — AI decides what to monitor and sets it up."""
-    from src.agents.background.manager import BackgroundAgentManager
-    from src.db.key_store import upsert_user
-    cfg = Config.get()
-
-    goal = " ".join(context.args).strip() if context.args else ""
-    if not goal:
-        await update.message.reply_html(
-            "<b>/autowatch</b> — let the AI decide what to monitor\n\n"
-            "<b>Examples:</b>\n"
-            "/autowatch be a guardian to this server\n"
-            "/autowatch monitor my nginx and postgres\n"
-            "/autowatch alert me if disk gets above 80% and report weekly usage\n"
-            "/autowatch watch for OOM killer in dmesg every 5 minutes\n\n"
-            "The AI will decide which watcher types to create, write any needed "
-            "scripts, and start them automatically."
-        )
-        return
-
-    tg_user = update.effective_user
-    chat_id = update.effective_chat.id
-    user_id = await upsert_user(tg_user.id, tg_user.username)
-    manager = BackgroundAgentManager.get()
-
-    if manager is None:
-        await update.message.reply_text("Background manager not running.")
-        return
-
-    sent = await update.message.reply_text(
-        f"{_agent_name(cfg)} is deciding what to monitor..."
-    )
-
-    try:
-        created = await manager.create_from_natural_language(user_id, chat_id, goal)
-        if not created:
-            await context.bot.edit_message_text(
-                chat_id=sent.chat_id, message_id=sent.message_id,
-                text="Could not create any watchers. Try rephrasing or use /watch manually."
-            )
-            return
-
-        lines = [f"Started {len(created)} background agent(s):\n"]
-        for c in created:
-            lines.append(
-                f"<code>{c.id}</code> [{c.watcher_type}] — {_escape_html(c.name)}\n"
-                f"  {_escape_html(c.description[:80])} (every {c.interval_seconds}s)"
-            )
-        lines.append(f"\nUse /watchers to see all · /stopwatch &lt;id&gt; to stop one")
-
-        await context.bot.edit_message_text(
-            chat_id=sent.chat_id, message_id=sent.message_id,
-            text="\n".join(lines), parse_mode="HTML"
-        )
-    except Exception as exc:
-        logger.exception("autowatch_failed", error=str(exc))
-        await context.bot.edit_message_text(
-            chat_id=sent.chat_id, message_id=sent.message_id,
-            text=f"Failed: {_escape_html(str(exc))}"
-        )
-
-
 async def pinmemory_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/pinmemory &lt;key&gt; — pin a memory so it's always injected into context."""
     from src.db.chat_store import pin_memory
@@ -2072,6 +1430,14 @@ def build_application(config: Config):
         from src.db.key_store import init_db
         await init_db()
 
+        # Tell the user about work a previous process left unfinished
+        try:
+            lost = await _get_front(application.bot).report_interrupted()
+            if lost:
+                logger.info("interrupted_outcomes_reported", count=lost)
+        except Exception as exc:
+            logger.warning("interrupted_report_failed", error=str(exc))
+
         # Ensure workspace directory exists
         try:
             from src.tools.workspace import get_workspace_path
@@ -2134,12 +1500,7 @@ def build_application(config: Config):
     app.add_handler(CommandHandler("pinmemory", pinmemory_handler))
     app.add_handler(CommandHandler("unpinmemory", unpinmemory_handler))
     app.add_handler(CommandHandler("deletememory", deletememory_handler))
-    app.add_handler(CommandHandler("autowatch", autowatch_handler))
-    app.add_handler(CommandHandler("watch", watch_handler))
-    app.add_handler(CommandHandler("watchers", watchers_handler))
-    app.add_handler(CommandHandler("stopwatch", stopwatch_handler))
     app.add_handler(CommandHandler("stop", stop_command_handler))
-    app.add_handler(CommandHandler("wakelog", wakelog_handler))
     app.add_handler(CommandHandler("providers", providers_handler))
     app.add_handler(CommandHandler("reload", reload_handler))
     app.add_handler(CommandHandler("files", files_handler))
@@ -2164,6 +1525,11 @@ def build_application(config: Config):
 
 def main() -> None:
     load_dotenv()
+    if not os.environ.get("OWNER_USER_ID", "").strip() and os.environ.get("RIKA_ALLOW_OPEN", "").strip() != "1":
+        raise SystemExit(
+            "OWNER_USER_ID is not set. The agent has shell access, so it refuses to start "
+            "without an owner. Set OWNER_USER_ID in .env (or RIKA_ALLOW_OPEN=1 for local development only)."
+        )
     config = Config.get()
 
     if config.enable_telegram:

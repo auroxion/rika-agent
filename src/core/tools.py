@@ -109,6 +109,13 @@ class ToolExecutor:
         if tool_name == "delegate_task":
             from src.agents.agent_factory import ConcreteAgent
             from src.agents.agent_models import AgentSpec
+            from src.agents.agent_factory import MAX_AGENT_DEPTH
+            depth = getattr(self, "_current_depth", 0)
+            if depth >= MAX_AGENT_DEPTH - 1:
+                return (
+                    "Error: delegate_task is not available inside a sub-agent "
+                    f"(max depth {MAX_AGENT_DEPTH}). Do the work yourself."
+                )
             query = arguments.get("query", "")
             sub_spec = AgentSpec(
                 id="sub_research",
@@ -117,9 +124,22 @@ class ToolExecutor:
                 system_prompt=system_prompt,
                 tools=["web_search", "curl", "wikipedia_search", "run_shell_command"],
             )
-            sub = ConcreteAgent(sub_spec, bubble=bubble, depth=0)
+            sub = ConcreteAgent(sub_spec, bubble=bubble, depth=depth + 1)
             res = await sub.run({"user_id": user_id, "message": query, "full_context": query})
             return res.get("output", "No result.")
+
+        # Agent-managed triggers (replace the old /watch commands)
+        if tool_name in ("create_trigger", "list_triggers", "remove_trigger"):
+            from src.agents.background import trigger_tools as tt
+            from src.core.request_context import current_chat_id
+            if tool_name == "create_trigger":
+                from src.config import Config
+                return await tt.create_trigger(
+                    arguments, user_id, current_chat_id.get(),
+                    workspace=getattr(Config.get(), "workspace_path", None))
+            if tool_name == "list_triggers":
+                return await tt.list_triggers(user_id)
+            return await tt.remove_trigger(str(arguments.get("trigger_id", "")), user_id)
 
         # File send signal
         if tool_name == "send_file":
@@ -155,11 +175,6 @@ class ToolExecutor:
             message = arguments.get("message", "").strip()
             return f"__END_THINKING__:{message}"
 
-        # end_thinking — intercepted before registry, like declare_step
-        if tool_name == "end_thinking":
-            message = arguments.get("message", "").strip()
-            return f"__END_THINKING__:{message}"
-
         # Registry tools
         tool_fn = self.registry.get(tool_name)
         if tool_fn is None:
@@ -185,12 +200,16 @@ class ToolExecutor:
                     timeout=timeout + 5
                 )
             elif tool_name == "watch_task_logs":
+                try:
+                    watch_secs = min(max(int(arguments.get("timeout", 30)), 5), 120)
+                except (TypeError, ValueError):
+                    watch_secs = 30
                 raw = await asyncio.wait_for(
                     tool_fn(
                         arguments.get("file_path", ""),
-                        arguments.get("timeout", "30"),
+                        str(watch_secs),
                     ),
-                    timeout=self.tool_timeout
+                    timeout=watch_secs + 5
                 )
             elif tool_name == "write_file":
                 raw = await asyncio.wait_for(

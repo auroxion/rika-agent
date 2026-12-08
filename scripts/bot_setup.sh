@@ -79,7 +79,7 @@ if [ "$SKIP_ENV" -eq 0 ]; then
     echo ""
     say "Your Telegram user ID (message ${C}@userinfobot${NC} to find it):"
     ask "Your Telegram ID (required for single-user auth):"; read -r OWNER_ID
-    [[ -z "$OWNER_ID" ]] && warn "No owner ID set — bot will respond to ALL users (not recommended)"
+    [[ -z "$OWNER_ID" ]] && warn "No owner ID set. The bot will refuse to start. Add OWNER_USER_ID to .env (or RIKA_ALLOW_OPEN=1 for local development only)."
 
     echo ""
     say "Give your agent a name (optional — press Enter for default)"
@@ -307,7 +307,7 @@ if [ "$SKIP_ENV" -eq 0 ]; then
 
     echo ""
     say "Your Telegram user ID (message ${C}@userinfobot${NC} to find it):"
-    ask "Your Telegram ID (Enter to skip):"; read -r OWNER_ID
+    ask "Your Telegram ID (required, the bot will not start without it):"; read -r OWNER_ID
 
     echo ""
     say "Give your agent a name! (optional, press Enter for default)"

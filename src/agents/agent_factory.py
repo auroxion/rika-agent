@@ -117,6 +117,7 @@ async def execute_tool(
         arguments=arguments,
         user_id=user_id,
         system_prompt=system_prompt,
+        bubble=bubble,
     )
 
 
@@ -154,7 +155,12 @@ class ConcreteAgent(BaseAgent):
         # Core tools from spec
         base = list(self.spec.tools)
         # Always add memory tools + use_skill
-        extras = ["save_memory", "get_memories", "save_skill", "use_skill", "delegate_task"]
+        extras = ["save_memory", "get_memories", "save_skill", "use_skill"]
+        # Only top-level agents may delegate; sub-agents cannot spawn more.
+        if self.depth < MAX_AGENT_DEPTH - 1:
+            extras.append("delegate_task")
+        else:
+            base = [t for t in base if t != "delegate_task"]
         all_tools = base + [e for e in extras if e not in base]
 
         schemas = get_schemas_for_tools(all_tools)
@@ -166,27 +172,9 @@ class ConcreteAgent(BaseAgent):
                 s.description = s.description + f" Available: {', '.join(skill_names[:20])}"
         return schemas
 
-    async def _request_structured(
-        self, user_id: int, messages: list, schemas: list
-    ) -> StructuredResponse:
-        cfg = Config.get()
-        pool = get_pool()
-        payload = {"model": cfg.default_model, "messages": messages}
-        for provider in (cfg.default_provider_priority or ["gemini", "groq", "openrouter"]):
-            try:
-                resp = await asyncio.wait_for(
-                    pool.request_with_key_structured(user_id, provider, payload, schemas),
-                    timeout=30.0,
-                )
-                return resp
-            except asyncio.TimeoutError:
-                logger.warning("agent_request_timeout", provider=provider)
-                continue
-            except Exception as exc:
-                logger.warning("agent_provider_failed", provider=provider, error=str(exc))
-        raise RuntimeError("All providers failed.")
-
     async def run(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        from src.agents.loop import LoopConfig, run_loop
+
         cfg = Config.get()
         user_id = int(context.get("user_id", 0))
         message = context.get("message", "")
@@ -210,106 +198,38 @@ class ConcreteAgent(BaseAgent):
             {"role": "system", "content": sys_msg},
             {"role": "user", "content": f"Context: {full_context}\n\nTask: {message}"},
         ]
-        tool_used: Optional[str] = None
         send_files: List[Dict] = []
 
-        for _turn in range(MAX_TOOL_TURNS):
-            try:
-                response = await self._request_structured(user_id, messages, schemas)
-            except Exception as exc:
-                return {"id": self.spec.id, "output": f"Error: {exc}"}
+        async def execute(name: str, args: Dict[str, Any]) -> str:
+            if self.bubble:
+                self.bubble.update(self.spec.id, f"calling {name}...")
+            result = await execute_tool(
+                name, args, user_id,
+                depth=self.depth, system_prompt=sys_msg, bubble=self.bubble,
+            )
+            if result.startswith("__SEND_FILE__:"):
+                parts = result[len("__SEND_FILE__:"):].split(":", 1)
+                send_files.append({"path": parts[0], "caption": parts[1] if len(parts) > 1 else ""})
+                result = f"File queued: {parts[0]}"
+            return result
 
-            # Function calling path
-            if response.has_tool_calls:
-                tool_results = []
-                for tc in response.tool_calls:
-                    if self.bubble:
-                        self.bubble.update(self.spec.id, f"calling {tc.name}...")
-                    result_str = await execute_tool(
-                        tc.name, tc.arguments, user_id,
-                        depth=self.depth, system_prompt=sys_msg, bubble=self.bubble,
-                    )
-                    tool_used = tc.name
-                    if result_str.startswith("__SEND_FILE__:"):
-                        parts = result_str[len("__SEND_FILE__:"):].split(":", 1)
-                        send_files.append({
-                            "path": parts[0],
-                            "caption": parts[1] if len(parts) > 1 else "",
-                        })
-                        result_str = f"File queued: {parts[0]}"
-                    tool_results.append({
-                        "tool_call_id": tc.call_id,
-                        "name": tc.name,
-                        "content": result_str,
-                    })
-
-                messages.append({
-                    "role": "assistant",
-                    "content": response.content or "",
-                    "tool_calls": [
-                        {
-                            "id": tc.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": json.dumps(tc.arguments),
-                            },
-                        }
-                        for tc in response.tool_calls
-                    ],
-                })
-                for tr in tool_results:
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tr["tool_call_id"],
-                        "content": tr["content"],
-                    })
-                continue
-
-            # Text-protocol fallback
-            if schemas:
-                t_name, t_args = _parse_text_tool_call(response.content)
-                if t_name:
-                    if self.bubble:
-                        self.bubble.update(self.spec.id, f"using {t_name}...")
-                    result_str = await execute_tool(
-                        t_name, t_args or {}, user_id,
-                        depth=self.depth, system_prompt=sys_msg,
-                    )
-                    tool_used = t_name
-                    if result_str.startswith("__SEND_FILE__:"):
-                        parts = result_str[len("__SEND_FILE__:"):].split(":", 1)
-                        send_files.append({
-                            "path": parts[0],
-                            "caption": parts[1] if len(parts) > 1 else "",
-                        })
-                        result_str = f"File queued: {parts[0]}"
-                    messages.append({"role": "assistant", "content": response.content})
-                    messages.append({
-                        "role": "user",
-                        "content": f"Result:\n{result_str}\n\nContinue.",
-                    })
-                    continue
-
-            # Final response
-            return {
-                "id": self.spec.id,
-                "output": response.content.strip(),
-                "tool_used": tool_used,
-                "send_files": send_files,
-            }
-
-        # Turn limit — synthesize
-        try:
-            final = await self._request_structured(user_id, messages, [])
-            return {
-                "id": self.spec.id,
-                "output": final.content,
-                "tool_used": tool_used,
-                "send_files": send_files,
-            }
-        except Exception as exc:
-            return {"id": self.spec.id, "output": f"Error: {exc}", "send_files": send_files}
+        loop_cfg = LoopConfig(
+            priorities=cfg.default_provider_priority or ["gemini", "groq", "openrouter"],
+            model_for=lambda _name: cfg.default_model,
+            max_turns=MAX_TOOL_TURNS,
+            provider_timeout=30.0,
+            max_retries=0,
+            mode="text",
+        )
+        res = await run_loop(
+            messages, user_id=user_id, pool=get_pool(), schemas=schemas,
+            execute=execute, cfg=loop_cfg, text_tool_parser=_parse_text_tool_call,
+        )
+        if res.ended == "provider_failure":
+            return {"id": self.spec.id, "output": f"Error: All providers failed. {res.last_error or ''}".strip(),
+                    "send_files": send_files}
+        tool_used = res.tool_log[-1]["tool"] if res.tool_log else None
+        return {"id": self.spec.id, "output": res.text, "tool_used": tool_used, "send_files": send_files}
 
 
 class AgentFactory:
