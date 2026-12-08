@@ -171,7 +171,7 @@ if [ "$SKIP_ENV" -eq 0 ]; then
     [[ -z "$OWNER_ID" ]] && warn "No owner ID set. The bot will refuse to start. Add OWNER_USER_ID to .env (or RIKA_ALLOW_OPEN=1 for local development only)."
 
     echo ""
-    say "Give your agent a name (optional — press Enter for default)"
+    say "Give your agent a name (optional, press Enter for Rika)"
     say "  Examples: rika, aria, rei, cipher, lain"
     ask "Agent name:"; read -r AGENT_NAME
 

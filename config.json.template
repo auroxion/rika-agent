@@ -1,7 +1,7 @@
 {
   "_comment": "Copy this to config.json and fill in your values. Never commit config.json with real keys. Owner authentication is set via OWNER_USER_ID in .env, not here.",
 
-  "bot_name": "rika-agent",
+  "bot_name": "Rika",
 
   "default_provider_priority": ["groq", "openrouter", "gemini"],
   "default_model": "gemini-2.0-flash",

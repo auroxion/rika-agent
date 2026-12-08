@@ -20,8 +20,8 @@ class OpenRouterProvider(BaseProvider):
         return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/auroxion/rk-agent",
-            "X-Title": "rk-agent",
+            "HTTP-Referer": "https://github.com/auroxion/rika-agent",
+            "X-Title": "rika-agent",
         }
 
     def _raise(self, r: httpx.Response) -> None:

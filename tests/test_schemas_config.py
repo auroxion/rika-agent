@@ -32,3 +32,11 @@ def test_unknown_config_key_is_logged(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Config.load(str(p))
     assert seen["config_unknown_keys"]["keys"] == ["typo_key"]
+
+
+def test_agent_name_rendered_into_prompt(tmp_path, monkeypatch):
+    from src.config import render_identity, DEFAULT_AGENT_NAME
+    assert DEFAULT_AGENT_NAME == "Rika"
+    assert render_identity("Your name is {{agent_name}}.", "Aria") == "Your name is Aria."
+    assert render_identity("Name: ${AGENT_NAME:-rika}", "Aria") == "Name: Aria"
+    assert render_identity("No placeholder here", "Aria").startswith("Your name is Aria.")

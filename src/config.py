@@ -6,6 +6,7 @@ disk on every incoming message. Config.reload() forces a fresh read.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import ClassVar, List, Optional
@@ -13,15 +14,28 @@ from typing import ClassVar, List, Optional
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict
 
+DEFAULT_AGENT_NAME = "Rika"
+
 _cache: Optional["Config"] = None
 _cache_at: float = 0.0
 _CACHE_TTL: float = 30.0
 
 
+def render_identity(text: str, name: str) -> str:
+    """Fill the agent name into soul.md. Supports {{agent_name}} and the legacy
+    shell-style ${AGENT_NAME:-x} placeholder. If the soul never mentions the
+    name, prepend one line so the LLM always knows it."""
+    out = re.sub(r"\$\{AGENT_NAME(?::-[^}]*)?\}", lambda _m: name, text)
+    out = out.replace("{{agent_name}}", name)
+    if name not in out:
+        out = f"Your name is {name}.\n\n{out}"
+    return out
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    bot_name: str = "rk-agent"
+    bot_name: str = DEFAULT_AGENT_NAME  # the agent's name; AGENT_NAME env overrides
     access_mode: str = "allowlist"
     allowed_user_ids: List[int] = []
     default_provider_priority: List[str] = ["groq", "openrouter", "gemini"]
@@ -192,11 +206,16 @@ class Config(BaseModel):
                     "vercel"
                 ] + cfg.default_provider_priority
             cfg.vercel_enabled = True
+        env_name = _os.environ.get("AGENT_NAME", "").strip()
+        if env_name:
+            cfg.bot_name = env_name
+        name = (cfg.bot_name or "").strip() or DEFAULT_AGENT_NAME
+        cfg.bot_name = name
         soul = Path("soul.md")
         identity = (
-            soul.read_text(encoding="utf-8")
+            render_identity(soul.read_text(encoding="utf-8"), name)
             if soul.exists()
-            else "You are a helpful, precise, and thoughtful AI assistant."
+            else f"Your name is {name}. You are a helpful, precise, and thoughtful AI assistant."
         )
         cfg.system_prompt = f"{identity}\n{cfg.get_tools_prompt()}\n{cls.TECHNICAL_MANDATES}"
         return cfg

@@ -237,7 +237,7 @@ KV_REST_API_TOKEN=
 
 ```json
 {
-  "bot_name": "rika-agent",
+  "bot_name": "Rika",
   "default_model": "gemini-2.0-flash",
   "default_provider_priority": ["groq", "openrouter", "gemini"],
 

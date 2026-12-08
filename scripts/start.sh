@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rk-agent start script
+# rika-agent start script
 set -euo pipefail
 
 C="\033[0;36m" G="\033[0;32m" R="\033[0;31m" Y="\033[0;33m" DIM="\033[2m" NC="\033[0m"
@@ -8,7 +8,7 @@ err()  { echo -e "  \033[0;31m✗\033[0m $*"; }
 info() { echo -e "  \033[2m→\033[0m $*"; }
 
 echo ""
-echo -e "  ${C}rk-agent${NC}"
+echo -e "  ${C}rika-agent${NC}"
 echo -e "  ${DIM}─────────────────────────${NC}"
 
 # Check .env
