@@ -29,8 +29,33 @@ class MessageSink(Protocol):
     async def finish(self) -> None: ...
 
 
+RETRY_CALLBACK = "retry"
+
+
 def stop_keyboard() -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": "⏹ Stop", "callback_data": STOP_CALLBACK}]]}
+
+
+def retry_keyboard() -> dict[str, Any]:
+    """rika's rate-limit keyboard: retry now, or stop."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "↻ Retry now", "callback_data": RETRY_CALLBACK},
+                {"text": "⏹ Stop", "callback_data": STOP_CALLBACK},
+            ]
+        ]
+    }
+
+
+#: What a rate-limited provider usually says. Telegram's own 429s say "retry after".
+_RATE_LIMIT_HINTS = ("rate limit", "rate-limit", "too many requests", "429", "retry after", "quota")
+
+
+def is_rate_limited(message: str) -> bool:
+    """Whether a failure is worth rika's countdown-and-retry treatment."""
+    lowered = (message or "").lower()
+    return any(hint in lowered for hint in _RATE_LIMIT_HINTS)
 
 
 @dataclass
@@ -98,6 +123,8 @@ class TelegramSink:
         """Turn callback data back into ("stop", None) or ("answer", (id, value))."""
         if data == STOP_CALLBACK:
             return ("stop", None)
+        if data == RETRY_CALLBACK:
+            return ("retry", None)
         parts = data.split(":")
         if len(parts) != 3 or parts[0] != BLOCK_PREFIX:
             return None

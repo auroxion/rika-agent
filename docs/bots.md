@@ -32,6 +32,11 @@ One message per turn is sent and then edited in place:
   Approve/Cancel, a `choice` block becomes one button per option, and a question
   block is answered by the next text message in that chat.
 - `/stop` or the Stop button cancels the running turn.
+- Files the turn wrote are sent back to the chat as documents (up to five, newest
+  first, 20 MB each), which is what rika's `__SEND_FILE__` marker did. A
+  conversation export goes back the same way.
+- A rate-limited turn says so, counts down from 30 seconds in the same message
+  with `Retry now` and `Stop`, then retries once. `Retry now` skips the wait.
 
 Up to two turns run at once per chat; a third message gets "Another task is
 already running. Please wait."
@@ -135,8 +140,9 @@ answer before the bot is reachable.
 | Rika's own admin commands (`/providers`, `/addkey`, `/reload`, `/memory` …) | Aira's own command router (`/model`, `/skills`, `/plan`, `/agent` …) |
 | 4000-character chunking, HTML parse mode | Same |
 | Per-user concurrency limit | Two turns per chat |
+| `__SEND_FILE__` delivery back to the chat | The files the turn wrote in the chat workspace are sent back as documents |
 | Photos to vision, text documents inlined | Same: photos become image attachments, text files are inlined up to 8000 characters |
-| Retry countdown with Stop / Retry now | Aira's provider retry policy runs inside the same bubble, so a retry is visible as another log line rather than a separate message |
+| 30s rate-limit countdown with Stop / Retry now | Same countdown in the same message, then one retry; `Retry now` ends the wait early |
 | Rika's agent loop with `end_thinking` | Aira's own agent loop, tools and approvals |
 | Rika's config, memory and provider stack | Aira's: same conversations, skills, tools and provider profiles as the desktop window |
 

@@ -8597,8 +8597,9 @@ class _BotBridgeRunner:
     def commands(self) -> list[tuple[str, str, str]]:
         return [(item.name, item.arguments, item.description) for item in command_definitions()]
 
-    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> None:
+    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> list[Path]:
         chat = runtime.chat(chat_id)
+        before = _workspace_snapshot(chat.workspace_root)
         if bot.instruction:
             _BOT_INSTRUCTIONS[chat_id] = bot.instruction
         else:
@@ -8609,6 +8610,9 @@ class _BotBridgeRunner:
             title = _bot_conversation_title(record, text) if record is not None else f"Bot: {text[:48]}"
             runtime.store.create_conversation(chat_id, title)
         await handle_message(sink, chat, text, None)
+        # rika answered a turn with the files it made (its __SEND_FILE__ marker).
+        # Aira knows the chat workspace, so the files a turn wrote are the answer.
+        return _workspace_new_files(chat.workspace_root, before)
 
     def _activate_skills(self, bot: BotRecord, chat: ChatRuntime) -> None:
         if not bot.skill_ids:
@@ -8774,6 +8778,53 @@ class _BotBridgeRunner:
         runtime.machine_coordinator.clear(chat_id)
         _BOT_INSTRUCTIONS.pop(chat_id, None)
         return True
+
+
+#: A file a turn wrote is offered back to the chat unless it is unreasonably big.
+_BOT_DELIVERY_LIMIT_BYTES = 20 * 1024 * 1024
+_BOT_DELIVERY_LIMIT_FILES = 5
+
+
+def _workspace_snapshot(root: Path | None) -> dict[str, float]:
+    """Modification times of the chat workspace, so a turn's output can be told apart."""
+    if root is None:
+        return {}
+    base = Path(root)
+    if not base.is_dir():
+        return {}
+    snapshot: dict[str, float] = {}
+    for path in base.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            snapshot[str(path)] = path.stat().st_mtime
+        except OSError:
+            continue
+    return snapshot
+
+
+def _workspace_new_files(root: Path | None, before: dict[str, float]) -> list[Path]:
+    """Files a turn created or rewrote, newest first, capped for a chat."""
+    if root is None:
+        return []
+    base = Path(root)
+    if not base.is_dir():
+        return []
+    changed: list[tuple[float, Path]] = []
+    for path in base.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if before.get(str(path)) == stat.st_mtime:
+            continue
+        if stat.st_size > _BOT_DELIVERY_LIMIT_BYTES:
+            continue
+        changed.append((stat.st_mtime, path))
+    changed.sort(reverse=True)
+    return [path for _, path in changed[:_BOT_DELIVERY_LIMIT_FILES]]
 
 
 def _bot_api_factory(token: str) -> TelegramBotApi:

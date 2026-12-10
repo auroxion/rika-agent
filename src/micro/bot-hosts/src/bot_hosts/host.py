@@ -27,11 +27,23 @@ from .commands import (
     render_retired,
 )
 from .render import WorkBubble, clamp_plain, escape_html, render_help, render_status
-from .sink import MessageSink, RecordingSink, TelegramSink, stop_keyboard
+from .sink import (
+    RETRY_CALLBACK,
+    MessageSink,
+    RecordingSink,
+    TelegramSink,
+    is_rate_limited,
+    retry_keyboard,
+    stop_keyboard,
+)
 from .telegram import TelegramBotApi, TelegramError
 
 MAX_TELEGRAM_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_INLINE_FILE_CHARS = 8000
+#: A turn that writes ten files should not flood the chat.
+MAX_DELIVERED_FILES = 5
+#: rika waited 30 seconds before retrying a rate-limited turn.
+RETRY_SECONDS = 30
 TEXT_SUFFIXES = (".txt", ".py", ".md", ".json", ".js", ".html", ".css", ".sql", ".sh", ".svg", ".yaml", ".yml", ".toml", ".csv")
 
 CommandCatalog = list[tuple[str, str, str]]
@@ -42,7 +54,8 @@ class BotRunner(Protocol):
 
     def commands(self) -> CommandCatalog: ...
 
-    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: MessageSink) -> None: ...
+    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: MessageSink) -> list[Path]:
+        """Run one turn. Returns the files the turn produced, for delivery back to the chat."""
 
     async def cancel(self, chat_id: str) -> None: ...
 
@@ -96,6 +109,7 @@ class BotHost:
     _stopping: bool = field(default=False, init=False)
     _pending: dict[str, tuple[int, str]] = field(default_factory=dict, init=False)
     _counter: int = field(default=0, init=False)
+    _retry_events: dict[str, asyncio.Event] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         self.status_state = BotStatus(bot_id=self.record.bot_id, state="stopped")
@@ -431,6 +445,12 @@ class BotHost:
         if data.startswith(f"{CONFIRM_PREFIX}:"):
             await self._resolve_confirm(data, telegram_chat_id)
             return
+        if data == RETRY_CALLBACK:
+            # A rate-limit countdown outlives the sink that started it.
+            event = self._retry_events.get(self._chat_id(telegram_chat_id))
+            if event is not None:
+                event.set()
+            return
         chat_id = self._chat_id(telegram_chat_id)
         sink = self._sinks.get(chat_id)
         resolved = sink.resolve_callback(data) if sink is not None else None
@@ -439,11 +459,19 @@ class BotHost:
         action, payload = resolved
         if action == "stop":
             await self.runner.cancel(chat_id)
+            event = self._retry_events.get(chat_id)
+            if event is not None:
+                event.set()
+            return
+        if action == "retry":
+            event = self._retry_events.get(chat_id)
+            if event is not None:
+                event.set()
             return
         block_id, answer = payload
         await sink.on_block_answer(block_id, answer)  # type: ignore[union-attr]
     # -- one turn -----------------------------------------------------------
-    async def _run(self, telegram_chat_id: int, text: str) -> None:
+    async def _run(self, telegram_chat_id: int, text: str, attempt: int = 0) -> None:
         chat_id = self._chat_id(telegram_chat_id)
         lock = self._locks.setdefault(chat_id, asyncio.Semaphore(self.max_concurrent))
         if lock.locked() and lock._value == 0:  # type: ignore[attr-defined]
@@ -471,8 +499,9 @@ class BotHost:
                 throttle=self.throttle,
             )
             self._sinks[chat_id] = sink
+            produced: list[Path] = []
             try:
-                await self.runner.run_turn(bot=self.record, chat_id=chat_id, text=text, sink=sink)
+                produced = await self.runner.run_turn(bot=self.record, chat_id=chat_id, text=text, sink=sink) or []
             except asyncio.CancelledError:
                 await self.runner.cancel(chat_id)
                 raise
@@ -485,12 +514,58 @@ class BotHost:
                 except Exception:  # noqa: BLE001 - finishing must not raise into the poll loop
                     pass
                 self._sinks.pop(chat_id, None)
+                await self._deliver_files(telegram_chat_id, produced)
                 self.status_state = _with(self.status_state, messages_out=self.status_state.messages_out + 1)
                 self._log(
                     "out",
                     "message",
                     {"chat_id": telegram_chat_id, "text": redact_for_log(sink.final_text, limit=500)},
                 )
+            if attempt == 0 and sink.failure and is_rate_limited(sink.failure):
+                if await self._countdown_retry(telegram_chat_id, message_id, sink.failure):
+                    await self._run(telegram_chat_id, text, attempt=attempt + 1)
+
+    async def _countdown_retry(self, telegram_chat_id: int, message_id: int, reason: str) -> bool:
+        """rika's rate-limit countdown: say what happened, count down, then retry.
+
+        Returns True when the turn should be retried, False when the owner stopped
+        it. "Retry now" ends the wait early; the same button rika offered.
+        """
+        chat_id = self._chat_id(telegram_chat_id)
+        event = asyncio.Event()
+        self._retry_events[chat_id] = event
+        self.logger.info("bot_rate_limited", extra={"bot_id": self.record.bot_id})
+        try:
+            for remaining in range(RETRY_SECONDS, 0, -1):
+                try:
+                    await self.api.edit_message_text(
+                        telegram_chat_id,
+                        message_id,
+                        f"<b>{escape_html(self.record.agent_name)}</b> is rate limited.\n"
+                        f"Retrying in {remaining}s.",
+                        reply_markup=retry_keyboard(),
+                    )
+                except TelegramError:
+                    pass
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=1.0)
+                    return True
+                except asyncio.TimeoutError:
+                    continue
+            return True
+        finally:
+            self._retry_events.pop(chat_id, None)
+
+    async def _deliver_files(self, telegram_chat_id: int, produced: list[Path]) -> None:
+        """Send the files a turn produced back to the chat, as rika's __SEND_FILE__ did."""
+        for path in produced[:MAX_DELIVERED_FILES]:
+            try:
+                await self.api.send_document(telegram_chat_id, Path(path), caption=Path(path).name)
+                self._log("out", "sendDocument", {"chat_id": telegram_chat_id, "name": Path(path).name})
+            except TelegramError as error:
+                self._log("out", "sendDocument", {"error": redact_for_log(str(error), limit=300)})
+            except OSError as error:
+                self._log("out", "sendDocument", {"error": type(error).__name__})
 
     def _answer_block(self, chat_id: str) -> Callable[[str, Any], Awaitable[None]]:
         async def _answer(block_id: str, answer: Any) -> None:

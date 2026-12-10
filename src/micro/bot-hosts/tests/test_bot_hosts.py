@@ -102,15 +102,17 @@ class FakeRunner:
         self.forgotten: list[str] = []
         self.cleared: list[str] = []
         self.deleted: list[str] = []
+        self.produced: list[Path] = []
 
     def commands(self) -> list[tuple[str, str, str]]:
         return [("model", "[model-id]", "Show or switch this chat's provider model.")]
 
-    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> None:
+    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> list[Path]:
         self.turns.append((chat_id, text))
         for frame in self.frames:
             await sink.send_json(frame)
         await sink.send_json({"type": "message", "content": self.reply, "final": True, "chat_id": chat_id})
+        return list(self.produced)
 
     async def cancel(self, chat_id: str) -> None:
         self.cancelled.append(chat_id)
@@ -630,3 +632,48 @@ def test_unknown_commands_fall_through_to_airas_router() -> None:
     host = _host_with(FakeApi(), runner)
     _send(host, "/model")
     assert runner.turns == [("bot-bot-test-9001", "/model")]
+
+
+def test_files_a_turn_wrote_are_sent_back_to_the_chat(tmp_path: Path) -> None:
+    produced = tmp_path / "report.csv"
+    produced.write_text("a,b\n", encoding="utf-8")
+    runner = FakeRunner()
+    runner.produced = [produced]
+    api = FakeApi()
+    host = _host_with(api, runner)
+    _send(host, "write me a csv")
+    documents = [call for call in api.calls if call[0] == "sendDocument"]
+    assert len(documents) == 1
+    assert documents[0][1]["caption"] == "report.csv"
+
+
+def test_a_rate_limited_turn_counts_down_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bot_hosts.host.RETRY_SECONDS", 1)
+    runner = FakeRunner()
+    runner.frames = [
+        {"type": "message_failed", "error": {"message": "429 Too Many Requests"}},
+    ]
+    api = FakeApi()
+    host = _host_with(api, runner)
+    _send(host, "hello")
+    assert len(runner.turns) == 2
+    assert any("rate limited" in text for text in api.edits)
+
+
+def test_retry_now_ends_the_wait_immediately() -> None:
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(host._countdown_retry(9001, 100, "rate limit"))  # noqa: SLF001
+        await asyncio.sleep(0)
+        await host._on_callback({  # noqa: SLF001
+            "id": "cb3",
+            "data": "retry",
+            "from": {"id": 42},
+            "message": {"message_id": 100, "chat": {"id": 9001}},
+        })
+        assert await asyncio.wait_for(task, timeout=5) is True
+
+    asyncio.run(scenario())
