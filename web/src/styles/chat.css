@@ -696,3 +696,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Slash-command completion: the name first, then what the command does. */
+.slash .mention-item { align-items: baseline; }
+.slash-label { flex: none; min-width: 104px; }
+.slash-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }

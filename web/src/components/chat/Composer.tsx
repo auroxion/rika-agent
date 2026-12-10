@@ -6,6 +6,7 @@ import { useCoarsePointer } from '../../lib/hooks/useMedia'
 import { useSettings } from '../../lib/store/settings'
 import { useSkills } from '../../lib/store/skills'
 import { useChatSkills } from '../../lib/bridge/chatSkills'
+import { useCommands } from '../../lib/bridge/commands'
 import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
@@ -24,6 +25,9 @@ interface Props {
 
 const AGENTIC = /\b(compare|research|analy[sz]e|review|audit|step by step|and then|investigate|summari[sz]e|plan)\b/i
 const MENTION_AT_CARET = /(^|\s)@([a-z0-9-]*)$/
+// A slash command is the whole message, so completion reads the text, not the caret.
+const SLASH_NAME = /^\/([a-z]*)$/
+const SLASH_SKILL = /^\/skills\s+([a-z0-9-]*)$/
 
 function isTextFile(file: File): boolean {
   if (file.type.startsWith('text/')) return true
@@ -45,6 +49,8 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
+  const [slashDismissed, setSlashDismissed] = useState(false)
+  const [slashActive, setSlashActive] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const coarse = useCoarsePointer()
@@ -54,7 +60,11 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   const seed = useUi((s) => s.composerSeed)
   const lastSeed = useRef(0)
 
+  const commands = useCommands((s) => s.commands)
+  const loadCommands = useCommands((s) => s.load)
+
   useEffect(() => void loadSkills(), [loadSkills])
+  useEffect(() => void loadCommands(), [loadCommands])
   useEffect(() => setMode(initialMode), [initialMode])
 
   useEffect(() => {
@@ -96,6 +106,58 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
     }
     return skillsOn ? skills.filter((s) => s.enabled) : []
   }, [chatId, chatSkillOwner, chatSkills, skills, skillsOn])
+  interface Completion {
+    key: string
+    label: string
+    detail: string
+    insert: string
+  }
+
+  const slash = useMemo((): { kind: 'command' | 'skill'; items: Completion[] } | null => {
+    if (slashDismissed) return null
+    const named = SLASH_NAME.exec(text)
+    if (named) {
+      const prefix = named[1].toLowerCase()
+      const items = commands
+        .filter((command) => command.name.startsWith(prefix))
+        .map((command) => ({
+          key: command.name,
+          label: `/${command.name}`,
+          detail: `${command.arguments ? `${command.arguments} ` : ''}${command.description}`.trim(),
+          insert: command.arguments ? `/${command.name} ` : `/${command.name}`,
+        }))
+      return items.length ? { kind: 'command', items } : null
+    }
+    const skillArg = SLASH_SKILL.exec(text)
+    if (skillArg) {
+      const prefix = skillArg[1].toLowerCase()
+      const items = enabled
+        .filter((skill) => skill.trigger.startsWith(prefix) || skill.name.toLowerCase().startsWith(prefix))
+        .slice(0, 8)
+        .map((skill) => ({
+          key: skill.id,
+          label: `/skills ${skill.trigger}`,
+          detail: skill.name,
+          insert: `/skills ${skill.trigger} `,
+        }))
+      return items.length ? { kind: 'skill', items } : null
+    }
+    return null
+  }, [commands, enabled, slashDismissed, text])
+
+  useEffect(() => setSlashActive(0), [slash?.kind, slash?.items.length])
+  useEffect(() => setSlashDismissed(false), [text])
+
+  const insertSlash = (item: Completion) => {
+    setText(item.insert)
+    const position = item.insert.length
+    requestAnimationFrame(() => {
+      area.current?.focus()
+      area.current?.setSelectionRange(position, position)
+      setCaret(position)
+    })
+  }
+
   const mention = MENTION_AT_CARET.exec(text.slice(0, caret))
   const options = useMemo(() => {
     if (!mention || mentionDismissed) return []
@@ -162,6 +224,18 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash && slash.items.length > 0) {
+      const count = slash.items.length
+      if (event.key === 'ArrowDown') { event.preventDefault(); setSlashActive((i) => (i + 1) % count); return }
+      if (event.key === 'ArrowUp') { event.preventDefault(); setSlashActive((i) => (i - 1 + count) % count); return }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault()
+        const pick = slash.items[slashActive]
+        if (pick) insertSlash(pick)
+        return
+      }
+      if (event.key === 'Escape') { event.preventDefault(); setSlashDismissed(true); return }
+    }
     if (options.length > 0) {
       if (event.key === 'ArrowDown') { event.preventDefault(); setActive((i) => (i + 1) % options.length); return }
       if (event.key === 'ArrowUp') { event.preventDefault(); setActive((i) => (i - 1 + options.length) % options.length); return }
@@ -208,6 +282,25 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false) }}
       onDrop={onDrop}
     >
+      {slash && slash.items.length > 0 && (
+        <ul className="mention slash" role="listbox" aria-label={slash.kind === 'command' ? 'Slash commands' : 'Chat skills'}>
+          {slash.items.map((item, i) => (
+            <li key={item.key} role="presentation">
+              <button
+                type="button"
+                role="option"
+                aria-selected={i === slashActive}
+                className="mention-item"
+                onMouseDown={(e) => { e.preventDefault(); insertSlash(item) }}
+              >
+                <span className="mono slash-label">{item.label}</span>
+                <span className="muted slash-detail">{item.detail}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
       {options.length > 0 && (
         <ul className="mention" role="listbox" aria-label="Skills">
           {options.map((s, i) => (
@@ -247,7 +340,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
         className="composer-input"
         rows={1}
         value={text}
-        placeholder={placeholder ?? (mode === 'fast' ? 'Ask anything. Type @ to use a skill.' : 'Describe the task. Type @ to use a skill.')}
+        placeholder={placeholder ?? (mode === 'fast' ? 'Ask anything. Type / for commands, @ to use a skill.' : 'Describe the task. Type / for commands, @ to use a skill.')}
         disabled={disabled}
         onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}

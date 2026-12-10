@@ -2963,6 +2963,17 @@ async def restore_branch_api(conversation_id: str, payload: dict[str, Any]) -> d
     return {"restored_messages": restored}
 
 
+@app.get("/api/commands")
+async def list_slash_commands_api() -> dict[str, Any]:
+    """The one slash-command registry, so the composer completes real commands (C15)."""
+    return {
+        "commands": [
+            {"name": item.name, "description": item.description, "arguments": item.arguments}
+            for item in command_definitions()
+        ]
+    }
+
+
 @app.get("/api/agent-tools")
 async def list_agent_tools_api() -> dict[str, Any]:
     """The agent tool registry as the GTK permission surface sees it (C09)."""
