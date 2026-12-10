@@ -126,10 +126,31 @@ class ContainerMachine:
         self.engine.stop(self.container_id, timeout_seconds=timeout_seconds)
 
     def pause(self) -> None:
-        self.engine.pause(self.container_id)
+        """Freeze the container through the freezer cgroup.
+
+        A host that runs the container without a cgroup cannot freeze it. That is
+        a capability gap rather than a bug, so it is reported as one, with the
+        reason the engine gave, instead of a raw engine error.
+        """
+        try:
+            self.engine.pause(self.container_id)
+        except EngineError as error:
+            if "cgroup" in str(error).lower():
+                raise MachineStateError(
+                    "This host runs the sandbox without a cgroup, so it cannot be frozen. "
+                    "Pause needs cgroup delegation for the container runtime."
+                ) from error
+            raise
 
     def resume(self) -> None:
-        self.engine.unpause(self.container_id)
+        try:
+            self.engine.unpause(self.container_id)
+        except EngineError as error:
+            if "cgroup" in str(error).lower():
+                raise MachineStateError(
+                    "This host runs the sandbox without a cgroup, so it cannot be resumed."
+                ) from error
+            raise
 
     def status(self) -> dict[str, Any]:
         info = self.engine.inspect(self.container_id)
