@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api, ApiError } from '../api'
 import type { AgentEvent, Attachment, Chat, Message, Mode, RuntimeOptions, SubAgent } from '../api/types'
+import { notifyWorkEvent } from '../bridge/notifications'
 import { emptyRun, reduceRun, runFromMessage, type RunView } from '../agent/reduce'
 import { useChats } from './chats'
 import { useBlocks } from './blocks'
@@ -233,6 +234,12 @@ export const useThread = create<ThreadState>((set, get) => {
       if (live.get(chatId) === entry) live.delete(chatId)
       set((s) => (s.chatId === chatId && !live.has(chatId) ? { busy: false } : s))
       await refresh(chatId)
+      // The tab may have been in the background for the whole run, so this is the
+      // only moment the user can be told it finished.
+      if (run.status === 'done' || run.status === 'error') {
+        const title = get().chat?.id === chatId ? get().chat?.title ?? '' : ''
+        void notifyWorkEvent(run.status === 'error' ? 'failure' : 'completion', title)
+      }
       entry.release()
       void useChats.getState().load(true)
     }
