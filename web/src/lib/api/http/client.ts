@@ -144,14 +144,6 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
           }
         }
 
-        if (options?.attachments?.length) {
-          // The bridge stores attachments through its own endpoints; posting file
-          // text into the prompt would be a quiet lie about what the model saw.
-          push({ type: 'error', message: 'Attachments are not connected to the bridge yet. Remove the file and send again.' })
-          finish()
-          return
-        }
-
         const bridge = new BridgeSocket(config)
         socket = bridge
         release = registerSocket(chatId, bridge, 'run')
@@ -211,16 +203,31 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
           { once: true },
         )
 
-        void bridge
-          .connect()
-          .then(() => {
+        void (async () => {
+          try {
+            // The composer only keeps text, so the bytes it sends are the text it
+            // read. The bridge stores them in the chat workspace and injects them
+            // into this run, the same path a file picked on the host takes.
+            const uploads = options?.skipUserMessage ? [] : options?.attachments ?? []
+            for (const attachment of uploads) {
+              await bridgeFetch<unknown>(config, '/api/attachments/upload', {
+                method: 'POST',
+                body: JSON.stringify({
+                  chat_id: chatId,
+                  filename: attachment.name,
+                  media_type: attachment.mime || 'text/plain',
+                  data_base64: toBase64(attachment.text),
+                }),
+              })
+            }
+            await bridge.connect()
             if (closed) return
             bridge.send({ type: 'message', chat_id: chatId, text: prompt, mode })
-          })
-          .catch((error: unknown) => {
+          } catch (error) {
             push({ type: 'error', message: error instanceof Error ? error.message : 'The bridge is not reachable.' })
             finish()
-          })
+          }
+        })()
       },
       cancel() {
         closed = true
@@ -316,6 +323,13 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
     secrets: fallback.secrets,
     data: fallback.data,
   }
+}
+
+function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
 }
 
 function failureText(frame: Record<string, unknown>): string {
