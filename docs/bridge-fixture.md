@@ -8,8 +8,20 @@ the bridge itself rather than against a hand-written imitation of its API.
 /tmp/airaenv/bin/python src/bridge/tests/bridge_fixture.py
 ```
 
+It is a long-running process, so start it the way the harness that needs it
+starts anything else: as a child of that harness, or under a supervisor. A bare
+`... &` from a shell that exits when the command returns takes the fixture with
+it, and the panels then fail with a bridge that is not there. Wait for the JSON
+object on stdout before pointing a browser at it, and stop it by ending the
+process (Ctrl-C, `SIGTERM`, or `timeout`).
+
+Only one fixture per port. If something is already listening there, the fixture
+refuses to start and says so, because a second one would either fail inside
+uvicorn or seed into the first one's store and report a duplicate skill. Set
+`AIRA_FIXTURE_PORT` to use another port.
+
 It prints one JSON object when the seed is in place and then serves until it is
-stopped (Ctrl-C, `SIGTERM`, or `timeout`). That object is the contract:
+stopped. That object is the contract:
 
 | field | meaning |
 | --- | --- |

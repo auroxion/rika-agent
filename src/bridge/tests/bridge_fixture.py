@@ -135,6 +135,39 @@ class Bridge:
         return payload
 
 
+def _refuse_if_port_taken(port: int) -> None:
+    """Stop before booting when the port already has a listener.
+
+    Two fixtures on one port is never what anyone means: the second would fail
+    deep inside uvicorn with "address already in use", or worse, a seed would run
+    against the first fixture's store and report a duplicate skill. Both read like
+    seed bugs. This says what is actually true and what to do about it.
+    """
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return
+        except OSError:
+            pass
+    answering = ""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
+            payload = json.loads(response.read().decode())
+            if payload.get("status") == "ok":
+                answering = " It answers /health, so a bridge (probably another fixture) is already serving there."
+    except (urllib.error.URLError, ValueError, OSError):
+        answering = " Nothing answered /health, so the listener is some other process."
+    print(json.dumps({
+        "ready": False,
+        "error": (
+            f"port {port} is already in use.{answering} Stop that process, or start this fixture on "
+            f"another port with AIRA_FIXTURE_PORT=<port>. Seeding into a running fixture is never intended."
+        ),
+    }, indent=2), flush=True)
+    raise SystemExit(2)
+
+
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -292,6 +325,8 @@ def main() -> int:
     token = os.environ.get("AIRA_FIXTURE_TOKEN", DEFAULT_TOKEN)
     telegram_token_env = "AIRA_FIXTURE_BOT_TOKEN"
     os.environ.setdefault(telegram_token_env, "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
+
+    _refuse_if_port_taken(port)
 
     data_dir = Path(tempfile.mkdtemp(prefix="aira-fixture-"))
     # User-scope skills live under $HOME/.config/aira-desktop, not in the data
