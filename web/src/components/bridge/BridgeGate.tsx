@@ -17,7 +17,11 @@ interface SecurityStatus {
  * conversation died at the first request. This gate asks before the app mounts.
  */
 export function BridgeGate({ children }: { children: ReactNode }) {
-  const config = bridgeConfig()
+  // Read once per mount. bridgeConfig() builds a fresh object and consumes the
+  // dev query parameters, so calling it during render gave `check` a new identity
+  // every time: the effect re-ran, flipped the gate back to "checking" and tore
+  // down the unlock form mid-keystroke.
+  const [config] = useState(() => bridgeConfig())
   const [state, setState] = useState<GateState>(config ? 'checking' : 'ready')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | undefined>()

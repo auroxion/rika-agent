@@ -43,7 +43,9 @@ function toChat(record: BridgeConversation): Chat {
   return {
     id: record.id,
     title: record.title,
-    mode: 'agent',
+    // The bridge routes each message itself, so a chat has no fixed mode. Auto is
+    // what it actually does; the transcript keeps the mode each message was sent in.
+    mode: 'auto',
     memoryScope: 'none',
     createdAt: time(record.created_at),
     updatedAt: time(record.updated_at),
@@ -70,7 +72,8 @@ function toMessage(record: BridgeMessage, chatId: string): Message {
     chatId,
     role: record.role === 'user' ? 'user' : 'assistant',
     content: record.content,
-    mode: 'agent',
+    // The bridge does not store the mode a message was sent in; auto is what it did.
+    mode: 'auto',
     status: statusOf(record),
     createdAt: time(record.created_at),
     error: record.failure_code ?? undefined,
@@ -283,7 +286,7 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
           method: 'PUT',
           body: JSON.stringify({ title }),
         })
-        return { ...toChat(body.conversation), mode: patch.mode ?? 'agent', memoryScope: patch.memoryScope ?? 'none' }
+        return { ...toChat(body.conversation), mode: patch.mode ?? 'auto', memoryScope: patch.memoryScope ?? 'none' }
       },
       delete: async (id: string) => {
         await bridgeFetch<unknown>(config, `/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })

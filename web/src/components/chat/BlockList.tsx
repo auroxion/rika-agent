@@ -146,9 +146,14 @@ function BlockCard({ chatId, block }: { chatId: string; block: Block }) {
   )
 }
 
+// A stable empty list: a selector that builds a new array on every call makes
+// useSyncExternalStore re-render forever (React error #185) on any chat with no
+// blocks, which is most of them.
+const NO_BLOCKS: Block[] = []
+
 /** Blocks the bridge is waiting on for this chat, newest last. */
 export function BlockList({ chatId }: { chatId: string }) {
-  const blocks = useBlocks((s) => s.byChat[chatId] ?? [])
+  const blocks = useBlocks((s) => s.byChat[chatId] ?? NO_BLOCKS)
   if (blocks.length === 0) return null
   return (
     <div className="block-list">
