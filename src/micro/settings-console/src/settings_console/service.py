@@ -121,6 +121,17 @@ _DEFINITIONS = (
         description="Guidance sent to the model when naming a chat. Must contain {conversation}, which Aira replaces with the chat excerpt.",
     ),
     SettingDefinition(
+        "titles.max_words",
+        SettingsSection.GENERAL,
+        6,
+        "immediate",
+        kind="int",
+        label="Longest title",
+        description="How many words a generated chat title may use.",
+        minimum=2,
+        maximum=12,
+    ),
+    SettingDefinition(
         "titles.provider_id",
         SettingsSection.GENERAL,
         None,
@@ -149,6 +160,27 @@ _DEFINITIONS = (
         kind="bool",
         label="Let Aira search earlier chats",
         description="Adds a tool the model can call to look through your previous conversations.",
+    ),
+    SettingDefinition(
+        "tools.conversation_search_scope",
+        SettingsSection.GENERAL,
+        "current",
+        "next_provider_call",
+        kind="enum",
+        label="What the chat search may read",
+        description="Which conversations the search tool may look through.",
+        choices=(("current", "This chat"), ("project", "This project"), ("all", "All chats")),
+    ),
+    SettingDefinition(
+        "tools.conversation_search_max_results",
+        SettingsSection.GENERAL,
+        10,
+        "next_provider_call",
+        kind="int",
+        label="Messages returned by chat search",
+        description="How many earlier messages one search may return.",
+        minimum=1,
+        maximum=20,
     ),
     # Durable memory writes stay user-only until this is on (C26/Q63); the
     # memory browser reads it back and disables capture when it is off.
@@ -517,6 +549,8 @@ class SettingsConsole:
             raise AiraError(
                 ErrorCode.VALIDATION, "The title prompt must be text containing {conversation}.", "settings", False
             )
+        if key == "titles.max_words" and (not isinstance(value, int) or isinstance(value, bool) or not 2 <= value <= 12):
+            raise AiraError(ErrorCode.VALIDATION, "A generated title may use between 2 and 12 words.", "settings", False)
         if key in {"titles.provider_id", "titles.model_id"} and value is not None and (
             not isinstance(value, str) or not value.strip() or len(value) > 128
         ):
@@ -529,6 +563,19 @@ class SettingsConsole:
         if key == "tools.conversation_search" and not isinstance(value, bool):
             raise AiraError(
                 ErrorCode.VALIDATION, "Conversation search consent requires a boolean value.", "settings", False
+            )
+        if key == "tools.conversation_search_scope" and value not in {"current", "project", "all"}:
+            raise AiraError(
+                ErrorCode.VALIDATION,
+                "Chat search scope must be this chat, this project, or all chats.",
+                "settings",
+                False,
+            )
+        if key == "tools.conversation_search_max_results" and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 20
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "Chat search results must be between 1 and 20 messages.", "settings", False
             )
         if key in {"agent.max_steps", "agent.max_tool_output_chars"} and (
             not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10_000_000

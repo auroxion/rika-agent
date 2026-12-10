@@ -435,6 +435,21 @@ def _conversation_search_enabled() -> bool:
     return record is not None and record.value is True
 
 
+def _conversation_search_scope() -> str:
+    """Which conversations the model-facing search may read, as the user set it."""
+    record = runtime.store.get_setting("tools.conversation_search_scope")
+    value = record.value if record is not None else "current"
+    return value if value in {"current", "project", "all"} else "current"
+
+
+def _conversation_search_max_results() -> int:
+    record = runtime.store.get_setting("tools.conversation_search_max_results")
+    value = record.value if record is not None else 10
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 20:
+        return value
+    return 10
+
+
 def _record_citations(
     chat_id: str | None,
     source: str,
@@ -5375,11 +5390,16 @@ def _title_from_first_message(text: str) -> str:
     return normalized[:96]
 
 
-def _sanitize_generated_title(value: str) -> str | None:
+def _sanitize_generated_title(value: str, max_words: int = 6) -> str | None:
     """Accept one concise provider title without exposing arbitrary formatting."""
     normalized = " ".join(value.replace("\n", " ").split()).strip(" `\\\"'")
     normalized = re.sub(r"^(?:title|conversation title)\\s*:\\s*", "", normalized, flags=re.IGNORECASE)
-    normalized = normalized[:96].strip(" .,:;—-")
+    words = normalized.split()
+    if len(words) > max_words:
+        # The model was asked for a short title; a longer one is trimmed rather than
+        # kept, because the sidebar has room for a handful of words.
+        normalized = " ".join(words[:max_words])
+    normalized = normalized[:96].strip(" .,:;-")
     return normalized or None
 
 
@@ -5416,6 +5436,11 @@ async def _auto_name_conversation(
         )
     excerpts = f"User: {user_text[:1200]}\nAssistant: {assistant_text[:1200]}"
     prompt = configured_prompt.replace("{conversation}", excerpts)
+    max_words = _resilience_setting("titles.max_words", 6)
+    if isinstance(max_words, int) and not isinstance(max_words, bool) and 2 <= max_words <= 12:
+        prompt = f"{prompt}\nUse at most {max_words} words."
+    else:
+        max_words = 6
     override_provider = _resilience_setting("titles.provider_id", None)
     pinned_provider = override_provider if isinstance(override_provider, str) and override_provider else None
     if pinned_provider is not None and not any(
@@ -5435,7 +5460,7 @@ async def _auto_name_conversation(
     )
     try:
         generated = await asyncio.to_thread(lambda: "".join(chunk.content for chunk in runtime.providers.stream(request)))
-        title = _sanitize_generated_title(generated)
+        title = _sanitize_generated_title(generated, max_words)
         if title is None:
             return
         latest = runtime.store.get_conversation(chat.chat_id)
@@ -7083,12 +7108,29 @@ def _agent_tool_executor(
         query = str(args.get("query") or "").strip()[:200]
         if not query:
             return "conversation_search requires query"
-        limit = int(args.get("limit") or 10)
-        limit = max(1, min(20, limit))
+        ceiling = _conversation_search_max_results()
+        requested = args.get("limit")
+        limit = int(requested) if isinstance(requested, (int, float)) and int(requested) >= 1 else ceiling
+        limit = max(1, min(ceiling, limit))
+        scope = _conversation_search_scope()
         try:
-            hits = runtime.store.search_messages(query, conversation_id=chat_id, limit=limit)
+            if scope == "all":
+                hits = runtime.store.search_messages(query, limit=limit)
+            else:
+                widened = limit * 4 if scope == "project" else limit
+                hits = runtime.store.search_messages(query, conversation_id=chat_id, limit=widened)
         except DesktopStoreError as error:
             return f"conversation_search requires searchable keywords: {str(error)[:200]}"
+        if scope == "project":
+            # A project scope reads the chats that share this chat's project, so the
+            # wider search above is narrowed here.
+            conversation = runtime.store.get_conversation(chat_id)
+            project_id = getattr(conversation, "project_id", None) if conversation is not None else None
+            if project_id:
+                members = {item.conversation_id for item in runtime.store.list_project_conversations(project_id)}
+                hits = [hit for hit in hits if hit.conversation_id in members][:limit]
+            else:
+                hits = hits[:limit]
         if not hits:
             return "(no matching messages)"
         lines = [f"- {hit.message_id} [{hit.role}] {hit.snippet}" for hit in hits]

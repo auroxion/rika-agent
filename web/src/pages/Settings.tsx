@@ -19,6 +19,7 @@ import { BridgeDataSection } from '../components/settings/BridgeDataSection'
 import { BridgeMcpSection } from '../components/settings/BridgeMcpSection'
 import { BridgeMemorySection } from '../components/settings/BridgeMemorySection'
 import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
+import { BridgeConversationSearchSection, BridgeTitlesSection } from '../components/settings/BridgeResponseSections'
 import { bridgeConfig } from '../lib/bridge/config'
 import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
 import { useMedia } from '../lib/hooks/useMedia'
@@ -62,7 +63,7 @@ const GROUPS: Group[] = [
       { id: 'system-prompts', label: 'System prompts', icon: 'file', element: PromptsSection },
       { id: 'generation', label: 'Generation', icon: 'sliders', element: GenerationSection },
       { id: 'context', label: 'Context', icon: 'memory', element: ContextSection },
-      { id: 'titles', label: 'Title generation', icon: 'edit', element: TitlesSection },
+      { id: 'titles', label: 'Title generation', icon: 'edit', element: bridgeConfig() ? BridgeTitlesSection : TitlesSection },
     ],
   },
   {
@@ -76,7 +77,7 @@ const GROUPS: Group[] = [
     label: 'Tools',
     entries: [
       { id: 'mcp', label: 'MCP', icon: 'server', element: bridgeConfig() ? BridgeMcpSection : McpSection },
-      { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: ConversationSearchSection },
+      { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: bridgeConfig() ? BridgeConversationSearchSection : ConversationSearchSection },
       { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: SandboxSection },
       { id: 'web-search', label: 'Web search', icon: 'globe', element: WebSearchSection },
       { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSurface },
