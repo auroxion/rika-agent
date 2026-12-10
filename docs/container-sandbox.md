@@ -1,0 +1,150 @@
+# Container sandbox: replacing the aira VM
+
+Status: design + working slice. The VM layer is replaced by a container served over the
+Docker Engine API. Kiri is the default runtime; podman and docker are the same code path.
+
+## What was there
+
+`src/external/machinebox` (a submodule pointing at `piratheon/machinebox`, which now 404s)
+boots a QEMU guest per chat: a disk image, a QMP control socket, a virtio-serial channel to a
+guest agent (`execd`), SSH as an alternate transport, VNC for the display, and snapshot/restore
+through QMP. The bridge's `ensure_chat_machine` builds a `MachineSpec`, the manager starts a
+guest, and `ManagedChatMachine` wraps `VirtualMachine` + `ComputerSession`.
+
+Roughly 4,000 lines exist only to cross a VM boundary: QMP, virtio-serial framing, disk
+overlays, guest bootstrap, KVM probing, SSH fallback.
+
+## Decision: replaced, not wrapped
+
+The submodule goes. The *interface* stays: `MachineSpec`, `MachineState`, `ManagedMachineManager`,
+`VirtualMachine`, `DisplayPreview`, `PreviewFrame`, and the error types keep their names and
+shapes in `src/external/desktopbox/compat.py`. `aira_backend.py` changes two blocks: the import
+and the adopt step (`vm = record.machine`). Everything else in the bridge keeps working.
+
+Wrapping machinebox instead would have kept QEMU's abstractions alive for no consumer. The
+repo it points at is gone, and none of those abstractions describe a container.
+
+## Isolation, stated plainly
+
+This is host-kernel isolation: namespaces, cgroups, seccomp, a rootless user namespace. It is
+**not** a VM boundary. A kernel bug is an escape, and a shared kernel means a container escape
+is a host compromise. The QEMU guest was a stronger boundary and this replaces it with a weaker
+one, deliberately, because the VM was too hard to keep working.
+
+The boundary is pluggable: `ContainerMachine` is one implementation of the machine surface, so
+a microVM runtime (libkrun, Firecracker, or Kiri's own VM mode) can be added behind the same
+interface without touching the bridge. That is the escape hatch if a workload needs real
+isolation.
+
+What keeps the container contained:
+
+- rootless, no `--privileged`, default seccomp, no new privileges
+- **no engine socket inside the container** (that would be root on the host)
+- exactly one host path mounted: the channel directory holding `desktop.sock`
+- no host home, no workspace, no SSH keys, no vault
+- `--network` defaults to bridge with no published ports; the browser is reached over the channel
+
+## The image
+
+`src/external/desktopbox/Containerfile` (Alpine variant in `Containerfile.alpine`):
+
+- Alpine 3.20 base, no glibc
+- Xvfb at 1280x800x24, openbox as window manager
+- Chromium with DevTools on 127.0.0.1:9222
+- `desktopd`, the in-container control agent (Python + python-xlib + Pillow)
+- unprivileged `agent` user (uid 1000); Chromium keeps its own sandbox
+
+Three things the first run proved are mandatory, not optional:
+
+1. **`/dev/shm` at 1GB.** The engine default of 64MB hangs Chromium's renderer: the window
+   chrome paints, the page never does, and Chromium raises "Page Unresponsive" on `about:blank`.
+2. **Software rendering pinned** (`--disable-gpu --disable-software-rasterizer`). Without it the
+   GPU process dies on ANGLE/Vulkan (no `/dev/dri` in a container) and the content area stays white.
+3. **CJK fonts.** `ttf-dejavu` alone renders non-Latin pages as boxes.
+
+## The control channel (replaces virtio-serial + execd + QMP)
+
+One unix socket, bind-mounted into the container at `/run/aira/desktop.sock`. The host connects
+as a client; the container never listens on a network interface.
+
+Why a socket and not a port: no published ports, no tokens on the wire, no CORS, no TLS to
+manage, identical under kiri/podman/docker, and it dies with the container.
+
+Framing: one JSON header line per reply, then an optional raw payload whose length the header
+carries. Binary only for frames and files.
+
+| Method | Replaces |
+|---|---|
+| `ping` | guest readiness / `wait_until_ready` |
+| `exec` | virtio-serial `execd` command channel |
+| `put_file` / `get_file` / `stat_file` | guest file transfer |
+| `screenshot` | QMP `screendump` + VNC frame grab |
+| `click` / `move` / `type` / `key` / `scroll` | QMP `input-send-event` |
+| `windows` | guest window enumeration |
+| `open_terminal` / `read_terminal` / `write_terminal` / `resize_terminal` | guest PTY sessions |
+| `launch` | guest process spawn |
+
+Chromium's DevTools endpoint is a second plane for browsing, so ordinary web work never touches
+pixels: navigate, click, read DOM and take element screenshots over CDP. The channel proxies to
+`127.0.0.1:9222` inside the container, so CDP is not published either.
+
+## Lifecycle
+
+- **start**: create → start → wait for `ping`. 11.7s cold on this machine, 1.3s warm.
+- **stop**: engine stop with a 15s grace, then remove.
+- **pause/resume**: `docker pause`/`unpause` (freezer cgroup).
+- **snapshot**: `export` the container filesystem, `import` it as `aira-snapshot/<machine>:<name>`.
+  Deliberately not `commit`: that pauses through cgroups, which fails on hosts without cgroup
+  delegation. Export/import works on any Docker-API engine. **A snapshot carries the filesystem
+  only**; the VM's memory snapshots are gone, so a restore resumes with a cold desktop.
+- **restore**: remove, create from the snapshot image, wait for `ping`.
+
+## Runtime selection
+
+No runtime-specific code. `ContainerMachineManager` takes a socket path:
+
+- Kiri: `unix:///run/kiri/docker.sock` (its systemd unit also links `/var/run/docker.sock`)
+- podman: `podman system service --time=0 unix:///run/podman/podman.sock`
+- docker: `/var/run/docker.sock`
+
+Default order is Kiri, then docker/podman; `AIRA_SANDBOX_SOCKET` overrides. Switching runtimes
+changes nothing else.
+
+### Kiri, verified by hand (v0.3.2)
+
+- `kiri daemon` serves the API: `/version` → ApiVersion 1.47, Engine 27.5.1, KiriVersion 0.3.2;
+  `/info` → overlayfs, cgroupfs v2, seccomp builtin, runtime `kiri-init`.
+- `docker pull alpine:3.20` through it: 0.7s.
+- Container **create** fails inside this sandbox: Kiri boots its guest VM and there is no
+  `/dev/kvm` (`guest stopped before connecting`, engine log `VM did not boot`). Its Linux
+  host-kernel path needs root, which this sandbox does not have.
+- So: Kiri's API surface and image handling are verified; container start on his machine is not,
+  and is his to confirm. The podman path is the fallback and is proven end to end here.
+
+## Migration of the bridge's machine endpoints
+
+The HTTP shapes stay; only the backend changes.
+
+| Endpoint | Change |
+|---|---|
+| `GET /api/machine/status/{chat_id}` | `machine_running` reads container state; `kvm_mode` becomes `runtime` |
+| `GET /api/machine/preview/{chat_id}` | unchanged shape; frames come from `desktopd` |
+| `WS /ws/machine-lens` | `display_stream()` is a capture loop with change detection, same frame fields |
+| `POST /api/machine/snapshots/{chat_id}` | export/import instead of QMP; no memory state |
+| `POST .../restore` | recreate from the snapshot image |
+| `ensure_chat_machine` | same call; the base-image setting becomes an OCI reference |
+
+The "VM must be running" gate becomes "container must be running". Per his instruction, agentic
+routing no longer depends on a machine existing at all: a sandbox comes up when a tool needs one.
+
+## Open questions
+
+1. **Kiri beta.** Five weeks old. The fallback is real and selectable, but somebody has to run
+   the kernel path on CachyOS before we call Kiri the default.
+2. **Snapshot semantics.** Filesystem only. If memory state matters, that is a microVM feature.
+3. **GUI apps without X.** TUI work needs no desktop at all; the sandbox should start a
+   headless variant (no Xvfb, no Chromium) for those chats to save memory.
+4. **Browser profile.** `/home/agent/.chromium` is container-local today; a named volume would
+   keep logins across restarts, at the cost of persisting session material.
+5. **Egress policy.** Containers currently reach the internet freely. A per-chat allowlist is
+   the next boundary to build, not the next feature.

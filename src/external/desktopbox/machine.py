@@ -1,0 +1,268 @@
+"""One container sandbox, exposed through the machine surface the bridge uses."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+from .client import DesktopClient, DesktopChannelError
+from .engine import DockerEngine, EngineError
+from .models import (
+    CommandResult,
+    DisplayStream,
+    GuestFileInfo,
+    MachineSpec,
+    MachineState,
+    PreviewFrame,
+    Screenshot,
+)
+
+
+class MachineStateError(RuntimeError):
+    """The machine is not in a state that can serve the call."""
+
+
+class GuestNotReadyError(RuntimeError):
+    """The sandbox never answered on its control channel."""
+
+
+class DisplayError(RuntimeError):
+    """No frame could be captured."""
+
+
+def create_kwargs(spec: MachineSpec, image: str | None = None) -> dict[str, Any]:
+    """Map a MachineSpec onto engine create arguments.
+
+    The socket directory is the only host path that enters the sandbox. Nothing
+    else is mounted: no workspace, no engine socket, no home directory.
+    """
+    spec.socket_dir.mkdir(parents=True, exist_ok=True)
+    network = {
+        "none": "none",
+        "host": "host",
+    }.get(str(spec.network.value), "bridge")
+    env = {
+        "AIRA_DISPLAY_WIDTH": str(spec.display.width),
+        "AIRA_DISPLAY_HEIGHT": str(spec.display.height),
+        "AIRA_START_URL": spec.start_url,
+    }
+    env.update({str(key): str(value) for key, value in spec.env.items()})
+    return {
+        "name": spec.name,
+        "image": image or spec.image,
+        "cmd": ["/opt/aira/entrypoint.sh"],
+        "env": env,
+        "labels": dict(spec.labels) | {"aira.machine_id": spec.machine_id or spec.name,
+                                       "aira.sandbox": "desktop"},
+        "memory_mb": spec.memory_mb,
+        "cpus": spec.cpus,
+        "network_mode": network,
+        "shm_size_mb": spec.shm_size_mb,
+        "binds": [(str(spec.socket_dir), "/run/aira")],
+        "working_dir": "/home/agent",
+    }
+
+
+class ContainerMachine:
+    """A running sandbox container plus its control channel."""
+
+    def __init__(self, spec: MachineSpec, engine: DockerEngine, container_id: str) -> None:
+        self.spec = spec
+        self.engine = engine
+        self.container_id = container_id
+        self.machine_id = spec.machine_id or spec.name
+        self._client: DesktopClient | None = None
+        self._display_stream: DisplayStream | None = None
+
+    # -- lifecycle ------------------------------------------------------
+    @property
+    def state(self) -> MachineState:
+        try:
+            info = self.engine.inspect(self.container_id)
+        except EngineError as error:
+            if error.status == 404:
+                return MachineState.ABSENT
+            return MachineState.FAILED
+        status = info.get("State", {}).get("Status", "")
+        return {
+            "created": MachineState.STOPPED,
+            "running": MachineState.RUNNING,
+            "paused": MachineState.PAUSED,
+            "exited": MachineState.STOPPED,
+            "dead": MachineState.FAILED,
+        }.get(status, MachineState.STOPPED)
+
+    def wait_until_ready(self, *, timeout_seconds: float = 120.0) -> None:
+        deadline = time.monotonic() + timeout_seconds
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                self.client().ping()
+                return
+            except Exception as error:  # not up yet
+                last_error = error
+                time.sleep(0.25)
+        raise GuestNotReadyError(f"sandbox control channel never answered: {last_error}")
+
+    def stop(self, *, timeout_seconds: float = 15.0) -> None:
+        if self._display_stream is not None:
+            self._display_stream.close()
+            self._display_stream = None
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        self.engine.stop(self.container_id, timeout_seconds=timeout_seconds)
+
+    def pause(self) -> None:
+        self.engine.pause(self.container_id)
+
+    def resume(self) -> None:
+        self.engine.unpause(self.container_id)
+
+    def status(self) -> dict[str, Any]:
+        info = self.engine.inspect(self.container_id)
+        state = info.get("State", {})
+        return {
+            "machine_id": self.machine_id,
+            "container_id": self.container_id,
+            "state": state.get("Status"),
+            "running": bool(state.get("Running")),
+            "exit_code": state.get("ExitCode"),
+            "started_at": state.get("StartedAt"),
+            "image": info.get("Config", {}).get("Image"),
+            "socket": str(self.spec.socket_path),
+        }
+
+    # -- control channel ------------------------------------------------
+    def client(self) -> DesktopClient:
+        if self._client is None:
+            self._client = DesktopClient(self.spec.socket_path, timeout=120.0).connect()
+        return self._client
+
+    # -- commands -------------------------------------------------------
+    def run(self, argv: list[str], *, timeout_seconds: float = 300.0, cwd: str | None = None) -> CommandResult:
+        started = time.time()
+        exec_id = self.engine.exec_create(self.container_id, [str(part) for part in argv], working_dir=cwd)
+        stdout, stderr = self.engine.exec_start(exec_id, timeout=timeout_seconds)
+        details = self.engine.exec_inspect(exec_id)
+        exit_code = details.get("ExitCode")
+        return CommandResult(
+            command=tuple(str(part) for part in argv),
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            started_at=started,
+            finished_at=time.time(),
+        )
+
+    def run_iter(self, argv: list[str], *, timeout_seconds: float = 300.0) -> Iterator[tuple[str, str]]:
+        result = self.run(argv, timeout_seconds=timeout_seconds)
+        if result.stdout:
+            yield ("stdout", result.stdout)
+        if result.stderr:
+            yield ("stderr", result.stderr)
+
+    # -- files ----------------------------------------------------------
+    def read_guest_file(self, guest_path: str, *, maximum_bytes: int | None = None) -> bytes:
+        files = self.engine.get_archive(self.container_id, guest_path)
+        if not files:
+            raise FileNotFoundError(guest_path)
+        payload = next(iter(files.values()))
+        return payload[:maximum_bytes] if maximum_bytes else payload
+
+    def write_guest_file(self, guest_path: str, data: bytes) -> None:
+        target = str(Path(guest_path).parent)
+        self.engine.put_archive(self.container_id, target, {Path(guest_path).name: data})
+
+    def guest_file_info(self, guest_path: str) -> GuestFileInfo:
+        result = self.run(["sh", "-c", f"stat -c '%s %a %Y' {guest_path}"])
+        if result.exit_code != 0:
+            raise FileNotFoundError(guest_path)
+        size, mode, mtime = result.stdout.split()
+        return GuestFileInfo(path=guest_path, size=int(size), mode=mode, mtime=float(mtime))
+
+    # -- display --------------------------------------------------------
+    def capture_screen(self) -> Screenshot:
+        try:
+            png, header = self.client().screenshot()
+        except (DesktopChannelError, OSError) as error:
+            raise DisplayError(str(error)) from error
+        return Screenshot(png_bytes=png, width=int(header["width"]), height=int(header["height"]),
+                          captured_at=float(header.get("captured_at", time.time())))
+
+    def display_stream(self, *, minimum_interval_seconds: float = 0.2) -> DisplayStream:
+        if self._display_stream is None:
+            self._display_stream = DisplayStream(
+                lambda: (lambda shot: (shot.png_bytes, shot.width, shot.height))(self.capture_screen()),
+                minimum_interval_seconds=minimum_interval_seconds,
+            )
+        return self._display_stream
+
+    def next_frame(self, timeout: float = 1.0) -> PreviewFrame:
+        return self.display_stream().subscribe().get(timeout)
+
+    # -- terminals ------------------------------------------------------
+    def open_guest_terminal(self, *, shell: str = "/bin/sh") -> str:
+        reply = self.client().call("open_terminal", {"shell": shell})[0]
+        return str(reply["session_id"])
+
+    def read_guest_terminal(self, session_id: str, *, timeout_seconds: float = 15.0) -> bytes:
+        header, payload = self.client().call("read_terminal", {"session_id": session_id,
+                                                               "timeout_seconds": timeout_seconds})
+        return payload or b""
+
+    def write_guest_terminal(self, session_id: str, data: bytes, *, timeout_seconds: float = 15.0) -> None:
+        self.client().call("write_terminal", {"session_id": session_id, "timeout_seconds": timeout_seconds},
+                           payload=data)
+
+    def resize_guest_terminal(self, session_id: str, *, columns: int, rows: int) -> None:
+        self.client().call("resize_terminal", {"session_id": session_id, "columns": columns, "rows": rows})
+
+    def close_guest_terminal(self, session_id: str) -> None:
+        self.client().call("close_terminal", {"session_id": session_id})
+
+    # -- snapshots ------------------------------------------------------
+    def snapshot(self, name: str) -> None:
+        """Filesystem snapshot via export/import.
+
+        Deliberately not ``commit``: that pauses the container through cgroups,
+        which a host without cgroup delegation cannot do. Export/import works on
+        any engine that serves the Docker API.
+        """
+        archive = self.engine.export_container(self.container_id)
+        self.engine.import_image(archive, repo=f"aira-snapshot/{self.machine_id}", tag=name)
+
+    def list_snapshots(self) -> tuple[dict[str, Any], ...]:
+        data = json.loads(self.engine.call("GET", "/images/json?all=0")[1])
+        prefix = f"aira-snapshot/{self.machine_id}:"
+        snapshots: list[dict[str, Any]] = []
+        for image in data:
+            for tag in image.get("RepoTags") or []:
+                if tag.startswith(prefix):
+                    snapshots.append({"name": tag[len(prefix):], "id": image.get("Id", ""),
+                                      "created": image.get("Created"), "size": image.get("Size")})
+        return tuple(snapshots)
+
+    def restore(self, name: str) -> None:
+        """Recreate the sandbox from a committed snapshot image.
+
+        A container commit carries the filesystem only. Memory state is not part
+        of the snapshot, so a restore resumes with a cold desktop.
+        """
+        image = f"aira-snapshot/{self.machine_id}:{name}"
+        self.stop(timeout_seconds=10.0)
+        self.engine.remove(self.container_id, force=True)
+        kwargs = create_kwargs(self.spec, image)
+        self.container_id = self.engine.create_container(**kwargs)
+        self.engine.start(self.container_id)
+        self.wait_until_ready()
+
+    def close(self) -> None:
+        if self._display_stream is not None:
+            self._display_stream.close()
+            self._display_stream = None
+        if self._client is not None:
+            self._client.close()
+            self._client = None

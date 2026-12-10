@@ -1,0 +1,50 @@
+# aira desktop sandbox: headless X + window manager + Chromium + control agent.
+#
+# Runs rootless under podman. Everything an agent needs to see and drive a real
+# desktop lives inside; the only thing crossing the container boundary is a
+# unix socket bind-mounted at /run/aira.
+FROM docker.io/library/debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DISPLAY=:99 \
+    LANG=C.UTF-8 \
+    AIRA_DISPLAY_WIDTH=1280 \
+    AIRA_DISPLAY_HEIGHT=800
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb \
+        openbox \
+        chromium \
+        xdotool \
+        x11-utils \
+        python3 \
+        python3-xlib \
+        python3-pil \
+        fonts-dejavu-core \
+        fonts-liberation \
+        procps \
+        curl \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Chromium refuses to run as root without --no-sandbox, so the desktop lives on
+# an unprivileged account. podman maps this uid through the user namespace.
+RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
+    && mkdir -p /run/aira /opt/aira \
+    && chown agent:agent /run/aira /opt/aira
+
+COPY desktopd/desktopd.py /opt/aira/desktopd.py
+COPY desktopd/entrypoint.sh /opt/aira/entrypoint.sh
+RUN chmod 0755 /opt/aira/entrypoint.sh /opt/aira/desktopd.py
+
+USER agent
+WORKDIR /home/agent
+
+# Chromium's DevTools endpoint. Browsing work uses this; the X display is only
+# for apps that have no other interface.
+EXPOSE 9222
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s \
+    CMD ["/usr/bin/test", "-S", "/run/aira/desktop.sock"]
+
+ENTRYPOINT ["/opt/aira/entrypoint.sh"]

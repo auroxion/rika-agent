@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Host-side client for the in-container desktopd control channel.
+
+Speaks the same unix socket from the host side: one JSON line per call, and an
+optional raw payload whose length the reply header carries.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+from typing import Any
+
+
+class DesktopChannelError(RuntimeError):
+    """The control channel refused or broke a call."""
+
+
+class DesktopClient:
+    def __init__(self, socket_path: str | Path, *, timeout: float = 60.0) -> None:
+        self.socket_path = str(socket_path)
+        self.timeout = timeout
+        self._socket: socket.socket | None = None
+        self._buffer = b""
+        self._counter = 0
+
+    # -- plumbing -------------------------------------------------------
+    def connect(self) -> "DesktopClient":
+        if self._socket is None:
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.settimeout(self.timeout)
+            connection.connect(self.socket_path)
+            self._socket = connection
+            self._buffer = b""
+        return self
+
+    def close(self) -> None:
+        if self._socket is not None:
+            try:
+                self._socket.close()
+            finally:
+                self._socket = None
+                self._buffer = b""
+
+    def __enter__(self) -> "DesktopClient":
+        return self.connect()
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _readline(self) -> bytes:
+        assert self._socket is not None
+        while b"\n" not in self._buffer:
+            chunk = self._socket.recv(1 << 16)
+            if not chunk:
+                raise DesktopChannelError("control channel closed")
+            self._buffer += chunk
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        return line
+
+    def _read_exactly(self, count: int) -> bytes:
+        assert self._socket is not None
+        while len(self._buffer) < count:
+            chunk = self._socket.recv(min(1 << 20, count - len(self._buffer)))
+            if not chunk:
+                raise DesktopChannelError("control channel closed mid-payload")
+            self._buffer += chunk
+        data, self._buffer = self._buffer[:count], self._buffer[count:]
+        return data
+
+    def call(self, method: str, params: dict[str, Any] | None = None,
+             payload: bytes | None = None) -> tuple[dict[str, Any], bytes | None]:
+        self.connect()
+        assert self._socket is not None
+        self._counter += 1
+        request = {"id": self._counter, "method": method, "params": params or {}}
+        if payload is not None:
+            request["params"] = dict(request["params"], payload_bytes=len(payload))
+        self._socket.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        if payload:
+            self._socket.sendall(payload)
+        header = json.loads(self._readline().decode("utf-8"))
+        if header.get("id") != self._counter:
+            raise DesktopChannelError(f"reply id mismatch: {header.get('id')} != {self._counter}")
+        if not header.get("ok"):
+            raise DesktopChannelError(f"{header.get('error_type')}: {header.get('error')}")
+        size = int(header.get("payload_bytes") or 0)
+        body = self._read_exactly(size) if size else None
+        return header, body
+
+    # -- operations -----------------------------------------------------
+    def ping(self) -> dict[str, Any]:
+        return self.call("ping")[0]
+
+    def screenshot(self) -> tuple[bytes, dict[str, Any]]:
+        header, payload = self.call("screenshot")
+        if not payload or not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise DesktopChannelError("screenshot did not return a PNG")
+        return payload, header
+
+    def click(self, x: int, y: int, *, button: int = 1, clicks: int = 1) -> dict[str, Any]:
+        return self.call("click", {"x": x, "y": y, "button": button, "clicks": clicks})[0]
+
+    def move(self, x: int, y: int) -> dict[str, Any]:
+        return self.call("move", {"x": x, "y": y})[0]
+
+    def type_text(self, text: str) -> dict[str, Any]:
+        return self.call("type", {"text": text})[0]
+
+    def key(self, combo: str) -> dict[str, Any]:
+        return self.call("key", {"combo": combo})[0]
+
+    def scroll(self, x: int, y: int, amount: int = 3) -> dict[str, Any]:
+        return self.call("scroll", {"x": x, "y": y, "amount": amount})[0]
+
+    def windows(self) -> list[dict[str, Any]]:
+        return self.call("windows")[0].get("windows", [])
+
+    def exec(self, argv: list[str], *, timeout_seconds: float = 120.0,
+             cwd: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"argv": argv, "timeout_seconds": timeout_seconds}
+        if cwd:
+            params["cwd"] = cwd
+        return self.call("exec", params)[0]
+
+    def launch(self, argv: list[str], *, cwd: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"argv": argv}
+        if cwd:
+            params["cwd"] = cwd
+        return self.call("launch", params)[0]
+
+    def put_file(self, path: str, data: bytes, *, mode: int | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"path": path}
+        if mode is not None:
+            params["mode"] = mode
+        return self.call("put_file", params, payload=data)[0]
+
+    def get_file(self, path: str, *, max_bytes: int = 64 << 20) -> bytes:
+        header, payload = self.call("get_file", {"path": path, "max_bytes": max_bytes})
+        return payload or b""
+
+    def stat_file(self, path: str) -> dict[str, Any]:
+        return self.call("stat_file", {"path": path})[0]
+
+    def shutdown(self) -> dict[str, Any]:
+        return self.call("shutdown")[0]

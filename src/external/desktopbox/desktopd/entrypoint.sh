@@ -1,0 +1,58 @@
+#!/bin/sh
+# Container init for the aira desktop sandbox.
+#
+# Order matters: the X server has to answer before the window manager, the
+# browser and the control agent start, or they exit on a dead display.
+set -eu
+
+WIDTH="${AIRA_DISPLAY_WIDTH:-1280}"
+HEIGHT="${AIRA_DISPLAY_HEIGHT:-800}"
+SOCKET_DIR="${AIRA_SOCKET_DIR:-/run/aira}"
+SOCKET="$SOCKET_DIR/desktop.sock"
+CHROMIUM_PORT="${AIRA_CHROMIUM_PORT:-9222}"
+
+mkdir -p "$SOCKET_DIR"
+rm -f "$SOCKET"
+
+echo "[aira-desktop] starting Xvfb ${WIDTH}x${HEIGHT}"
+Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x24" -nolisten tcp -dpi 96 -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
+
+# Wait for the display to accept connections rather than sleeping a fixed time.
+i=0
+while [ "$i" -lt 100 ]; do
+    if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then break; fi
+    i=$((i + 1))
+    sleep 0.1
+done
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+    echo "[aira-desktop] Xvfb never came up" >&2
+    cat /tmp/xvfb.log >&2 || true
+    exit 1
+fi
+
+echo "[aira-desktop] starting openbox"
+openbox --sm-disable >/tmp/openbox.log 2>&1 &
+
+echo "[aira-desktop] starting chromium (devtools on ${CHROMIUM_PORT})"
+# Chromium refuses its own sandbox as root. The shipped image runs as the
+# unprivileged agent user; this branch only covers hosts that force root.
+SANDBOX_FLAG=""
+if [ "$(id -u)" = "0" ]; then SANDBOX_FLAG="--no-sandbox"; fi
+chromium \
+    $SANDBOX_FLAG \
+    --disable-gpu \
+    --disable-dev-shm-usage \
+    --disable-software-rasterizer \
+    --user-data-dir=/home/agent/.chromium \
+    --remote-debugging-port="$CHROMIUM_PORT" \
+    --remote-allow-origins='*' \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-features=Translate,MediaRouter \
+    --window-size=$((WIDTH)),$((HEIGHT - 40)) \
+    --window-position=0,0 \
+    --start-maximized \
+    "${AIRA_START_URL:-about:blank}" >/tmp/chromium.log 2>&1 &
+
+echo "[aira-desktop] starting control agent on $SOCKET"
+exec python3 /opt/aira/desktopd.py --socket "$SOCKET" --display "$DISPLAY"

@@ -95,11 +95,27 @@ from settings_console import SettingsConsole
 from skill_registry import SkillRegistry
 from workspace_service import WorkspaceService, WorkspaceSelection
 from workspace_service.search import SearchPolicy, search_text_files
-from machinebox import AccelerationMode, CommandTransport, DiskMode, GuestOperationPolicy, GuestUtilsConfig, MachineSpec, MachineState, NetworkMode, VirtualMachine
-from machinebox.errors import DisplayError, GuestNotReadyError, MachineStateError
-from machinebox.managed import ManagedMachineManager, ManagedMachineRecord
-from machinebox.qemu import QemuRuntime
-from machinebox.preview import DisplayPreview, PreviewFrame
+# Container sandbox replaces the QEMU guest. The names below are the same ones the
+# VM backend exposed, so the call sites in this file are unchanged.
+from desktopbox.compat import (
+    AccelerationMode,
+    CommandTransport,
+    DiskMode,
+    DisplayError,
+    DisplayPreview,
+    GuestNotReadyError,
+    GuestOperationPolicy,
+    GuestUtilsConfig,
+    MachineSpec,
+    MachineState,
+    MachineStateError,
+    ManagedMachineManager,
+    ManagedMachineRecord,
+    NetworkMode,
+    PreviewFrame,
+    QemuRuntime,
+    VirtualMachine,
+)
 
 PORT = int(os.environ.get("AIRA_PORT", "8765"))
 DEFAULT_CHAT_ID = "desktop-default"
@@ -886,15 +902,8 @@ class DesktopRuntime:
         expected_machine_id = self._machine_id_for_chat(chat_id)
         if record.machine_id != expected_machine_id or record.spec.labels.get("aira.chat_ref") != self._chat_reference(chat_id):
             raise MachineStateError("managed guest provenance does not match its chat")
-        runtime = QemuRuntime(
-            qmp_socket_path=record.qmp_socket_path,
-            guest_agent_socket_path=record.guest_agent_socket_path,
-            vnc_port=None,
-            kvm_enabled=False,
-            command=(),
-            guest_utils_socket_path=record.guest_utils_socket_path,
-        )
-        vm = VirtualMachine.attach(record.spec, runtime, effective_disk=record.effective_disk)
+        # A container record carries its own live machine; nothing to attach to.
+        vm = record.machine
         configuration = self._vm_configuration()
         backend = MachineBoxComputerBackend(
             vm,

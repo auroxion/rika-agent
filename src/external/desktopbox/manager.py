@@ -1,0 +1,279 @@
+"""Lifecycle for container sandboxes, shaped like the manager the bridge uses."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterator
+
+from .engine import DockerEngine, EngineError
+from .machine import ContainerMachine, create_kwargs
+from .models import CommandResult, GuestFileInfo, MachineSpec, MachineState
+
+
+class BootTimeoutError(RuntimeError):
+    """The sandbox did not answer in time."""
+
+
+@dataclass
+class MachineReadiness:
+    machine_id: str
+    state: MachineState
+    ready: bool
+    detail: str = ""
+    checked_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"machine_id": self.machine_id, "state": self.state.value,
+                "ready": self.ready, "detail": self.detail, "checked_at": self.checked_at}
+
+
+@dataclass
+class ManagedMachineRecord:
+    machine_id: str
+    spec: MachineSpec
+    container_id: str
+    machine: ContainerMachine
+
+    @property
+    def state(self) -> MachineState:
+        return self.machine.state
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"machine_id": self.machine_id, "container_id": self.container_id,
+                "state": self.state.value, "name": self.spec.name, "image": self.spec.image}
+
+
+class ContainerMachineManager:
+    """Owns every sandbox container on one engine socket."""
+
+    def __init__(self, data_dir: Path | str, *, socket_path: str | None = None,
+                 engine: DockerEngine | None = None, runtime_label: str = "") -> None:
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.socket_path = socket_path or _default_socket()
+        self.engine = engine or DockerEngine(self.socket_path)
+        self.runtime_label = runtime_label or self.socket_path
+        self._machines: dict[str, ContainerMachine] = {}
+        self._specs: dict[str, MachineSpec] = {}
+
+    # -- introspection --------------------------------------------------
+    def runtime(self) -> dict[str, Any]:
+        try:
+            return self.engine.version()
+        except Exception as error:
+            return {"error": str(error), "socket": self.socket_path}
+
+    def start(self, spec: MachineSpec, *, machine_id: str | None = None) -> ManagedMachineRecord:
+        machine_id = machine_id or spec.machine_id or spec.name
+        spec = _with_machine_id(spec, machine_id)
+        existing = self._machines.get(machine_id)
+        if existing is not None and existing.state is MachineState.RUNNING:
+            return ManagedMachineRecord(machine_id, spec, existing.container_id, existing)
+
+        image = _resolve_image(spec)
+        if not self.engine.image_present(image):
+            self.engine.pull(image)
+
+        # A leftover container with this name would collide on create.
+        for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
+            self.engine.remove(container["Id"], force=True)
+
+        container_id = self.engine.create_container(**create_kwargs(spec, image))
+        machine = ContainerMachine(spec, self.engine, container_id)
+        self._machines[machine_id] = machine
+        self._specs[machine_id] = spec
+        self.engine.start(container_id)
+        try:
+            machine.wait_until_ready(timeout_seconds=180.0)
+        except Exception:
+            self.engine.remove(container_id, force=True)
+            self._machines.pop(machine_id, None)
+            raise
+        return ManagedMachineRecord(machine_id, spec, container_id, machine)
+
+    def create(self, spec: MachineSpec, *, machine_id: str | None = None) -> ManagedMachineRecord:
+        return self.start(spec, machine_id=machine_id)
+
+    def get(self, machine_id: str) -> ManagedMachineRecord:
+        machine = self._machines.get(machine_id)
+        if machine is None:
+            raise KeyError(machine_id)
+        return ManagedMachineRecord(machine_id, machine.spec, machine.container_id, machine)
+
+    def get_definition(self, machine_id: str) -> MachineSpec:
+        if machine_id not in self._specs:
+            raise KeyError(machine_id)
+        return self._specs[machine_id]
+
+    def list_definitions(self) -> list[MachineSpec]:
+        return list(self._specs.values())
+
+    def list(self) -> list[ManagedMachineRecord]:
+        return [ManagedMachineRecord(key, machine.spec, machine.container_id, machine)
+                for key, machine in self._machines.items()]
+
+    def list_managed(self) -> list[ManagedMachineRecord]:
+        records = {record.machine_id: record for record in self.list()}
+        for container in self.engine.list_containers(label="aira.sandbox=desktop"):
+            machine_id = (container.get("Labels") or {}).get("aira.machine_id")
+            if machine_id and machine_id not in records:
+                spec = self._specs.get(machine_id) or MachineSpec(name=container.get("Names", ["aira"])[0].lstrip("/"),
+                                                                 machine_id=machine_id)
+                machine = ContainerMachine(spec, self.engine, container["Id"])
+                records[machine_id] = ManagedMachineRecord(machine_id, spec, container["Id"], machine)
+        return list(records.values())
+
+    def is_active(self, record: ManagedMachineRecord) -> bool:
+        return record.state is MachineState.RUNNING
+
+    def status(self, machine_id: str) -> dict[str, Any]:
+        machine = self._machines.get(machine_id)
+        if machine is None:
+            return {"machine_id": machine_id, "state": MachineState.ABSENT.value}
+        return machine.status()
+
+    def readiness(self, machine_id: str) -> MachineReadiness:
+        machine = self._machines.get(machine_id)
+        if machine is None:
+            return MachineReadiness(machine_id, MachineState.ABSENT, False, "no such machine")
+        try:
+            machine.client().ping()
+            return MachineReadiness(machine_id, machine.state, True, "control channel answering")
+        except Exception as error:
+            return MachineReadiness(machine_id, machine.state, False, str(error))
+
+    def wait_ready(self, machine_id: str, *, timeout_seconds: float = 180.0) -> None:
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            if self.readiness(machine_id).ready:
+                return
+            time.sleep(0.25)
+        raise BootTimeoutError(f"{machine_id} did not become ready in {timeout_seconds}s")
+
+    def logs(self, machine_id: str, *, tail_lines: int = 100) -> dict[str, str]:
+        machine = self._machines[machine_id]
+        return {"stdout": self.engine.logs(machine.container_id, tail=tail_lines)}
+
+    def restart(self, machine_id: str) -> ManagedMachineRecord:
+        record = self.get(machine_id)
+        self.engine.stop(record.container_id, timeout_seconds=10.0)
+        self.engine.start(record.container_id)
+        record.machine.wait_until_ready()
+        return record
+
+    def reset_to_origin(self, machine_id: str, *, restart: bool = True) -> ManagedMachineRecord | None:
+        record = self.get(machine_id)
+        self.engine.remove(record.container_id, force=True)
+        self._machines.pop(machine_id, None)
+        if not restart:
+            return None
+        return self.start(record.spec, machine_id=machine_id)
+
+    def stop(self, machine_id: str, *, timeout_seconds: float = 15.0) -> None:
+        machine = self._machines.get(machine_id)
+        if machine is None:
+            for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
+                self.engine.stop(container["Id"], timeout_seconds=timeout_seconds)
+            return
+        machine.stop(timeout_seconds=timeout_seconds)
+
+    def remove(self, machine_id: str, *, force: bool = False) -> None:
+        machine = self._machines.pop(machine_id, None)
+        self._specs.pop(machine_id, None)
+        if machine is not None:
+            machine.close()
+            self.engine.remove(machine.container_id, force=True)
+            return
+        for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
+            self.engine.remove(container["Id"], force=True)
+
+    # -- execution ------------------------------------------------------
+    def exec(self, machine_id: str, argv: list[str], *, timeout_seconds: float = 300.0,
+             cwd: str | None = None) -> CommandResult:
+        machine = self._machines.get(machine_id)
+        if machine is None:
+            raise KeyError(machine_id)
+        return machine.run(argv, timeout_seconds=timeout_seconds, cwd=cwd)
+
+    def exec_iter(self, machine_id: str, argv: list[str], *,
+                  timeout_seconds: float = 300.0) -> Iterator[tuple[str, str]]:
+        result = self.exec(machine_id, argv, timeout_seconds=timeout_seconds)
+        if result.stdout:
+            yield ("stdout", result.stdout)
+        if result.stderr:
+            yield ("stderr", result.stderr)
+
+    def put_file(self, machine_id: str, local_path: Path, guest_path: str) -> GuestFileInfo:
+        machine = self._machines[machine_id]
+        payload = Path(local_path).read_bytes()
+        machine.write_guest_file(guest_path, payload)
+        return GuestFileInfo(path=guest_path, size=len(payload))
+
+    def get_file(self, machine_id: str, guest_path: str, local_path: Path) -> GuestFileInfo:
+        machine = self._machines[machine_id]
+        payload = machine.read_guest_file(guest_path)
+        Path(local_path).write_bytes(payload)
+        return GuestFileInfo(path=guest_path, size=len(payload))
+
+    def stat_file(self, machine_id: str, guest_path: str, *, checksum: bool = False) -> GuestFileInfo:
+        return self._machines[machine_id].guest_file_info(guest_path)
+
+    def list_files(self, machine_id: str, guest_path: str) -> tuple[GuestFileInfo, ...]:
+        result = self.exec(machine_id, ["sh", "-c", f"find {guest_path} -maxdepth 1 -type f -printf '%s %f\\n'"])
+        entries = []
+        for line in result.stdout.splitlines():
+            size, _, name = line.partition(" ")
+            if name:
+                entries.append(GuestFileInfo(path=f"{guest_path.rstrip('/')}/{name}", size=int(size)))
+        return tuple(entries)
+
+    def make_directory(self, machine_id: str, guest_path: str, *, parents: bool = True) -> GuestFileInfo:
+        flag = "-p " if parents else ""
+        result = self.exec(machine_id, ["sh", "-c", f"mkdir {flag}{guest_path}"])
+        if result.exit_code != 0:
+            raise RuntimeError(result.stderr.strip() or "mkdir failed")
+        return GuestFileInfo(path=guest_path, size=0)
+
+    def events(self, machine_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        return []
+
+    def artifacts(self, machine_id: str) -> list[str]:
+        return []
+
+    def provenance(self, machine_id: str) -> dict[str, Any]:
+        return {"runtime": self.runtime(), "socket": self.socket_path, "label": self.runtime_label}
+
+
+def _with_machine_id(spec: MachineSpec, machine_id: str) -> MachineSpec:
+    if spec.machine_id == machine_id:
+        return spec
+    from dataclasses import replace
+    return replace(spec, machine_id=machine_id)
+
+
+def _resolve_image(spec: MachineSpec) -> str:
+    """Pick the OCI image for this sandbox.
+
+    The VM-era setting points at a qcow2 disk. A container has no disk image, so
+    a disk path falls back to the sandbox image instead of failing the start; the
+    setting itself should migrate to an OCI reference.
+    """
+    import os
+    candidate = spec.image
+    if spec.disk_image is not None and spec.image == "aira/desktop:latest":
+        candidate = str(spec.disk_image)
+    if candidate.endswith((".qcow2", ".img", ".raw", ".iso", ".vmdk")):
+        return os.environ.get("AIRA_SANDBOX_IMAGE", "aira/desktop:latest")
+    return candidate
+
+
+def _default_socket() -> str:
+    import os
+    for candidate in (os.environ.get("AIRA_SANDBOX_SOCKET"), "/run/kiri/docker.sock",
+                      "/var/run/docker.sock"):
+        if candidate and Path(candidate).exists():
+            return candidate
+    return os.environ.get("AIRA_SANDBOX_SOCKET", "/var/run/docker.sock")
