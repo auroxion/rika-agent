@@ -4202,6 +4202,63 @@ def _text_attachment_content(snapshot: Any) -> str | None:
     return None
 
 
+async def _stage_chat_attachment(
+    chat: ChatRuntime, path: Path, *, label: str | None = None, media_type: str | None = None
+) -> tuple[PendingAttachment, str | None]:
+    """Put one file that is already in a workspace directory on the next request.
+
+    This is the single attachment path: the desktop composer, a browser upload and
+    a file a bot downloaded from Telegram all land here, so they get the same
+    text inlining, the same PDF conversion and the same picture handling (the
+    request turns attached images into text through ``_transcribe_pending_images``).
+    """
+    workspace = _select_workspace_root(path.parent)
+    chat.workspace_root = Path(workspace.root_path)
+    snapshot = runtime.workspaces.read_file(workspace, path.name)
+    text_content = _text_attachment_content(snapshot)
+    converted_with: str | None = None
+    if text_content is None and snapshot.media_type == "application/pdf":
+        text_content = await asyncio.to_thread(_pdf_attachment_text, chat, path, label=label or path.name)
+        if text_content is not None:
+            converted_with = "guest-pdftotext"
+    resolved_media_type = snapshot.media_type
+    if media_type and resolved_media_type in {"", "application/octet-stream"}:
+        # A caller that knows what it sent (Telegram says image/jpeg) wins over a
+        # generic guess from the file name.
+        resolved_media_type = media_type
+    item = PendingAttachment(
+        attachment_id=f"attachment-{uuid4().hex}",
+        workspace=workspace,
+        relative_path=path.name,
+        label=label or path.name,
+        media_type=resolved_media_type,
+        digest=snapshot.digest,
+        size_bytes=len(snapshot.content),
+        text_content=text_content,
+    )
+    chat.pending_attachments.append(item)
+    return item, converted_with
+
+
+async def _stage_chat_attachment_bytes(
+    chat: ChatRuntime, *, name: str, content: bytes, media_type: str | None = None
+) -> tuple[PendingAttachment, str | None]:
+    """Write bytes a client holds into the chat workspace, then stage that file."""
+    if chat.workspace_root is not None:
+        root = Path(chat.workspace_root)
+    else:
+        root = runtime.data_dir / "uploads" / chat.chat_id
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / Path(name).name
+    stem, suffix = target.stem, target.suffix
+    counter = 1
+    while target.exists():
+        target = root / f"{stem}-{counter}{suffix}"
+        counter += 1
+    target.write_bytes(content)
+    return await _stage_chat_attachment(chat, target, label=target.name, media_type=media_type)
+
+
 def _directory_entries(root: Path) -> tuple[str, ...]:
     entries: list[str] = []
     for candidate in root.rglob("*"):
@@ -4565,26 +4622,7 @@ async def attach_file_api(payload: dict[str, Any]) -> dict[str, Any]:
         path = Path(raw_path).expanduser().resolve(strict=True)
         if not path.is_file() or path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
             raise AiraError(ErrorCode.VALIDATION, "Attachments must be regular files of at most 2 MB.", "workspace", False)
-        workspace = _select_workspace_root(path.parent)
-        chat.workspace_root = Path(workspace.root_path)
-        snapshot = runtime.workspaces.read_file(workspace, path.name)
-        text_content = _text_attachment_content(snapshot)
-        converted_with: str | None = None
-        if text_content is None and snapshot.media_type == "application/pdf":
-            text_content = await asyncio.to_thread(_pdf_attachment_text, chat, path, label=path.name)
-            if text_content is not None:
-                converted_with = "guest-pdftotext"
-        item = PendingAttachment(
-            attachment_id=f"attachment-{uuid4().hex}",
-            workspace=workspace,
-            relative_path=path.name,
-            label=path.name,
-            media_type=snapshot.media_type,
-            digest=snapshot.digest,
-            size_bytes=len(snapshot.content),
-            text_content=text_content,
-        )
-        chat.pending_attachments.append(item)
+        item, converted_with = await _stage_chat_attachment(chat, path)
         return {"attachment": _attachment_payload(item), "converted_with": converted_with}
     except (OSError, AiraError) as error:
         detail = error.public_payload() if isinstance(error, AiraError) else {"code": "validation", "message": "The selected file cannot be attached."}
@@ -4616,40 +4654,15 @@ async def upload_attachment_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail={"code": "validation", "message": "The attachment content is not valid base64."}) from error
     if len(content) > 2 * 1024 * 1024:
         raise HTTPException(400, detail={"code": "validation", "message": "Attachments must be at most 2 MB."})
-    if chat.workspace_root is not None:
-        root = Path(chat.workspace_root)
-    else:
-        root = runtime.data_dir / "uploads" / chat.chat_id
     try:
-        root.mkdir(parents=True, exist_ok=True)
-        target = root / name
-        stem, suffix = target.stem, target.suffix
-        counter = 1
-        while target.exists():
-            target = root / f"{stem}-{counter}{suffix}"
-            counter += 1
-        target.write_bytes(content)
-        workspace = _select_workspace_root(root)
-        chat.workspace_root = root
-        snapshot = runtime.workspaces.read_file(workspace, target.name)
+        item, converted_with = await _stage_chat_attachment_bytes(chat, name=name, content=content)
     except (OSError, AiraError) as error:
         detail = error.public_payload() if isinstance(error, AiraError) else {
             "code": "storage",
             "message": "The attachment could not be stored.",
         }
         raise HTTPException(400, detail=detail) from error
-    item = PendingAttachment(
-        attachment_id=f"attachment-{uuid4().hex}",
-        workspace=workspace,
-        relative_path=target.name,
-        label=target.name,
-        media_type=snapshot.media_type,
-        digest=snapshot.digest,
-        size_bytes=len(content),
-        text_content=_text_attachment_content(snapshot),
-    )
-    chat.pending_attachments.append(item)
-    return {"attachment": _attachment_payload(item), "converted_with": None}
+    return {"attachment": _attachment_payload(item), "converted_with": converted_with}
 
 
 @app.post("/api/attachments/directory")
@@ -8904,41 +8917,38 @@ class _BotBridgeRunner:
         return payload
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
-        """Attach a downloaded Telegram file to the conversation's next request."""
+        """Attach a downloaded Telegram file to the conversation's next request.
+
+        Same path as a desktop pick or a browser upload: the bridge decides what
+        is inlined, converted from PDF, or described as a picture.
+        """
         chat = runtime.chat(chat_id)
         try:
             content = Path(path).read_bytes()
-        except OSError:
-            return False
-        root = Path(chat.workspace_root) if chat.workspace_root is not None else runtime.data_dir / "uploads" / chat_id
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-            target = root / Path(label).name
-            stem, suffix = target.stem, target.suffix
-            counter = 1
-            while target.exists():
-                target = root / f"{stem}-{counter}{suffix}"
-                counter += 1
-            target.write_bytes(content)
-            workspace = _select_workspace_root(root)
-            chat.workspace_root = root
-            snapshot = runtime.workspaces.read_file(workspace, target.name)
+            await _stage_chat_attachment_bytes(chat, name=label, content=content, media_type=media_type)
         except (OSError, AiraError) as error:
             _LOG.debug("bot_attachment_failed error=%s", type(error).__name__)
             return False
-        chat.pending_attachments.append(
-            PendingAttachment(
-                attachment_id=f"attachment-{uuid4().hex}",
-                workspace=workspace,
-                relative_path=target.name,
-                label=target.name,
-                media_type=snapshot.media_type or media_type,
-                digest=snapshot.digest,
-                size_bytes=len(content),
-                text_content=_text_attachment_content(snapshot),
-            )
-        )
         return True
+
+    async def history(self, *, chat_id: str, limit: int = 20) -> list[dict[str, str]]:
+        """The conversation's stored messages, the same ones the desktop shows."""
+        if runtime.store.get_conversation(chat_id) is None:
+            return []
+        page = max(1, min(int(limit), 200))
+        try:
+            messages = runtime.store.list_messages(chat_id, limit=page)
+        except Exception as error:  # noqa: BLE001 - history must never fail a command
+            _LOG.debug("bot_history_unavailable error=%s", type(error).__name__)
+            return []
+        return [
+            {
+                "role": str(message.role),
+                "text": str(message.content or ""),
+                "at": message.created_at.strftime("%H:%M"),
+            }
+            for message in messages
+        ]
 
 
     # -- command surface ----------------------------------------------------

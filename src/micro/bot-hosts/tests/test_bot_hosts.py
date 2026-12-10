@@ -158,6 +158,12 @@ class FakeRunner:
         self.attachments.append((chat_id, label))
         return True
 
+    async def history(self, *, chat_id: str, limit: int = 20) -> list[dict[str, str]]:
+        return [
+            {"role": "user", "text": "what is in my workspace", "at": "21:00"},
+            {"role": "assistant", "text": "two files: notes.md and report.csv", "at": "21:01"},
+        ][-limit:]
+
 
 def make_record(**overrides: Any) -> BotRecord:
     values: dict[str, Any] = {
@@ -439,15 +445,14 @@ def test_a_confirm_block_becomes_buttons_and_reports_the_answer() -> None:
     assert runner.answers == [("bot-bot-test-9001", "plan-confirm-1", "approved")]
 
 
-def test_second_message_while_running_is_refused() -> None:
+def test_second_message_while_running_gets_rikas_line() -> None:
+    """The bridge owns the per-chat run gate; its busy error becomes rika's line."""
     runner, api = FakeRunner(), FakeApi()
+    runner.frames = [{"type": "error", "error": {"code": "busy", "message": "This chat is already running."}}]
     host, _store = build_host(make_record(), runner, api)
-    lock = asyncio.Semaphore(1)
-    lock._value = 0  # type: ignore[attr-defined]
-    host._locks["bot-bot-test-9001"] = lock
+
     asyncio.run(host._dispatch(message_update("second")))
-    assert runner.turns == []
-    assert any("already running" in text for text in api.messages)
+    assert any("Another task is already running. Please wait." in text for text in api.messages + api.edits)
 
 
 def test_poll_loop_starts_and_reports_status() -> None:
@@ -651,7 +656,7 @@ def test_a_rate_limited_turn_counts_down_and_retries(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("bot_hosts.host.RETRY_SECONDS", 1)
     runner = FakeRunner()
     runner.frames = [
-        {"type": "message_failed", "error": {"message": "429 Too Many Requests"}},
+        {"type": "message_failed", "error": {"code": "rate_limited", "message": "Provider is rate limited."}},
     ]
     api = FakeApi()
     host = _host_with(api, runner)
@@ -660,13 +665,80 @@ def test_a_rate_limited_turn_counts_down_and_retries(monkeypatch: pytest.MonkeyP
     assert any("rate limited" in text for text in api.edits)
 
 
+def test_the_bridge_error_code_decides_a_rate_limit() -> None:
+    """No prose sniffing: the bridge's own code and retry hint drive the countdown."""
+    sink = TelegramSink(
+        api=FakeApi(),
+        chat_id=9001,
+        message_id=100,
+        bubble=WorkBubble(agent_name="Aira"),
+        on_block_answer=_no_answer,
+    )
+
+    async def scenario() -> None:
+        await sink.send_json({
+            "type": "message_failed",
+            "error": {"code": "rate_limited", "message": "Slow down.", "retry_after_seconds": 12},
+        })
+        await sink.send_json({"type": "error", "error": {"code": "authentication", "message": "Key rejected."}})
+
+    asyncio.run(scenario())
+    assert sink.retry_after_seconds == 12
+    assert sink.failure_code == "authentication"
+    assert sink.rate_limited is False
+
+
+def test_history_comes_from_the_conversation_not_a_second_log() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    lines = asyncio.run(host._history("bot-bot-test-9001", ""))  # noqa: SLF001
+    assert any("notes.md" in line for line in lines)
+    assert lines[0].startswith("21:00 →")
+    assert lines[-1].startswith("21:01 ←")
+
+
+def test_a_text_document_is_handed_to_the_bridge_by_name() -> None:
+    """Inlining is the bridge's call, so the host stops decoding files itself."""
+    runner = FakeRunner()
+    api = FakeApi()
+    api.adownload = _downloadable  # type: ignore[method-assign]
+    api.get_file = _remote_file  # type: ignore[method-assign]
+    host = _host_with(api, runner)
+    update = message_update("")
+    update["message"]["document"] = {
+        "file_id": "file-1",
+        "file_name": "notes.md",
+        "mime_type": "text/markdown",
+        "file_size": 12,
+    }
+    asyncio.run(host._dispatch(update))
+    assert runner.attachments == [("bot-bot-test-9001", "notes.md")]
+    assert runner.turns == [("bot-bot-test-9001", "Analyse the file I just sent.")]
+
+
+async def _no_answer(block_id: str, answer: Any) -> None:
+    return None
+
+
+class _RemoteFile:
+    file_path = "documents/file_1.md"
+
+
+async def _remote_file(file_id: str) -> _RemoteFile:
+    return _RemoteFile()
+
+
+async def _downloadable(remote_path: str, *, limit_bytes: int) -> bytes:
+    return b"# notes\nhello\n"
+
+
 def test_retry_now_ends_the_wait_immediately() -> None:
     runner = FakeRunner()
     api = FakeApi()
     host = _host_with(api, runner)
 
     async def scenario() -> None:
-        task = asyncio.create_task(host._countdown_retry(9001, "bot-bot-test-9001", 100, "rate limit"))  # noqa: SLF001
+        task = asyncio.create_task(host._countdown_retry(9001, "bot-bot-test-9001", 100, 30))  # noqa: SLF001
         await asyncio.sleep(0)
         await host._on_callback({  # noqa: SLF001
             "id": "cb3",

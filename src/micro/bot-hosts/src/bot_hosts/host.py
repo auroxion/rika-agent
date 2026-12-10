@@ -32,19 +32,18 @@ from .sink import (
     MessageSink,
     RecordingSink,
     TelegramSink,
-    is_rate_limited,
     retry_keyboard,
     stop_keyboard,
 )
 from .telegram import TelegramBotApi, TelegramError
 
 MAX_TELEGRAM_DOCUMENT_BYTES = 2 * 1024 * 1024
-MAX_INLINE_FILE_CHARS = 8000
 #: A turn that writes ten files should not flood the chat.
 MAX_DELIVERED_FILES = 5
 #: rika waited 30 seconds before retrying a rate-limited turn.
 RETRY_SECONDS = 30
-TEXT_SUFFIXES = (".txt", ".py", ".md", ".json", ".js", ".html", ".css", ".sql", ".sh", ".svg", ".yaml", ".yml", ".toml", ".csv")
+#: Never make the owner wait longer than this, whatever the provider suggests.
+MAX_RETRY_SECONDS = 300
 
 CommandCatalog = list[tuple[str, str, str]]
 
@@ -79,6 +78,9 @@ class BotRunner(Protocol):
 
     async def files(self, *, chat_id: str) -> list[str]: ...
 
+    async def history(self, *, chat_id: str, limit: int = 20) -> list[dict[str, str]]:
+        """The conversation's own messages, the same ones the desktop window shows."""
+
     async def clear_workspace(self, *, chat_id: str) -> int: ...
 
     async def delete_conversation(self, chat_id: str) -> bool: ...
@@ -98,14 +100,12 @@ class BotHost:
     store: BotLogWriter
     poll_timeout: int = 25
     throttle: float = 0.8
-    max_concurrent: int = 2
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("aira.bots"))
     status_state: BotStatus = field(init=False)
     _task: asyncio.Task[None] | None = field(default=None, init=False)
     _offset: int = field(default=0, init=False)
     _sinks: dict[str, TelegramSink] = field(default_factory=dict, init=False)
-    _locks: dict[str, asyncio.Semaphore] = field(default_factory=dict, init=False)
     _stopping: bool = field(default=False, init=False)
     _pending: dict[str, tuple[int, str]] = field(default_factory=dict, init=False)
     _counter: int = field(default=0, init=False)
@@ -340,7 +340,7 @@ class BotHost:
             )
             return True
         if command == "history":
-            await self._reply(telegram_chat_id, render_history(self._history(telegram_chat_id, argument)))
+            await self._reply(telegram_chat_id, render_history(await self._history(chat_id, argument)))
             return True
         if command == "delete":
             await self._ask_confirm(
@@ -364,27 +364,31 @@ class BotHost:
         entries = list(summary.get("entries") or [])
         return {"entries": entries, "total": int(summary.get("total") or len(entries))}
 
-    def _history(self, telegram_chat_id: int, argument: str) -> list[str]:
+    async def _history(self, chat_id: str, argument: str) -> list[str]:
+        """The conversation's own stored messages, not a second log of them.
+
+        Reading the chat's history through the runner keeps /history identical to
+        what the desktop window shows, and it stays inside one sender's
+        conversation when the bot is in a group.
+        """
         try:
             count = max(1, min(int(argument.split()[0]), 20)) if argument else 6
         except ValueError:
             count = 6
         try:
-            entries = self.store.list_bot_logs(self.record.bot_id, limit=200)
+            messages = await self.runner.history(chat_id=chat_id, limit=count * 2)
         except Exception:  # noqa: BLE001 - history is a convenience, not the turn
             return []
         lines: list[str] = []
-        for entry in reversed(entries):
-            payload = entry.payload if isinstance(entry.payload, dict) else {}
-            if int(payload.get("chat_id") or 0) != telegram_chat_id:
+        for message in messages[-count:]:
+            text = " ".join(str(message.get("text") or "").split())[:160]
+            if not text:
                 continue
-            text = " ".join(str(payload.get("text") or payload.get("error") or "").split())[:160]
-            stamp = entry.at.strftime("%H:%M")
-            direction = "→" if entry.direction == "in" else "←"
-            lines.append(f"{stamp} {direction} {text}".rstrip())
-            if len(lines) >= count:
-                break
-        return list(reversed(lines))
+            role = str(message.get("role") or "")
+            stamp = str(message.get("at") or "")
+            direction = "→" if role == "user" else "←"
+            lines.append(f"{stamp} {direction} {text}".strip())
+        return lines
 
     async def _ask_confirm(self, telegram_chat_id: int, action: str, question: str, *, yes: str) -> None:
         self._counter += 1
@@ -475,59 +479,58 @@ class BotHost:
         await sink.on_block_answer(block_id, answer)  # type: ignore[union-attr]
     # -- one turn -----------------------------------------------------------
     async def _run(self, telegram_chat_id: int, chat_id: str, text: str, attempt: int = 0) -> None:
-        lock = self._locks.setdefault(chat_id, asyncio.Semaphore(self.max_concurrent))
-        if lock.locked() and lock._value == 0:  # type: ignore[attr-defined]
-            await self._reply(telegram_chat_id, "Another task is already running. Please wait.")
-            return
-        async with lock:
-            await self.api.send_chat_action(telegram_chat_id, "typing")
-            try:
-                sent = await self.api.send_message(
-                    telegram_chat_id,
-                    f"<b>{self.record.agent_name}</b> is thinking…",
-                    reply_markup=stop_keyboard(),
-                )
-            except TelegramError as error:
-                self._log("out", "sendMessage", {"error": redact_for_log(str(error), limit=300)})
-                return
-            message_id = int(sent.get("message_id") or 0)
-            bubble = WorkBubble(agent_name=self.record.agent_name)
-            sink = TelegramSink(
-                api=self.api,
-                chat_id=telegram_chat_id,
-                message_id=message_id,
-                bubble=bubble,
-                on_block_answer=self._answer_block(chat_id),
-                throttle=self.throttle,
+        # One run per conversation is the bridge's own gate (chat_runs): a second
+        # message while one is in flight comes back as the bridge's "busy" error,
+        # which the sink shows as rika's "Another task is already running" line.
+        await self.api.send_chat_action(telegram_chat_id, "typing")
+        try:
+            sent = await self.api.send_message(
+                telegram_chat_id,
+                f"<b>{self.record.agent_name}</b> is thinking…",
+                reply_markup=stop_keyboard(),
             )
-            self._sinks[chat_id] = sink
-            produced: list[Path] = []
+        except TelegramError as error:
+            self._log("out", "sendMessage", {"error": redact_for_log(str(error), limit=300)})
+            return
+        message_id = int(sent.get("message_id") or 0)
+        bubble = WorkBubble(agent_name=self.record.agent_name)
+        sink = TelegramSink(
+            api=self.api,
+            chat_id=telegram_chat_id,
+            message_id=message_id,
+            bubble=bubble,
+            on_block_answer=self._answer_block(chat_id),
+            throttle=self.throttle,
+        )
+        self._sinks[chat_id] = sink
+        produced: list[Path] = []
+        try:
+            produced = await self.runner.run_turn(bot=self.record, chat_id=chat_id, text=text, sink=sink) or []
+        except asyncio.CancelledError:
+            await self.runner.cancel(chat_id)
+            raise
+        except Exception as error:  # noqa: BLE001 - surface, do not lose the chat
+            sink.failure = f"{type(error).__name__}: {error}"
+            self.logger.warning("bot_turn_failed", extra={"bot_id": self.record.bot_id, "error": type(error).__name__})
+        finally:
             try:
-                produced = await self.runner.run_turn(bot=self.record, chat_id=chat_id, text=text, sink=sink) or []
-            except asyncio.CancelledError:
-                await self.runner.cancel(chat_id)
-                raise
-            except Exception as error:  # noqa: BLE001 - surface, do not lose the chat
-                sink.failure = f"{type(error).__name__}: {error}"
-                self.logger.warning("bot_turn_failed", extra={"bot_id": self.record.bot_id, "error": type(error).__name__})
-            finally:
-                try:
-                    await sink.finish()
-                except Exception:  # noqa: BLE001 - finishing must not raise into the poll loop
-                    pass
-                self._sinks.pop(chat_id, None)
-                await self._deliver_files(telegram_chat_id, produced)
-                self.status_state = _with(self.status_state, messages_out=self.status_state.messages_out + 1)
-                self._log(
-                    "out",
-                    "message",
-                    {"chat_id": telegram_chat_id, "text": redact_for_log(sink.final_text, limit=500)},
-                )
-            if attempt == 0 and sink.failure and is_rate_limited(sink.failure):
-                if await self._countdown_retry(telegram_chat_id, chat_id, message_id, sink.failure):
-                    await self._run(telegram_chat_id, chat_id, text, attempt=attempt + 1)
+                await sink.finish()
+            except Exception:  # noqa: BLE001 - finishing must not raise into the poll loop
+                pass
+            self._sinks.pop(chat_id, None)
+            await self._deliver_files(telegram_chat_id, produced)
+            self.status_state = _with(self.status_state, messages_out=self.status_state.messages_out + 1)
+            self._log(
+                "out",
+                "message",
+                {"chat_id": telegram_chat_id, "text": redact_for_log(sink.final_text, limit=500)},
+            )
+        if attempt == 0 and sink.rate_limited:
+            wait = min(sink.retry_after_seconds or RETRY_SECONDS, MAX_RETRY_SECONDS)
+            if await self._countdown_retry(telegram_chat_id, chat_id, message_id, wait):
+                await self._run(telegram_chat_id, chat_id, text, attempt=attempt + 1)
 
-    async def _countdown_retry(self, telegram_chat_id: int, chat_id: str, message_id: int, reason: str) -> bool:
+    async def _countdown_retry(self, telegram_chat_id: int, chat_id: str, message_id: int, seconds: int = RETRY_SECONDS) -> bool:
         """rika's rate-limit countdown: say what happened, count down, then retry.
 
         Returns True when the turn should be retried, False when the owner stopped
@@ -537,7 +540,7 @@ class BotHost:
         self._retry_events[chat_id] = event
         self.logger.info("bot_rate_limited", extra={"bot_id": self.record.bot_id})
         try:
-            for remaining in range(RETRY_SECONDS, 0, -1):
+            for remaining in range(max(1, seconds), 0, -1):
                 try:
                     await self.api.edit_message_text(
                         telegram_chat_id,
@@ -584,25 +587,22 @@ class BotHost:
             if size > MAX_TELEGRAM_DOCUMENT_BYTES:
                 await self._reply(telegram_chat_id, "That file is larger than the 2 MB Aira accepts from Telegram.")
                 return None
-            if _is_text_document(name, str(document.get("mime_type") or "")):
-                try:
-                    remote = await self.api.get_file(str(document.get("file_id") or ""))
-                    data = await self.api.adownload(remote.file_path, limit_bytes=MAX_TELEGRAM_DOCUMENT_BYTES)
-                except TelegramError as error:
-                    await self._reply(telegram_chat_id, f"Could not download that file: {redact_for_log(str(error), limit=200)}")
-                    return None
-                body = data.decode("utf-8", errors="replace")[:MAX_INLINE_FILE_CHARS]
-                return await self._inline_document(chat_id, name, body)
-            return await self._download_attachment(chat_id, telegram_chat_id, str(document.get("file_id") or ""), name)
+            # Whether a file is inlined, converted from PDF or described as a
+            # picture is the bridge's decision, exactly as for a desktop pick.
+            return await self._download_attachment(
+                chat_id, telegram_chat_id, str(document.get("file_id") or ""), name, str(document.get("mime_type") or "")
+            )
         if photos:
             largest = max(photos, key=lambda item: int(item.get("file_size") or 0)) if photos else None
             if isinstance(largest, dict):
                 return await self._download_attachment(
-                    chat_id, telegram_chat_id, str(largest.get("file_id") or ""), "photo.jpg"
+                    chat_id, telegram_chat_id, str(largest.get("file_id") or ""), "photo.jpg", "image/jpeg"
                 )
         return None
 
-    async def _download_attachment(self, chat_id: str, telegram_chat_id: int, file_id: str, name: str) -> Path | None:
+    async def _download_attachment(
+        self, chat_id: str, telegram_chat_id: int, file_id: str, name: str, media_type: str
+    ) -> Path | None:
         if not file_id:
             return None
         try:
@@ -616,21 +616,10 @@ class BotHost:
             target.write_bytes(data)
         except OSError:
             return None
-        media_type = "image/jpeg" if target.suffix.lower() in {".jpg", ".jpeg"} else "application/octet-stream"
         attached = await self.runner.attach_file(chat_id=chat_id, path=target, media_type=media_type, label=Path(name).name)
         if not attached:
             await self._reply(telegram_chat_id, "That file could not be attached to the conversation.")
             return None
-        return target
-
-    async def _inline_document(self, chat_id: str, name: str, body: str) -> Path:
-        """Rika's behaviour for text files: inline the first 8000 characters."""
-        target = Path("/tmp") / f"aira-bot-{chat_id}-{Path(name).name}"
-        try:
-            target.write_text(body, encoding="utf-8")
-        except OSError:
-            return target
-        await self.runner.attach_file(chat_id=chat_id, path=target, media_type="text/plain", label=Path(name).name)
         return target
 
     # -- helpers ------------------------------------------------------------
@@ -710,11 +699,6 @@ def _command_name(text: str) -> str:
         return ""
     name = candidate[1:].split()[0] if len(candidate) > 1 else ""
     return name.split("@", 1)[0].lower()
-
-
-def _is_text_document(name: str, mime_type: str) -> bool:
-    lowered = name.lower()
-    return mime_type.startswith("text/") or any(lowered.endswith(suffix) for suffix in TEXT_SUFFIXES)
 
 
 __all__ = ["BotHost", "BotRunner", "BotLogWriter", "RecordingSink"]

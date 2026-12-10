@@ -51,11 +51,21 @@ def retry_keyboard() -> dict[str, Any]:
 #: What a rate-limited provider usually says. Telegram's own 429s say "retry after".
 _RATE_LIMIT_HINTS = ("rate limit", "rate-limit", "too many requests", "429", "retry after", "quota")
 
+#: rika's reply when a chat already has a run in flight.
+BUSY_TEXT = "Another task is already running. Please wait."
+
 
 def is_rate_limited(message: str) -> bool:
     """Whether a failure is worth rika's countdown-and-retry treatment."""
     lowered = (message or "").lower()
     return any(hint in lowered for hint in _RATE_LIMIT_HINTS)
+
+
+def failure_is_rate_limited(code: str, message: str) -> bool:
+    """The bridge classifies the failure; its code decides, text is the fallback."""
+    if code:
+        return code == "rate_limited"
+    return is_rate_limited(message)
 
 
 @dataclass
@@ -79,6 +89,10 @@ class TelegramSink:
     blocks: dict[str, _PendingBlock] = field(default_factory=dict)
     final_text: str = ""
     failure: str = ""
+    #: The bridge's own error code and retry hint, so the host never has to
+    #: re-detect a rate limit from prose.
+    failure_code: str = ""
+    retry_after_seconds: int = 0
     export: dict[str, str] | None = None
     attachments: list[Path] = field(default_factory=list)
     _last_flush: float = 0.0
@@ -193,17 +207,17 @@ class TelegramSink:
                 await self._maybe_flush()
             return
         if kind == "error":
-            message = _error_text(frame)
-            if message:
-                self.failure = message
-                self.bubble.note(message, "step_failed")
+            self._record_failure(frame.get("error"), frame)
+            if self.failure:
+                self.bubble.note(self.failure, "step_failed")
                 self._dirty = True
                 await self._maybe_flush()
             return
         if kind == "message_failed":
-            message = _error_text(frame.get("error")) or "The run failed."
-            self.failure = message
-            self.bubble.note(message, "step_failed")
+            self._record_failure(frame.get("error"), frame)
+            if not self.failure:
+                self.failure = "The run failed."
+            self.bubble.note(self.failure, "step_failed")
             self._dirty = True
             await self._maybe_flush()
             return
@@ -271,6 +285,25 @@ class TelegramSink:
                 )
             except TelegramError:
                 return
+
+    def _record_failure(self, error: Any, frame: dict[str, Any]) -> None:
+        """Keep the bridge's failure verbatim, with its code and retry hint."""
+        source = error if error is not None else frame
+        message = _error_text(source)
+        code = _error_code(source)
+        if code == "busy":
+            # The bridge owns the per-chat run gate; rika's words for it.
+            message = BUSY_TEXT
+        if message:
+            self.failure = message
+        self.failure_code = code or self.failure_code
+        retry_after = _retry_after_seconds(source)
+        if retry_after:
+            self.retry_after_seconds = retry_after
+
+    @property
+    def rate_limited(self) -> bool:
+        return failure_is_rate_limited(self.failure_code, self.failure)
 
     async def finish(self) -> None:
         """Settle the bubble into its final form, delivering any long remainder."""
@@ -361,6 +394,25 @@ def _argument_preview(arguments: Any, limit: int = 80) -> str:
     if isinstance(arguments, str) and arguments:
         return arguments if len(arguments) <= limit else f"{arguments[: limit - 3]}..."
     return ""
+
+
+def _error_code(frame: Any) -> str:
+    if not isinstance(frame, dict):
+        return ""
+    error = frame.get("error")
+    if isinstance(error, dict):
+        return str(error.get("code") or "")
+    return str(frame.get("code") or "")
+
+
+def _retry_after_seconds(frame: Any) -> int:
+    if not isinstance(frame, dict):
+        return 0
+    error = frame.get("error")
+    value = error.get("retry_after_seconds") if isinstance(error, dict) else frame.get("retry_after_seconds")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(value, 3600))
 
 
 def _error_text(frame: Any) -> str:

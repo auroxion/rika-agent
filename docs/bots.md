@@ -68,7 +68,7 @@ about the bot.
 | `/forget <number>` | the host | Archives one entry from `/memory` |
 | `/files` | the host | Files in this chat's workspace |
 | `/cleanworkspace` | the host | Deletes them, after an inline confirmation |
-| `/history [count]` | the host | Recent traffic for this chat |
+| `/history [count]` | the host | This conversation's own messages, the same ones the desktop window shows |
 | `/delete` | the host | Deletes the conversation and its history, after an inline confirmation |
 | every other `/command` | Aira's command router | Exactly what the desktop composer does: `/agent`, `/plan`, `/model`, `/skills`, `/compact`, `/clear`, `/new`, `/export`, `/search` |
 
@@ -144,10 +144,10 @@ answer before the bot is reachable.
 | `/start` `/help` `/status` `/stop` | Same, plus `/whoami` |
 | Rika's own admin commands (`/providers`, `/addkey`, `/reload`, `/memory` …) | Aira's own command router (`/model`, `/skills`, `/plan`, `/agent` …) |
 | 4000-character chunking, HTML parse mode | Same |
-| Per-user concurrency limit | Two turns per chat |
+| Per-user concurrency limit | One turn per conversation, gated by the bridge's own run lock; a second message gets rika's "Another task is already running" line |
 | `__SEND_FILE__` delivery back to the chat | The files the turn wrote in the chat workspace are sent back as documents |
-| Photos to vision, text documents inlined | Same: photos become image attachments, text files are inlined up to 8000 characters |
-| 30s rate-limit countdown with Stop / Retry now | Same countdown in the same message, then one retry; `Retry now` ends the wait early |
+| Photos to vision, text documents inlined | Same, through the desktop's own attachment path: a photo becomes an image attachment and is described by the vision model before the request, a text file is inlined, and a PDF is converted by the same code a picked file uses |
+| 30s rate-limit countdown with Stop / Retry now | Same countdown in the same message, then one retry; `Retry now` ends the wait early. The bridge classifies the failure and its `retry_after` sets the wait, so no text is pattern-matched |
 | Rika's agent loop with `end_thinking` | Aira's own agent loop, tools and approvals |
 | Rika's config, memory and provider stack | Aira's: same conversations, skills, tools and provider profiles as the desktop window |
 
