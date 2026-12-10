@@ -15,6 +15,7 @@ import { ModelsSection } from '../components/settings/ModelsSection'
 import { PromptsSection } from '../components/settings/PromptsSection'
 import { ProvidersSection } from '../components/settings/ProvidersSection'
 import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
+import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
 import { bridgeConfig } from '../lib/bridge/config'
 import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
 import { useMedia } from '../lib/hooks/useMedia'
@@ -85,6 +86,10 @@ const GROUPS: Group[] = [
       { id: 'skills', label: 'Skills', icon: 'bolt', element: SkillsSection },
       { id: 'data', label: 'Data control', icon: 'download', element: DataSection },
     ],
+  },
+  {
+    label: 'Runtime',
+    entries: [{ id: 'runtime', label: 'Runtime settings', icon: 'server', element: BridgeRuntimeSection }],
   },
   {
     label: 'Appearance',
