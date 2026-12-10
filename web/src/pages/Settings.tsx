@@ -22,6 +22,7 @@ import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSectio
 import { BridgeContextSection, BridgeConversationSearchSection, BridgeTitlesSection } from '../components/settings/BridgeResponseSections'
 import { BridgeWebSearchSection } from '../components/settings/BridgeWebSearchSection'
 import { BridgePromptsSection } from '../components/settings/BridgePromptsSection'
+import { BridgeModelsSection } from '../components/settings/BridgeModelsSection'
 import { BridgeGenerationSection } from '../components/settings/BridgeGenerationSection'
 import { BridgeImageGenerationSection, BridgeTranscriptionSection } from '../components/settings/BridgeMultimodalSections'
 import { bridgeConfig } from '../lib/bridge/config'
@@ -58,7 +59,7 @@ const GROUPS: Group[] = [
     label: 'Services',
     entries: [
       { id: 'providers', label: 'Providers', icon: 'key', element: ProvidersSurface },
-      { id: 'models', label: 'Models', icon: 'layers', element: ModelsSection },
+      { id: 'models', label: 'Models', icon: 'layers', element: bridgeConfig() ? BridgeModelsSection : ModelsSection },
     ],
   },
   {

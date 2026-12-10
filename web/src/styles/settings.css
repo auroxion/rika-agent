@@ -154,6 +154,11 @@
 .modelrow-name { font-size: 14.5px; overflow-wrap: anywhere; }
 .modelrow-id { font-size: 12px; overflow-wrap: anywhere; }
 .modelrow-meta { font-size: 12px; white-space: nowrap; flex: none; }
+.modelrow { flex-wrap: wrap; }
+.modelrow-actions { display: flex; gap: 2px; flex: none; }
+.modelrow-form { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 0 8px; }
+.modelrow-form .chips { margin-bottom: 0; }
+.modelrow-form .chip[aria-pressed='true'] { background: var(--hl-strong); color: var(--ink); }
 @media (pointer: coarse) { .modelrow { min-height: var(--tap); } }
 
 /* Prompts, picklists, ordering */
