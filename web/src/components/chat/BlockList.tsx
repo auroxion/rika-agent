@@ -50,6 +50,10 @@ function BlockCard({ chatId, block }: { chatId: string; block: Block }) {
   const fields = fieldsOf(block.payload)
   const isProgress = block.type === 'progress'
   const live = hasSocket(chatId)
+  // The bridge labels a plan confirmation "Approve plan / Revise"; a plain
+  // yes-or-no keeps the generic wording.
+  const confirmLabel = text(block.payload, 'confirm_label') || 'Approve'
+  const cancelLabel = text(block.payload, 'cancel_label') || 'Dismiss'
 
   const answer = (value: unknown) => {
     if (!answerBlock(chatId, block.id, value)) return
@@ -67,10 +71,10 @@ function BlockCard({ chatId, block }: { chatId: string; block: Block }) {
       {block.type === 'confirm' && (
         <div className="block-card-actions">
           <button type="button" className="btn btn-sm btn-primary" onClick={() => answer(true)} disabled={sent || !live}>
-            Approve
+            {confirmLabel}
           </button>
           <button type="button" className="btn btn-sm" onClick={() => answer(false)} disabled={sent || !live}>
-            Dismiss
+            {cancelLabel}
           </button>
         </div>
       )}
