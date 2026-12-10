@@ -42,6 +42,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 
@@ -1468,6 +1469,43 @@ async def _bridge_lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Aira Desktop Artifact Bridge", lifespan=_bridge_lifespan)
+
+# The web frontend runs on its own origin (vite dev server, later the Tauri shell),
+# so browser preflights have to be answered here. The bridge token remains the
+# authorization boundary; this list only decides which local pages may try a call.
+_WEB_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(_WEB_ORIGINS),
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["x-aira-bridge-token", "content-type"],
+    max_age=600,
+)
+
+_LOCAL_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "tauri.localhost"})
+
+
+def _origin_allowed(origin: str) -> bool:
+    """Accept native clients and local web origins, refuse the wider web.
+
+    Native GTK/Tauri clients send no Origin header at all. A browser always does,
+    and the token, not the origin, is what actually authorizes the connection;
+    this only stops an unrelated page from opening a socket to the local bridge.
+    """
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme in {"tauri", "app"}:
+        return True
+    return parsed.hostname in _LOCAL_ORIGIN_HOSTS
 
 
 
@@ -3579,13 +3617,9 @@ async def machine_lens_websocket(websocket: WebSocket) -> None:
     MachineBox owns the capture worker and suspends it when the final subscriber
     disconnects. This socket is read-only; guest input remains separately authorized.
     """
-    origin = websocket.headers.get("origin", "")
-    if origin:
-        parsed = urlparse(origin)
-        allowed_hosts = {"localhost", "127.0.0.1", "::1", "tauri.localhost"}
-        if parsed.hostname not in allowed_hosts and parsed.scheme not in {"tauri", "app"}:
-            await websocket.close(code=4403)
-            return
+    if not _origin_allowed(websocket.headers.get("origin", "")):
+        await websocket.close(code=4403)
+        return
     await websocket.accept()
     try:
         first = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
@@ -7379,9 +7413,11 @@ async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mod
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    # Native GTK clients do not send an Origin header. Reject browser origins
-    # rather than treating CORS as a WebSocket security control.
-    if websocket.headers.get("origin"):
+    # Native GTK clients do not send an Origin header. Browsers do, and the web
+    # frontend is a first-class client now, so local origins are accepted here
+    # exactly as /ws/machine-lens already accepts them. The bridge token below
+    # remains the authorization boundary.
+    if not _origin_allowed(websocket.headers.get("origin", "")):
         await websocket.close(code=4403)
         return
     await websocket.accept()
