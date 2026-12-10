@@ -15,6 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .engine import DockerEngine, EngineError
 from .machine import (
     ContainerMachine,
     DisplayError,
@@ -118,6 +119,7 @@ __all__ = [
     "DisplayKind",
     "DisplayPreview",
     "DisplayStream",
+    "EngineError",
     "GuestFileInfo",
     "GuestNotReadyError",
     "GuestOperationPolicy",

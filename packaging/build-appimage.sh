@@ -7,7 +7,10 @@ IFS=$'\n\t'
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PYTHON:-$ROOT/.venv/bin/python}"
-[[ -x "$PYTHON" ]] || PYTHON="${PYTHON_FALLBACK:-python3}"
+if [[ ! -x "$PYTHON" ]]; then
+  # `-x python3` tests a file in the current directory, not the command on PATH.
+  PYTHON="$(command -v "${PYTHON_FALLBACK:-python3}" || true)"
+fi
 ARCH="${ARCH:-x86_64}"
 VERSION="${AIRA_VERSION:-$(cat "$ROOT/VERSION" | tr -d "[:space:]")}"
 OUT_DIR="$ROOT/release"
@@ -121,9 +124,15 @@ cp -a "$ROOT/src/gtk/aira_gtk" "$APPDIR/usr/share/aira-desktop/gtk/"
 cp -a "$ROOT/src/gtk/run_aira_gtk.py" "$APPDIR/usr/share/aira-desktop/gtk/"
 cp -a "$ROOT/src/skills" "$APPDIR/usr/share/aira-desktop/skills"
 find "$APPDIR/usr/share/aira-desktop/gtk" -type d -name __pycache__ -prune -exec rm -rf {} +
-copy_file "$ROOT/src/bridge/aira_backend.py" "$APPDIR/usr/share/aira-desktop/backend/aira_backend.py"
-copy_file "$ROOT/src/bridge/web_search.py" "$APPDIR/usr/share/aira-desktop/backend/web_search.py"
+# The whole bridge, not a file list: a per-file list silently drops a module the
+# moment one is added (web_search.py was nearly shipped missing that way), and
+# the packaged app then dies on import while every test still passes. Tests and
+# caches are excluded; packaging/verify_release_surface.py checks the copy
+# against the modules the bridge actually imports.
 mkdir -p "$APPDIR/usr/share/aira-desktop/backend"
+cp -a "$ROOT/src/bridge/." "$APPDIR/usr/share/aira-desktop/backend/"
+rm -rf "$APPDIR/usr/share/aira-desktop/backend/tests"
+find "$APPDIR/usr/share/aira-desktop/backend" -type d -name __pycache__ -prune -exec rm -rf {} +
 cp -a "$ROOT/src/external/desktopbox" "$APPDIR/usr/share/aira-desktop/backend/"
 find "$APPDIR/usr/share/aira-desktop/backend/desktopbox" -type d -name __pycache__ -prune -exec rm -rf {} +
 

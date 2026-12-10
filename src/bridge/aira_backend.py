@@ -152,6 +152,7 @@ from workspace_service.search import SearchPolicy, search_text_files
 # VM backend exposed, so the call sites in this file are unchanged.
 from desktopbox.compat import (
     AccelerationMode,
+    EngineError,
     DisplayError,
     DisplayPreview,
     GuestNotReadyError,
@@ -1038,12 +1039,30 @@ class DesktopRuntime:
         )
 
     def _reconcile_managed_guests(self) -> None:
-        """Reattach only active PID-verified, chat-provenanced managed QEMU guests."""
+        """Reattach the sandboxes that survived a restart.
+
+        This runs while the bridge is being imported, and it is the first thing
+        that talks to the container engine. A user whose engine is not running
+        (podman's socket is absent until `podman system service` starts, and a
+        fresh install has no engine at all) must still get a bridge: refusing to
+        import would mean the whole application fails to start over a sandbox
+        nobody asked for yet. So an unreachable engine means "no sandboxes to
+        reattach", said once in the log, and a sandbox starts on demand later.
+        """
         conversation_by_reference = {
             self._chat_reference(item.conversation_id): item.conversation_id
             for item in self.store.list_conversations(include_archived=True)
         }
-        for info in self.machine_manager.list_managed():
+        try:
+            managed_guests = list(self.machine_manager.list_managed())
+        except (OSError, EngineError) as error:
+            _LOG.warning(
+                "sandbox_engine_unavailable socket=%s error=%s: no sandbox is reattached",
+                self.machine_manager.socket_path,
+                error,
+            )
+            return
+        for info in managed_guests:
             record = info.record
             if record is None:
                 continue

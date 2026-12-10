@@ -7,7 +7,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WHEELS="$ROOT/resources/wheels"
 PYTHON="${PYTHON:-$ROOT/.venv/bin/python}"
 UV="${UV:-$(command -v uv || true)}"
-[[ -x "$PYTHON" ]] || PYTHON="${PYTHON_FALLBACK:-python3}"
+if [[ ! -x "$PYTHON" ]]; then
+  # `-x python3` tests a file in the current directory, not the command on PATH.
+  PYTHON="$(command -v "${PYTHON_FALLBACK:-python3}" || true)"
+fi
 [[ -n "$UV" && -x "$UV" ]] || { printf 'uv is required to prepare the wheelhouse\n' >&2; exit 1; }
 
 # Ship only the reviewed runtime wheels; scaffolding stubs must never be

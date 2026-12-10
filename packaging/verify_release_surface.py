@@ -92,15 +92,64 @@ def wheelhouse_packages() -> frozenset[str]:
 
 
 def appdir_packages(appdir: Path) -> frozenset[str]:
+    """Which reviewed runtime packages the AppDir actually installed.
+
+    The wheels install their top-level package under its import name
+    (``activity_journal``), so that is what is looked for. An earlier version
+    matched ``aira_*`` directories, which no wheel in the wheelhouse creates,
+    and so failed every build that reached it.
+    """
     packages: set[str] = set()
     roots = tuple(appdir.glob("usr/lib/python*/site-packages"))
     if not roots:
         raise AssertionError("AppDir has no packaged Python site-packages directory")
     for root in roots:
-        for candidate in root.iterdir():
-            if candidate.is_dir() and re.fullmatch(r"aira_[a-z0-9_]+", candidate.name):
-                packages.add(candidate.name)
+        for name in EXPECTED_RUNTIME_WHEELS:
+            if (root / name).is_dir() or (root / f"{name}.py").is_file():
+                packages.add(name)
     return frozenset(packages)
+
+
+#: Modules the bridge imports from beside itself rather than from a wheel. They
+#: are not packages, so nothing else in this check would notice one going
+#: missing: build-appimage.sh shipped only aira_backend.py and web_search.py
+#: until the whole directory started being copied.
+BRIDGE_SIBLING_MODULES = frozenset(
+    path.stem for path in (ROOT / "src" / "bridge").glob("*.py") if path.stem != "aira_backend"
+)
+
+
+def bridge_sibling_imports() -> frozenset[str]:
+    """The sibling bridge modules aira_backend.py actually imports."""
+    tree = ast.parse(BACKEND.read_text(encoding="utf-8"), filename=str(BACKEND))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".", 1)[0])
+    return frozenset(imported & BRIDGE_SIBLING_MODULES)
+
+
+def builder_ships_whole_bridge() -> None:
+    """Both builders must copy the bridge directory, not enumerate its files."""
+    appimage = BUILDER.read_text(encoding="utf-8")
+    if '"$ROOT/src/bridge/."' not in appimage:
+        raise AssertionError(
+            "build-appimage.sh must copy the whole bridge directory ($ROOT/src/bridge/.), "
+            "not a list of files: a list drops every module added later"
+        )
+    pkgbuild = (ROOT / "packaging" / "aur" / "aira-desktop" / "PKGBUILD").read_text(encoding="utf-8")
+    if '"$src_root/bridge/."' not in pkgbuild:
+        raise AssertionError("the PKGBUILD must copy the whole bridge directory ($src_root/bridge/.)")
+
+
+def appdir_bridge_modules(appdir: Path) -> frozenset[str]:
+    backend = appdir / "usr" / "share" / "aira-desktop" / "backend"
+    if not backend.is_dir():
+        raise AssertionError("AppDir has no packaged bridge directory")
+    return frozenset(path.stem for path in backend.glob("*.py"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     if missing_wheels:
         raise AssertionError(f"verified runtime wheels are missing: {sorted(missing_wheels)}")
     dormant = available - EXPECTED_RUNTIME_WHEELS
+    builder_ships_whole_bridge()
+    siblings = bridge_sibling_imports()
     installed_detail = ""
     if args.appdir is not None:
         installed = appdir_packages(args.appdir)
@@ -135,7 +186,20 @@ def main(argv: list[str] | None = None) -> int:
                 f"missing={sorted(EXPECTED_RUNTIME_WHEELS - installed)}, "
                 f"unexpected={sorted(installed - EXPECTED_RUNTIME_WHEELS)}"
             )
-        installed_detail = "; AppDir package surface verified"
+        shipped = appdir_bridge_modules(args.appdir)
+        missing_modules = siblings - shipped
+        if missing_modules:
+            raise AssertionError(
+                "the packaged bridge is missing modules it imports: "
+                f"{sorted(missing_modules)}"
+            )
+        unshipped = BRIDGE_SIBLING_MODULES - shipped
+        if unshipped:
+            raise AssertionError(f"the packaged bridge omits modules: {sorted(unshipped)}")
+        installed_detail = (
+            "; AppDir package surface verified"
+            f"; {len(shipped)} bridge modules packaged"
+        )
     print(
         "release surface: PASS "
         f"({len(EXPECTED_RUNTIME_WHEELS)} integrated Aira wheels allowed; "
