@@ -183,3 +183,16 @@
 .provider-head { border: 0; background: none; }
 .topbar-back { border: 0; background: none; }
 .settings-btn { text-decoration: none; }
+
+/* A confirmation that has to be read before the button unlocks. */
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.86rem;
+  padding: 4px 0 2px;
+}
+
+.check-row input {
+  margin-top: 3px;
+}
