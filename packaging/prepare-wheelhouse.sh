@@ -110,8 +110,11 @@ for name in "${AIRA_RUNTIME_WHEEL_NAMES[@]}"; do
   [[ "${#matches[@]}" -eq 1 ]] || { printf 'missing local wheel for %s\n' "$name" >&2; exit 1; }
   LOCAL_WHEELS+=("${matches[0]}")
 done
+# Third-party dependencies only. The reviewed Aira packages ship as source at
+# share/aira-desktop/micro in both packages, so installing them here as well
+# would put two copies of the same module on the path and let the wheel win.
 "$UV" pip install --python "$PYTHON" --target "$RUNTIME_SITE" \
-  -r "$WHEELS/runtime-requirements.txt" "${LOCAL_WHEELS[@]}"
+  -r "$WHEELS/runtime-requirements.txt"
 
 (
   cd "$WHEELS"

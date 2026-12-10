@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LAYOUT = Path(os.environ.get("AIRA_PACKAGE_LAYOUT", "/tmp/aira-packaged"))
 PYTHON = os.environ.get("PYTHON", "/tmp/airaenv/bin/python")
 SHARE = LAYOUT / "usr" / "share" / "aira-desktop"
-BACKEND = SHARE / "backend"
+BACKEND = SHARE / "bridge"
 SITE = LAYOUT / "usr" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
 WHEELHOUSE = ROOT / "resources" / "wheels" / "site-packages"
 HARNESS = ROOT / "src" / "bridge" / "tests" / "live_bridge.py"
@@ -59,14 +59,29 @@ def assemble() -> None:
     shutil.rmtree(LAYOUT, ignore_errors=True)
     BACKEND.mkdir(parents=True)
     SITE.parent.mkdir(parents=True)
+    # The one packaged layout both packages install:
+    #   share/aira-desktop/bridge, /micro/<name>/src, /external/desktopbox
     shutil.copytree(ROOT / "src" / "bridge", BACKEND, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "tests"))
-    shutil.copytree(ROOT / "src" / "external" / "desktopbox", BACKEND / "desktopbox",
+    shutil.copytree(ROOT / "src" / "external" / "desktopbox", SHARE / "external" / "desktopbox",
                     ignore=shutil.ignore_patterns("__pycache__"))
+    for name in _reviewed_packages():
+        source = ROOT / "src" / "micro" / name
+        if not source.is_dir():  # tree directories use hyphens
+            source = ROOT / "src" / "micro" / name.replace("_", "-")
+        shutil.copytree(source, SHARE / "micro" / name,
+                        ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(WHEELHOUSE, SITE, dirs_exist_ok=True)
     # The harness is the check, not the product: the real build excludes tests/.
     (BACKEND / "tests").mkdir()
     shutil.copy2(HARNESS, BACKEND / "tests" / "live_bridge.py")
+
+
+def _reviewed_packages() -> list[str]:
+    """The reviewed package list, read from the builder so the two cannot drift."""
+    text = (ROOT / "packaging" / "build-appimage.sh").read_text()
+    block = text.split("AIRA_RUNTIME_WHEEL_NAMES=(", 1)[1].split(")", 1)[0]
+    return [line.strip().strip('"') for line in block.splitlines() if line.strip().strip('"')]
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -80,7 +95,11 @@ def main() -> int:
           {"aira_backend.py", "backend_config.py", "skill_capabilities.py", "web_search.py"}
           <= {path.name for path in BACKEND.glob("*.py")},
           ", ".join(sorted(path.name for path in BACKEND.glob("*.py"))))
-    check("the packaged bridge carries the sandbox package", (BACKEND / "desktopbox" / "__init__.py").is_file())
+    check("the packaged sandbox sits at share/aira-desktop/external",
+          (SHARE / "external" / "desktopbox" / "__init__.py").is_file())
+    check("the reviewed contract packages sit at share/aira-desktop/micro",
+          (SHARE / "micro" / "desktop_store" / "src" / "desktop_store" / "__init__.py").is_file(),
+          f"{len(_reviewed_packages())} packages")
 
     surface = run([PYTHON, str(ROOT / "packaging" / "verify_release_surface.py"), "--appdir", str(LAYOUT)])
     check("the release surface check passes on the assembled layout", surface.returncode == 0,

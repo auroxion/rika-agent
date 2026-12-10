@@ -40,7 +40,22 @@ package() {
   install -d "$share"/{bridge,micro,gtk,external,resources}
   cp -r "$src_root/bridge/." "$share/bridge/"
   cp -r "$src_root/gtk/." "$share/gtk/"
-  cp -r "$src_root/micro/." "$share/micro/"
+  # Only the reviewed contract packages, at the same path the AppImage uses:
+  # shipping every directory in src/micro would install scaffolding stubs too.
+  local reviewed=(
+    activity_journal agent_loop background_worker bot_hosts chat_machine_coordinator
+    command_router computer_session context_compact conversation_runtime desktop_store
+    global_memory local_vault mcp_bridge mcp_runtime prompt_kit provider_orchestrator
+    resilience_kit scheduler settings_console skill_registry tool_gateway
+    work_trace_projection workspace_service
+  )
+  local package source_dir
+  for package in "${reviewed[@]}"; do
+    # Tree directories use hyphens, the import name uses underscores.
+    source_dir="$src_root/micro/$package"
+    [[ -d "$source_dir" ]] || source_dir="$src_root/micro/${package//_/-}"
+    cp -r "$source_dir" "$share/micro/$package"
+  done
   cp -r "$src_root/external/desktopbox/." "$share/external/desktopbox/"
   if [[ -d "$src_root/skills" ]]; then cp -r "$src_root/skills" "$share/skills"; fi
 

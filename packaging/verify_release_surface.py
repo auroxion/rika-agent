@@ -92,21 +92,22 @@ def wheelhouse_packages() -> frozenset[str]:
 
 
 def appdir_packages(appdir: Path) -> frozenset[str]:
-    """Which reviewed runtime packages the AppDir actually installed.
+    """Which reviewed contract packages the AppDir actually shipped.
 
-    The wheels install their top-level package under its import name
-    (``activity_journal``), so that is what is looked for. An earlier version
-    matched ``aira_*`` directories, which no wheel in the wheelhouse creates,
-    and so failed every build that reached it.
+    Both packages install them as source at share/aira-desktop/micro/<name>/src,
+    which is the one layout _bootstrap_contract_packages expects. Anything else
+    sitting there is a package nobody reviewed, and it is reported as such.
     """
+    root = appdir / "usr" / "share" / "aira-desktop" / "micro"
+    if not root.is_dir():
+        raise AssertionError("AppDir has no packaged micro directory")
     packages: set[str] = set()
-    roots = tuple(appdir.glob("usr/lib/python*/site-packages"))
-    if not roots:
-        raise AssertionError("AppDir has no packaged Python site-packages directory")
-    for root in roots:
-        for name in EXPECTED_RUNTIME_WHEELS:
-            if (root / name).is_dir() or (root / f"{name}.py").is_file():
-                packages.add(name)
+    for candidate in root.iterdir():
+        if not candidate.is_dir():
+            continue
+        source = candidate / "src" / candidate.name
+        if source.is_dir():
+            packages.add(candidate.name)
     return frozenset(packages)
 
 
@@ -143,13 +144,27 @@ def builder_ships_whole_bridge() -> None:
     pkgbuild = (ROOT / "packaging" / "aur" / "aira-desktop" / "PKGBUILD").read_text(encoding="utf-8")
     if '"$src_root/bridge/."' not in pkgbuild:
         raise AssertionError("the PKGBUILD must copy the whole bridge directory ($src_root/bridge/.)")
+    # Both packages install the same layout, and neither copies src/micro
+    # wholesale: that would ship every scaffolding stub in the tree (audit S2).
+    for name, content in (("build-appimage.sh", appimage), ("PKGBUILD", pkgbuild)):
+        if "share/aira-desktop/micro" not in content and "share/micro" not in content:
+            raise AssertionError(f"{name} does not install the contract packages at share/aira-desktop/micro")
+        if 'src/micro/."' in content:
+            raise AssertionError(f"{name} copies the whole micro tree instead of the reviewed packages")
 
 
 def appdir_bridge_modules(appdir: Path) -> frozenset[str]:
-    backend = appdir / "usr" / "share" / "aira-desktop" / "backend"
-    if not backend.is_dir():
+    bridge = appdir / "usr" / "share" / "aira-desktop" / "bridge"
+    if not bridge.is_dir():
         raise AssertionError("AppDir has no packaged bridge directory")
-    return frozenset(path.stem for path in backend.glob("*.py"))
+    return frozenset(path.stem for path in bridge.glob("*.py"))
+
+
+def appdir_external(appdir: Path) -> Path:
+    external = appdir / "usr" / "share" / "aira-desktop" / "external"
+    if not (external / "desktopbox" / "__init__.py").is_file():
+        raise AssertionError("AppDir has no packaged sandbox at share/aira-desktop/external")
+    return external
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -186,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"missing={sorted(EXPECTED_RUNTIME_WHEELS - installed)}, "
                 f"unexpected={sorted(installed - EXPECTED_RUNTIME_WHEELS)}"
             )
+        appdir_external(args.appdir)
         shipped = appdir_bridge_modules(args.appdir)
         missing_modules = siblings - shipped
         if missing_modules:

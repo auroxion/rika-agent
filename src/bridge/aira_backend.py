@@ -40,12 +40,14 @@ from pathlib import Path as _BootstrapPath
 def _bootstrap_contract_packages() -> None:
     """Make the tree's contract packages importable when the bridge runs from source.
 
-    Every contract package lives in ``src/micro/<name>/src``, and the packaged
-    layouts put them under ``share/aira-desktop/micro``. The launcher builds
-    PYTHONPATH for the child process, but the bridge is also started directly (a
-    harness, a test, ``python src/bridge/aira_backend.py``), and there it has to
-    find its own siblings instead of dying on the first import with
-    ``ModuleNotFoundError: No module named 'background_worker'``.
+    Every contract package lives in ``src/micro/<name>/src`` in the tree and in
+    ``share/aira-desktop/micro/<name>/src`` in a package, next to
+    ``share/aira-desktop/bridge`` and ``share/aira-desktop/external``. Both
+    packages install that one layout, so this is the only shape it has to know.
+    The launcher builds PYTHONPATH for the child process, but the bridge is also
+    started directly (a harness, a test, ``python src/bridge/aira_backend.py``),
+    and there it has to find its own siblings instead of dying on the first
+    import with ``ModuleNotFoundError: No module named 'background_worker'``.
     """
     here = _BootstrapPath(__file__).resolve().parent
     # ``src/external`` holds packages that are directories themselves

@@ -129,12 +129,30 @@ find "$APPDIR/usr/share/aira-desktop/gtk" -type d -name __pycache__ -prune -exec
 # the packaged app then dies on import while every test still passes. Tests and
 # caches are excluded; packaging/verify_release_surface.py checks the copy
 # against the modules the bridge actually imports.
-mkdir -p "$APPDIR/usr/share/aira-desktop/backend"
-cp -a "$ROOT/src/bridge/." "$APPDIR/usr/share/aira-desktop/backend/"
-rm -rf "$APPDIR/usr/share/aira-desktop/backend/tests"
-find "$APPDIR/usr/share/aira-desktop/backend" -type d -name __pycache__ -prune -exec rm -rf {} +
-cp -a "$ROOT/src/external/desktopbox" "$APPDIR/usr/share/aira-desktop/backend/"
-find "$APPDIR/usr/share/aira-desktop/backend/desktopbox" -type d -name __pycache__ -prune -exec rm -rf {} +
+# One packaged layout, the same one the PKGBUILD installs and the one
+# _bootstrap_contract_packages already looks for:
+#   share/aira-desktop/bridge               the bridge and its sibling modules
+#   share/aira-desktop/micro/<name>/src     the reviewed contract packages
+#   share/aira-desktop/external/desktopbox  the sandbox
+mkdir -p "$APPDIR/usr/share/aira-desktop/bridge" "$APPDIR/usr/share/aira-desktop/micro" "$APPDIR/usr/share/aira-desktop/external"
+cp -a "$ROOT/src/bridge/." "$APPDIR/usr/share/aira-desktop/bridge/"
+rm -rf "$APPDIR/usr/share/aira-desktop/bridge/tests"
+find "$APPDIR/usr/share/aira-desktop/bridge" -type d -name __pycache__ -prune -exec rm -rf {} +
+cp -a "$ROOT/src/external/desktopbox" "$APPDIR/usr/share/aira-desktop/external/"
+find "$APPDIR/usr/share/aira-desktop/external" -type d -name __pycache__ -prune -exec rm -rf {} +
+# Only the reviewed packages: scaffolding stubs must not ship just because they
+# exist in the tree (audit S2).
+for package in "${AIRA_RUNTIME_WHEEL_NAMES[@]}"; do
+  # The tree names directories with hyphens (activity-journal); the import name
+  # and the wheel use underscores. Install under the import name so the layout
+  # says what a reader will find on sys.path.
+  source_dir="$ROOT/src/micro/$package"
+  [[ -d "$source_dir" ]] || source_dir="$ROOT/src/micro/${package//_/-}"
+  [[ -d "$source_dir" ]] || fail "reviewed package missing from the tree: $package"
+  cp -a "$source_dir" "$APPDIR/usr/share/aira-desktop/micro/$package"
+  find "$APPDIR/usr/share/aira-desktop/micro/$package" -type d -name __pycache__ -prune -exec rm -rf {} +
+done
+find "$APPDIR/usr/share/aira-desktop/external/desktopbox" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Install only reviewed, directly integrated Aira micro-libraries. Their declared
 # transitive dependencies are resolved offline from the verified wheelhouse.
@@ -261,7 +279,7 @@ IFS=$'\n\t'
 APPDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$APPDIR/usr/bin:$PATH"
 export PYTHONHOME="$APPDIR/usr"
-export PYTHONPATH="$APPDIR/usr/lib/python3.12/site-packages:$APPDIR/usr/lib/python3.13/site-packages:$APPDIR/usr/lib/python3.14/site-packages:$APPDIR/usr/share/aira-desktop/backend:$APPDIR/usr/share/aira-desktop/gtk"
+export PYTHONPATH="$APPDIR/usr/lib/python3.12/site-packages:$APPDIR/usr/lib/python3.13/site-packages:$APPDIR/usr/lib/python3.14/site-packages:$APPDIR/usr/share/aira-desktop/bridge:$APPDIR/usr/share/aira-desktop/gtk"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GI_TYPELIB_PATH="$APPDIR/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 # Preserve the host schema and icon/theme lookup paths. The AppDir path is
