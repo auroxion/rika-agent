@@ -16,6 +16,7 @@ import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 import { ChatBranches } from '../chat/ChatBranches'
 import { ChatToolPolicy } from '../chat/ChatToolPolicy'
 import { ChatSkills } from '../chat/ChatSkills'
+import { CHAT_DENSITIES, DENSITY_LABEL, useChatDensity } from '../../lib/bridge/density'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { exportChat, type ExportFormat } from '../../lib/bridge/chatTransfer'
 
@@ -54,6 +55,9 @@ export function Inspector() {
   const runs = useThread((s) => s.runs)
   const projects = useProjects((s) => s.projects)
   const toast = useUi((s) => s.toast)
+  const density = useChatDensity((s) => s.density)
+  const densitySaving = useChatDensity((s) => s.saving)
+  const setDensity = useChatDensity((s) => s.set)
   const ref = useRef<HTMLElement>(null)
   useDialog(open && !wide, ref, close)
 
@@ -129,6 +133,23 @@ export function Inspector() {
                 <Fact label="Messages">{messages.length}</Fact>
                 <Fact label="Created">{formatDate(chat.createdAt)}</Fact>
               </dl>
+              <h3 className="inspector-sub">Chat size</h3>
+              <div className="segmented" role="group" aria-label="Chat size">
+                {CHAT_DENSITIES.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={density === option}
+                    disabled={densitySaving}
+                    onClick={() => void setDensity(option)}
+                    title={`Transcript at ${DENSITY_LABEL[option]}`}
+                  >
+                    {option === 'compact' ? 'Compact' : option === 'comfortable' ? 'Comfortable' : 'Spacious'}
+                  </button>
+                ))}
+              </div>
+              <p className="muted desc">{DENSITY_LABEL[density]} transcript size. The same setting as Appearance in Settings.</p>
+
               <ChatBranches chatId={chat.id} />
               <ChatToolPolicy chatId={chat.id} />
               <ChatSkills chatId={chat.id} />

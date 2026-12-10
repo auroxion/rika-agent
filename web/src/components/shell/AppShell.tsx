@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { bridgeConfig } from '../../lib/bridge/config'
+import { applyDensity, useChatDensity } from '../../lib/bridge/density'
 import { useCustomization } from '../../lib/bridge/customization'
 import { useUi } from '../../lib/store/ui'
 import { Toasts } from '../common/Toasts'
@@ -16,10 +17,15 @@ export function AppShell() {
   const loadProfile = useCustomization((s) => s.load)
   const loaded = useCustomization((s) => s.loaded)
   const setupDone = useCustomization((s) => s.onboarding?.complete ?? true)
+  const density = useChatDensity((s) => s.density)
+  const loadDensity = useChatDensity((s) => s.load)
 
   useEffect(() => {
     if (bridgeConfig()) void loadProfile()
   }, [loadProfile])
+
+  useEffect(() => void loadDensity(), [loadDensity])
+  useEffect(() => applyDensity(density), [density])
 
   // First run is a page, not a dialog: nothing behind it is set up yet.
   if (!loaded || !setupDone) {

@@ -700,3 +700,13 @@
 .slash .mention-item { align-items: baseline; }
 .slash-label { flex: none; min-width: 104px; }
 .slash-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+
+/* Chat density: the same 80/100/120 per cent scale the desktop client applied,
+   read from `appearance.chat_density` and set as data-density on the document. */
+:root { --density: 1; }
+:root[data-density='compact'] { --density: 0.82; }
+:root[data-density='spacious'] { --density: 1.2; }
+.thread-col { gap: calc(clamp(20px, 3vw, 32px) * var(--density)); }
+.prose { font-size: calc(16px * var(--density)); }
+.bubble { font-size: calc(16px * var(--density)); }
+.msg-assistant { gap: calc(14px * var(--density)); }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../lib/api'
+import { useChatDensity } from '../../lib/bridge/density'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
 import { EmptyState } from '../common/States'
@@ -173,6 +174,8 @@ export function BridgeRuntimeSection() {
           method: 'PUT',
           body: JSON.stringify({ values: { [key]: next } }),
         })
+        // A setting the shell applies itself has to follow a change made here.
+        if (key === 'appearance.chat_density') void useChatDensity.getState().load(true)
         setSaved(key)
         window.setTimeout(() => setSaved((current) => (current === key ? null : current)), 1600)
       } catch (failure) {
