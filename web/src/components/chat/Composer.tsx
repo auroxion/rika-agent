@@ -6,11 +6,13 @@ import { useCoarsePointer } from '../../lib/hooks/useMedia'
 import { useSettings } from '../../lib/store/settings'
 import { useSkills } from '../../lib/store/skills'
 import { useChatSkills } from '../../lib/bridge/chatSkills'
+import { bridgeConfig } from '../../lib/bridge/config'
 import { useCommands } from '../../lib/bridge/commands'
 import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
 import { Icon } from '../common/Icon'
+import { CloneRepository } from './CloneRepository'
 
 interface Props {
   initialMode: Mode
@@ -51,6 +53,8 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [slashActive, setSlashActive] = useState(0)
+  const [cloning, setCloning] = useState(false)
+  const hasBridge = useMemo(() => Boolean(bridgeConfig()), [])
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const coarse = useCoarsePointer()
@@ -362,6 +366,11 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
           <button type="button" className="icon-btn" aria-label="Attach text or code files" title="Attach files" onClick={() => picker.current?.click()} disabled={disabled}>
             <Icon name="clip" />
           </button>
+          {hasBridge && (
+            <button type="button" className="icon-btn" aria-label="Clone a git repository" title="Clone a git repository into this chat" onClick={() => setCloning(true)} disabled={disabled}>
+              <Icon name="code" />
+            </button>
+          )}
           <div className="segmented" role="group" aria-label="Mode">
             <button type="button" aria-pressed={mode === 'auto'} onClick={() => switchMode('auto')} title="Aira decides: a plain reply, or tools when the request needs them">Auto</button>
             <button type="button" aria-pressed={mode === 'fast'} onClick={() => switchMode('fast')} title="Always one streamed reply">Fast</button>
@@ -386,6 +395,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
         </p>
       )}
       {dragging && <div className="drop-hint" aria-hidden="true">Drop text or code files to attach</div>}
+      {cloning && <CloneRepository onClose={() => setCloning(false)} />}
     </form>
   )
 }

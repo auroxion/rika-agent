@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
+import { listStaged, removeStaged, type StagedAttachment } from '../../lib/bridge/attachments'
 import { formatBytes } from '../../lib/format'
 import { Icon } from '../common/Icon'
 
@@ -57,17 +58,20 @@ export function ChatFiles({ chatId }: { chatId: string }) {
   // Image artifacts get a thumbnail: a generated picture is the one artifact a
   // file name and a size cannot describe.
   const [previews, setPreviews] = useState<Record<string, string>>({})
+  const [staged, setStaged] = useState<StagedAttachment[]>([])
 
   const load = useCallback(async () => {
     if (!config) return
     setError(undefined)
     try {
-      const [changeBody, artifactBody] = await Promise.all([
+      const [changeBody, artifactBody, stagedItems] = await Promise.all([
         bridgeFetch<{ changes: WorkspaceChange[] }>(config, `/api/conversations/${encodeURIComponent(chatId)}/workspace-changes`),
         bridgeFetch<{ artifacts: Artifact[] }>(config, `/api/artifacts/${encodeURIComponent(chatId)}`),
+        listStaged(chatId).catch(() => [] as StagedAttachment[]),
       ])
       setChanges(changeBody.changes)
       setArtifacts(artifactBody.artifacts)
+      setStaged(stagedItems)
     } catch (failure) {
       setChanges([])
       setArtifacts([])
@@ -141,13 +145,50 @@ export function ChatFiles({ chatId }: { chatId: string }) {
     }
   }
 
-  const empty = (changes?.length ?? 0) === 0 && (artifacts?.length ?? 0) === 0
+  const empty = (changes?.length ?? 0) === 0 && (artifacts?.length ?? 0) === 0 && staged.length === 0
 
   return (
     <>
       <h3 className="inspector-sub">Files</h3>
       {error && <p className="field-error">{error}</p>}
       {empty && <p className="muted desc">This chat has not changed or produced any files yet.</p>}
+
+      {staged.length > 0 && (
+        <>
+          <h4 className="inspector-sub">Attached to this chat</h4>
+          <ul className="chat-files">
+            {staged.map((item) => (
+              <li key={item.id}>
+                <div className="chat-file-row">
+                  <span className="mono chat-file-name">
+                    <Icon name={item.directory_entries.length ? 'folder' : 'file'} size={14} /> {item.label}
+                  </span>
+                  <span className="chat-file-meta muted">
+                    {item.directory_entries.length ? `${item.directory_entries.length} entries` : formatBytes(item.size_bytes)}
+                  </span>
+                </div>
+                <div className="chat-file-actions">
+                  <span className="muted desc">Goes with your next message</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => {
+                      setBusy(true)
+                      void removeStaged(chatId, item.id)
+                        .then(() => load())
+                        .catch((failure: unknown) => setError(failure instanceof ApiError ? failure.message : 'That attachment could not be removed.'))
+                        .finally(() => setBusy(false))
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       {(changes?.length ?? 0) > 0 && (
         <ul className="chat-files">
