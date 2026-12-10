@@ -1,0 +1,234 @@
+export type Mode = 'fast' | 'agent'
+export type MemoryScope = 'none' | 'project'
+export type AgentStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
+export type MessageStatus = 'streaming' | 'done' | 'error' | 'cancelled'
+export type Phase = 'planning' | 'decompose' | 'subagents' | 'tools' | 'summarize'
+export type ToolName = 'tavily.search' | 'code.exec' | 'fs.read'
+export type SkillFormat = 'default' | 'bullets' | 'review' | 'table' | 'steps'
+
+export interface Attachment {
+  id: string
+  name: string
+  size: number
+  mime: string
+  text: string
+}
+
+export interface Citation {
+  id: number
+  title: string
+  url: string
+  domain: string
+  snippet: string
+}
+
+export interface ToolCall {
+  id: string
+  name: ToolName
+  args: Record<string, unknown>
+  display: string
+  status: 'running' | 'done' | 'error'
+  output?: unknown
+  error?: string
+  startedAt: number
+  durationMs?: number
+}
+
+export interface LogEntry {
+  id: string
+  at: number
+  kind: 'thinking' | 'tool_call' | 'observation' | 'status' | 'error'
+  text: string
+  callId?: string
+}
+
+export interface SubAgent {
+  id: string
+  parentChatId: string
+  messageId: string
+  task: string
+  tool: ToolName
+  args: Record<string, unknown>
+  status: AgentStatus
+  logs: LogEntry[]
+  toolCalls: ToolCall[]
+  result: string
+  citations: Citation[]
+  tokens: number
+  attempt: number
+  startedAt?: number
+  endedAt?: number
+}
+
+export interface Trace {
+  plan: string[]
+  phases: Partial<Record<Phase, number>>
+  agentIds: string[]
+  startedAt: number
+  endedAt?: number
+  memoryLine?: string | null
+}
+
+export interface Message {
+  id: string
+  chatId: string
+  role: 'user' | 'assistant'
+  content: string
+  mode: Mode
+  status: MessageStatus
+  createdAt: number
+  editedAt?: number
+  attachments?: Attachment[]
+  citations?: Citation[]
+  skillIds?: string[]
+  trace?: Trace
+  error?: string
+}
+
+export interface Chat {
+  id: string
+  title: string
+  projectId?: string
+  folderId?: string
+  mode: Mode
+  memoryScope: MemoryScope
+  /** A ghost chat is never listed, searched, exported or remembered, and is deleted when it is closed. */
+  ghost?: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Folder {
+  id: string
+  name: string
+  parentId: string | null
+}
+
+export interface Project {
+  id: string
+  name: string
+  folders: Folder[]
+  instruction: string
+  memory: string
+  chatIds: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Skill {
+  id: string
+  name: string
+  description: string
+  prompt: string
+  trigger: string
+  source: 'built-in' | 'custom'
+  enabled: boolean
+  format: SkillFormat
+}
+
+export interface TelegramBot {
+  id: string
+  name: string
+  username: string
+  tokenMasked: string
+  webhookUrl: string
+  prompt: string
+  skillIds: string[]
+  webhookOk: boolean
+  createdAt: number
+  stats: { last24h: number; total: number }
+}
+
+export interface BotLog {
+  id: string
+  botId: string
+  direction: 'in' | 'out'
+  method: string
+  payload: unknown
+  at: number
+}
+
+export interface SearchHit {
+  kind: 'chat' | 'project' | 'skill' | 'bot'
+  id: string
+  title: string
+  subtitle?: string
+  score: number
+}
+
+export type AgentEvent =
+  | { type: 'start'; userMessageId: string; assistantMessageId: string }
+  | { type: 'title'; title: string }
+  | { type: 'phase'; phase: Phase; at: number }
+  | { type: 'plan'; steps: string[] }
+  | { type: 'agent'; agent: SubAgent }
+  | { type: 'log'; agentId: string; entry: LogEntry }
+  | { type: 'tool'; agentId: string; call: ToolCall }
+  | { type: 'tokens'; agentId: string; tokens: number }
+  | { type: 'token'; text: string }
+  | { type: 'citations'; items: Citation[] }
+  | { type: 'memory'; line: string | null }
+  | { type: 'done'; durationMs: number }
+  | { type: 'cancelled' }
+  | { type: 'error'; message: string }
+
+export interface SimulationOptions {
+  failures: boolean
+  speed: 'natural' | 'fast'
+}
+
+/** Settings that change what a run does. Everything else about a run is fixed by the request. */
+export interface RuntimeOptions {
+  titles: boolean
+  memory: boolean
+  webSearch: boolean
+  /** Share of matching words above which a new memory line counts as a duplicate. */
+  memoryDedupe: number
+}
+
+export const DEFAULT_RUNTIME: RuntimeOptions = { titles: true, memory: true, webSearch: true, memoryDedupe: 0.8 }
+
+export interface StreamOptions {
+  runtime?: RuntimeOptions
+  signal?: AbortSignal
+  skillIds?: string[]
+  attachments?: Attachment[]
+  skipUserMessage?: boolean
+  simulation?: SimulationOptions
+}
+
+export interface AgentTask {
+  chatId: string
+  messageId: string
+  prompt: string
+  attachments?: Attachment[]
+  skillIds?: string[]
+  signal?: AbortSignal
+  simulation?: SimulationOptions
+  persist?: boolean
+}
+
+export interface NewChatInput {
+  title?: string
+  mode?: Mode
+  projectId?: string
+  folderId?: string
+  ghost?: boolean
+}
+
+export interface NewSkillInput {
+  name: string
+  description: string
+  prompt: string
+  trigger: string
+  format: SkillFormat
+}
+
+export interface NewTelegramBotInput {
+  name: string
+  username: string
+  token: string
+  webhookUrl: string
+  prompt: string
+  skillIds: string[]
+}

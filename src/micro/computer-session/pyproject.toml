@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "computer-session"
+version = "0.1"
+description = "Policy-gated Linux MachineBox session, observation, and checkpoint runtime for Aira Desktop"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Aira Desktop Contributors"}]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+]
+dependencies = ["resilience-kit>=0.1,<0.2,<0.2"]
+
+[project.optional-dependencies]
+machinebox = ["machinebox>=0.7.1,<0.8"]
+test = ["pytest>=8,<9"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

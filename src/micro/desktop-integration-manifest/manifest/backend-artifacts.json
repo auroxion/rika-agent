@@ -1,0 +1,14 @@
+{
+  "manifest_version": "0.1.0",
+  "purpose": "Aira-Desktop backend-first artifact composition before additive frontend wiring",
+  "artifacts": [
+    {"name": "aira-protocol", "version": "0.1.0", "role": "versioned event envelope"},
+    {"name": "aira-activity-journal", "version": "0.1.0", "role": "live and historical run timeline"},
+    {"name": "aira-computer-driver", "version": "0.1.0", "role": "Linux machine lifecycle adapter boundary"},
+    {"name": "aira-computer-observer", "version": "0.1.0", "role": "VM GUI actions and visual checkpoints"},
+    {"name": "aira-chat-machine-coordinator", "version": "0.1.0", "role": "lazy independent machine binding per chat"},
+    {"name": "aira-terminal-session-broker", "version": "0.1.0", "role": "real PTY plus read-only sidebar preview"},
+    {"name": "aira-command-router", "version": "0.1.0", "role": "exact permitted slash commands"},
+    {"name": "aira-work-trace-projection", "version": "0.1.0", "role": "collapsed and expanded UI-safe work trace"}
+  ]
+}

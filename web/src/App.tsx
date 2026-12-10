@@ -1,0 +1,58 @@
+import { useEffect } from 'react'
+import { Route, Routes } from 'react-router-dom'
+import { AppShell } from './components/shell/AppShell'
+import { useSettings } from './lib/store/settings'
+import { useUi } from './lib/store/ui'
+import { BotDetailPage } from './pages/BotDetail'
+import { BotsPage } from './pages/Bots'
+import { NewChatPage } from './pages/NewChat'
+import { NotFoundPage } from './pages/NotFound'
+import { ProjectDetailPage } from './pages/ProjectDetail'
+import { ProjectsPage } from './pages/Projects'
+import { SettingsPage } from './pages/Settings'
+import { SkillsPage } from './pages/Skills'
+import { ThreadPage } from './pages/Thread'
+
+export function App() {
+  const theme = useSettings((s) => s.appearance.theme)
+  const textSize = useSettings((s) => s.appearance.textSize)
+  const setPalette = useUi((s) => s.setPaletteOpen)
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (theme === 'system') root.removeAttribute('data-theme')
+    else root.setAttribute('data-theme', theme)
+  }, [theme])
+
+  useEffect(() => {
+    document.documentElement.dataset.textSize = textSize
+  }, [textSize])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPalette(!useUi.getState().paletteOpen)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setPalette])
+
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<NewChatPage />} />
+        <Route path="c/:chatId" element={<ThreadPage />} />
+        <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/:projectId" element={<ProjectDetailPage />} />
+        <Route path="skills" element={<SkillsPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="settings/:section" element={<SettingsPage />} />
+        <Route path="bots" element={<BotsPage />} />
+        <Route path="bots/:botId" element={<BotDetailPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  )
+}

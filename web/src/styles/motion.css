@@ -1,0 +1,73 @@
+/* Motion. One easing curve and a few durations, set in tokens.css. */
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
+@keyframes drop-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes slide-in-right { from { opacity: 0; transform: translateX(16px); } }
+@keyframes reveal { from { opacity: 0; transform: translateY(-6px); } }
+
+/* Route changes */
+.route-view { height: 100%; min-height: 0; animation: rise-in 320ms var(--ease) both; }
+.settings-content { animation: rise-in 280ms var(--ease) both; }
+
+/* Overlays */
+.modal-backdrop { animation: fade-in 200ms var(--ease) both; }
+.modal { animation: pop-in 240ms var(--ease) both; }
+.palette-backdrop .modal { animation: drop-in 240ms var(--ease) both; }
+.menu-panel { transform-origin: top right; animation: pop-in 160ms var(--ease) both; }
+.menu-panel[data-align='start'] { transform-origin: top left; }
+.toast { animation: rise-in 280ms var(--ease) both; }
+.mention { animation: rise-in 160ms var(--ease) both; }
+.inspector { animation: slide-in-right 300ms var(--ease) both; }
+
+/* Content that appears */
+.msg-user[data-pending='true'] { animation: rise-in 260ms var(--ease) both; }
+.provider-body { animation: reveal 220ms var(--ease) both; }
+.advanced { animation: reveal 220ms var(--ease) both; }
+.keyrow, .modelrow, .orderrow { animation: fade-in 220ms var(--ease) both; }
+.state { animation: fade-in 260ms var(--ease) both; }
+
+/* Staggered lists on pages */
+.recent-list > li, .row-list > li, .providers > li, .starters > li, .recents > li, .project-pills > li, .hero-head, .hero-composer { animation: rise-in 300ms var(--ease) both; }
+.hero-composer { animation-delay: 60ms; }
+.recents > li:nth-child(2), .starters > li:nth-child(2), .recent-list > li:nth-child(2), .providers > li:nth-child(2) { animation-delay: 30ms; }
+.recents > li:nth-child(3), .starters > li:nth-child(3), .recent-list > li:nth-child(3), .providers > li:nth-child(3) { animation-delay: 60ms; }
+.recents > li:nth-child(4), .starters > li:nth-child(4), .recent-list > li:nth-child(4), .providers > li:nth-child(4) { animation-delay: 90ms; }
+.recents > li:nth-child(5), .recent-list > li:nth-child(5), .providers > li:nth-child(5) { animation-delay: 120ms; }
+.recents > li:nth-child(n+6), .recent-list > li:nth-child(n+6), .providers > li:nth-child(n+6) { animation-delay: 150ms; }
+
+/* Interaction feedback */
+.btn { transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), opacity var(--dur) var(--ease), transform 120ms var(--ease); }
+.btn:active:not(:disabled), .send-btn:active:not(:disabled) { transform: scale(0.97); }
+.recent-item, .row-link, .pick, .palette-item, .mention-item, .menu-item, .chat-link, .tree-chat, .topbar-back, .chip-x {
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.provider { transition: border-color var(--dur) var(--ease); }
+.provider-chevron { transition: transform 260ms var(--ease); }
+.chat-menu { transition: opacity var(--dur) var(--ease); }
+.range::-webkit-slider-thumb { transition: transform 140ms var(--ease), background-color var(--dur) var(--ease); }
+.range:active::-webkit-slider-thumb { transform: scale(1.15); }
+.range::-moz-range-thumb { transition: transform 140ms var(--ease), background-color var(--dur) var(--ease); }
+.range:active::-moz-range-thumb { transform: scale(1.15); }
+.input, .textarea, .select { transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease); }
+.composer { transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease); }
+.working-body, .lane-node { animation-timing-function: var(--ease); }
+
+/* Theme changes fade instead of snapping */
+html { transition: background-color 300ms var(--ease); }
+body { transition: background-color 300ms var(--ease), color 300ms var(--ease); }
+.topbar, .snav-link, .modal, .composer, .provider, .keyrow, .snotice, .modellist, .segmented, .switch, .badge {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: 300ms, 300ms, 300ms, var(--dur), 120ms;
+  transition-timing-function: var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}

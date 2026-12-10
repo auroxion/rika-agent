@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Aira Desktop
+Comment=Local-first agentic workbench
+Exec=aira-desktop %U
+Icon=io.github.aira_desktop.Gtk
+Terminal=false
+Categories=Utility;Development;GTK;
+Keywords=AI;Agent;Assistant;MCP;Workspace;
+StartupNotify=true
+StartupWMClass=io.github.aira_desktop.Gtk
+MimeType=x-scheme-handler/aira;

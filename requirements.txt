@@ -1,0 +1,10 @@
+# Python 3.11+ runtime dependencies for the local Aira bridge.
+# GTK/PyGObject is intentionally excluded; see requirements-gtk.txt.
+# Aira bridge/runtime dependencies. GTK is deliberately not a Python-package
+# requirement: PyGObject, GTK 4, libadwaita and VTE are optional system packages.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pydantic>=2.8,<3
+cryptography>=43,<47
+argon2-cffi>=23.1,<26
+PyYAML>=6,<7

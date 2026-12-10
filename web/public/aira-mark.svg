@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Aira mark</title>
+  <defs>
+    <linearGradient id="a" x1="18" y1="15" x2="110" y2="112" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#345B91"/>
+      <stop offset="1" stop-color="#79AFFF"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 8 108 33.5V84.5L64 110 20 84.5V33.5L64 8Z" stroke="url(#a)" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M64 29 90 44V74L64 89 38 74V44L64 29Z" stroke="url(#a)" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M64 47 78 55V71L64 79 50 71V55L64 47Z" fill="url(#a)"/>
+  <path d="M64 8V29M108 33.5 90 44M108 84.5 90 74M64 110V89M20 84.5 38 74M20 33.5 38 44" stroke="url(#a)" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+</svg>

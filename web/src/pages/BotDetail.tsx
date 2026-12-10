@@ -1,0 +1,281 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ConfirmDialog } from '../components/common/ConfirmDialog'
+import { ErrorState, NotFoundState, SkeletonRows } from '../components/common/States'
+import { Icon } from '../components/common/Icon'
+import { TopBar } from '../components/shell/TopBar'
+import { ApiError } from '../lib/api'
+import type { BotLog, TelegramBot } from '../lib/api/types'
+import { formatTime } from '../lib/format'
+import { useLenis } from '../lib/hooks/useLenis'
+import { useBots } from '../lib/store/bots'
+import { useSkills } from '../lib/store/skills'
+import { reportError, useUi } from '../lib/store/ui'
+
+type Tab = 'setup' | 'test' | 'logs'
+
+interface Fields {
+  name: string
+  username: string
+  token: string
+  webhookUrl: string
+  prompt: string
+  skillIds: string[]
+}
+
+function BotForm({ bot }: { bot: TelegramBot | null }) {
+  const navigate = useNavigate()
+  const create = useBots((s) => s.create)
+  const update = useBots((s) => s.update)
+  const remove = useBots((s) => s.remove)
+  const skills = useSkills((s) => s.skills)
+  const toast = useUi((s) => s.toast)
+  const [fields, setFields] = useState<Fields>({
+    name: bot?.name ?? '', username: bot?.username ?? '', token: '', webhookUrl: bot?.webhookUrl ?? '', prompt: bot?.prompt ?? '', skillIds: bot?.skillIds ?? [],
+  })
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields((f) => ({ ...f, [key]: value }))
+  const enabled = skills.filter((s) => s.enabled)
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSaving(true)
+    setErrors({})
+    try {
+      if (bot) {
+        await update(bot.id, { name: fields.name, username: fields.username, webhookUrl: fields.webhookUrl, prompt: fields.prompt, skillIds: fields.skillIds, token: fields.token.trim() || undefined })
+        set('token', '')
+        toast('Chatbot saved.')
+      } else {
+        const created = await create({ name: fields.name, username: fields.username, token: fields.token, webhookUrl: fields.webhookUrl, prompt: fields.prompt, skillIds: fields.skillIds })
+        toast('Chatbot created. The token is now masked.')
+        navigate(`/bots/${created.id}`, { replace: true })
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.fields) setErrors(err.fields)
+      else reportError(err)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const fe = (key: string) => (errors[key] ? <p id={`bot-${key}-error`} className="field-error">{errors[key]}</p> : null)
+  const aria = (key: string) => ({ 'aria-invalid': Boolean(errors[key]), 'aria-describedby': errors[key] ? `bot-${key}-error` : undefined })
+
+  return (
+    <form className="bot-form" onSubmit={submit} noValidate>
+      <div className="form-grid">
+        <div className="field">
+          <label htmlFor="bot-name">Display name</label>
+          <input id="bot-name" className="input" value={fields.name} maxLength={64} onChange={(e) => set('name', e.target.value)} {...aria('name')} />
+          {fe('name')}
+        </div>
+        <div className="field">
+          <label htmlFor="bot-username">Username</label>
+          <div className="input-prefix">
+            <span className="mono" aria-hidden="true">@</span>
+            <input id="bot-username" className="input mono" value={fields.username.replace(/^@/, '')} maxLength={32} autoCapitalize="none" spellCheck={false} onChange={(e) => set('username', e.target.value)} {...aria('username')} />
+          </div>
+          <p className="field-hint">The handle BotFather gave you. It ends in "bot".</p>
+          {fe('username')}
+        </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor="bot-token">Bot token</label>
+        <input id="bot-token" className="input mono" type="password" autoComplete="off" spellCheck={false} value={fields.token} onChange={(e) => set('token', e.target.value)} {...aria('token')} placeholder={bot ? bot.tokenMasked : undefined} />
+        <p className="field-hint">
+          <Icon name="lock" size={14} /> {bot ? `Stored masked as ${bot.tokenMasked}. Paste a new token only to replace it.` : 'Only the masked form is kept. The full token is never written to this browser.'}
+        </p>
+        {fe('token')}
+      </div>
+
+      <div className="field">
+        <label htmlFor="bot-webhook">Webhook URL</label>
+        <input id="bot-webhook" className="input mono" type="url" inputMode="url" value={fields.webhookUrl} onChange={(e) => set('webhookUrl', e.target.value)} {...aria('webhookUrl')} />
+        <p className="field-hint">Public HTTPS endpoint that receives updates. Leave empty to test without one.</p>
+        {fe('webhookUrl')}
+      </div>
+
+      <div className="field">
+        <label htmlFor="bot-prompt">System prompt</label>
+        <textarea id="bot-prompt" className="textarea" value={fields.prompt} maxLength={4000} onChange={(e) => set('prompt', e.target.value)} {...aria('prompt')} />
+        <p className="field-hint">Stored with the bot and sent to your backend. The local simulator answers from its reference notes and does not follow free-form prompts.</p>
+        {fe('prompt')}
+      </div>
+
+      <fieldset className="field skill-picks">
+        <legend className="field-label">Skills</legend>
+        {enabled.length === 0 && <p className="muted desc">No enabled skills. <Link to="/skills">Manage skills</Link></p>}
+        {enabled.map((s) => (
+          <label key={s.id} className="check">
+            <input type="checkbox" checked={fields.skillIds.includes(s.id)} onChange={(e) => set('skillIds', e.target.checked ? [...fields.skillIds, s.id] : fields.skillIds.filter((id) => id !== s.id))} />
+            <span><span className="mono">@{s.trigger}</span> {s.name}</span>
+          </label>
+        ))}
+      </fieldset>
+
+      <div className="form-actions">
+        {bot && <button type="button" className="btn btn-danger" onClick={() => setConfirm(true)}><Icon name="trash" size={16} /> Delete</button>}
+        <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving' : bot ? 'Save changes' : 'Create bot'}</button>
+      </div>
+
+      {bot && (
+        <ConfirmDialog
+          open={confirm}
+          title="Delete this chatbot?"
+          body={`"${bot.name}" and its message logs are removed from this browser. Telegram is not contacted, so revoke the token with BotFather if you no longer use it.`}
+          confirmLabel="Delete chatbot"
+          onCancel={() => setConfirm(false)}
+          onConfirm={async () => {
+            setConfirm(false)
+            try { await remove(bot.id); navigate('/bots') } catch (err) { reportError(err) }
+          }}
+        />
+      )}
+    </form>
+  )
+}
+
+function textOf(log: BotLog): string {
+  const p = log.payload as { message?: { text?: string }; request?: { text?: string } }
+  return p.message?.text ?? p.request?.text ?? ''
+}
+
+function TestPanel({ bot, logs }: { bot: TelegramBot; logs: BotLog[] }) {
+  const sendTest = useBots((s) => s.sendTest)
+  const [text, setText] = useState('')
+  const [pending, setPending] = useState(false)
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [logs.length, pending])
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const body = text.trim()
+    if (!body) return
+    setPending(true)
+    try {
+      await sendTest(bot.id, body)
+      setText('')
+    } catch (err) {
+      reportError(err)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="test-panel">
+      <div className="test-thread" role="log" aria-label="Test conversation">
+        {logs.length === 0 && <p className="muted desc">Send a message as if you were a Telegram user. The bot answers through the same skills it will use in production.</p>}
+        {logs.map((l) => (
+          l.direction === 'in' ? (
+            <div key={l.id} className="msg msg-user"><div className="bubble">{textOf(l)}</div></div>
+          ) : (
+            <div key={l.id} className="msg msg-assistant"><p className="test-reply">{textOf(l)}</p></div>
+          )
+        ))}
+        {pending && <p className="muted" role="status"><span className="braille" aria-hidden="true" /> @{bot.username} is replying</p>}
+        <div ref={end} />
+      </div>
+      <form className="test-form" onSubmit={submit}>
+        <label htmlFor="test-input" className="sr-only">Test message</label>
+        <input id="test-input" className="input" value={text} maxLength={4096} autoComplete="off" placeholder="Message the bot" onChange={(e) => setText(e.target.value)} />
+        <button type="submit" className="btn btn-primary" disabled={pending || !text.trim()}><Icon name="send" size={16} /> Send</button>
+      </form>
+    </div>
+  )
+}
+
+function LogStream({ logs }: { logs: BotLog[] }) {
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [logs.length])
+  if (logs.length === 0) return <p className="muted desc">No traffic yet. Updates and API calls appear here as they happen.</p>
+  return (
+    <ol className="logstream" aria-label="Bot traffic">
+      {logs.map((l) => (
+        <li key={l.id} className="logline" data-direction={l.direction}>
+          <details>
+            <summary>
+              <time className="mono muted">{formatTime(l.at)}</time>
+              <span className="log-dir">{l.direction === 'in' ? 'Incoming' : 'Outgoing'}</span>
+              <span className="mono">{l.method}</span>
+            </summary>
+            <pre className="mono" tabIndex={0}>{JSON.stringify(l.payload, null, 2)}</pre>
+          </details>
+        </li>
+      ))}
+      <div ref={end} />
+    </ol>
+  )
+}
+
+export function BotDetailPage() {
+  const { botId } = useParams()
+  const isNew = botId === 'new'
+  const bots = useBots((s) => s.bots)
+  const status = useBots((s) => s.status)
+  const error = useBots((s) => s.error)
+  const load = useBots((s) => s.load)
+  const loadLogs = useBots((s) => s.loadLogs)
+  const logsByBot = useBots((s) => s.logs)
+  const loadSkills = useSkills((s) => s.load)
+  const [tab, setTab] = useState<Tab>('setup')
+  const scroll = useRef<HTMLDivElement>(null)
+  const inner = useRef<HTMLDivElement>(null)
+  useLenis(scroll, inner)
+
+  useEffect(() => {
+    void load()
+    void loadSkills()
+  }, [load, loadSkills])
+  useEffect(() => {
+    if (botId && !isNew) void loadLogs(botId).catch(reportError)
+  }, [botId, isNew, loadLogs])
+
+  const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId])
+  const logs = (botId && logsByBot[botId]) || []
+
+  if (!isNew && (status === 'loading' || status === 'idle')) {
+    return <div className="page"><TopBar title="Chatbot" /><div className="page-scroll"><div className="page-col"><SkeletonRows rows={6} /></div></div></div>
+  }
+  if (!isNew && status === 'error') {
+    return <div className="page"><TopBar title="Chatbot" /><div className="page-scroll"><ErrorState message={error ?? 'Could not load this chatbot.'} onRetry={() => void load(true)} /></div></div>
+  }
+  if (!isNew && !bot) {
+    return <div className="page"><TopBar title="Not found" /><div className="page-scroll"><NotFoundState what="chatbot" /></div></div>
+  }
+
+  return (
+    <div className="page">
+      <TopBar title={<h1 className="page-title">{bot ? bot.name : 'New Telegram bot'}</h1>}>
+        {bot && <span className="webhook" data-ok={bot.webhookOk}><Icon name={bot.webhookOk ? 'check' : 'alert'} size={14} /> {bot.webhookOk ? 'Webhook URL valid' : 'No webhook'}</span>}
+      </TopBar>
+      <div className="page-scroll" ref={scroll}>
+        <div className="page-col wide" ref={inner}>
+          <div className="segmented section-switch" role="group" aria-label="Bot sections">
+            {(['setup', 'test', 'logs'] as Tab[]).map((t) => (
+              <button key={t} type="button" aria-pressed={tab === t} onClick={() => setTab(t)}>{t[0]?.toUpperCase()}{t.slice(1)}</button>
+            ))}
+          </div>
+          <div className="bot-grid" data-tab={tab}>
+            <section className="bot-pane pane-setup" aria-label="Setup">
+              <h2 className="pane-title">Setup</h2>
+              <BotForm key={bot?.id ?? 'new'} bot={bot} />
+            </section>
+            <section className="bot-pane pane-test" aria-label="Test chat">
+              <h2 className="pane-title">Test chat</h2>
+              {bot ? <TestPanel bot={bot} logs={logs} /> : <p className="muted desc">Create the bot first, then test it here.</p>}
+            </section>
+            <section className="bot-pane pane-logs" aria-label="Logs">
+              <h2 className="pane-title">Traffic</h2>
+              {bot ? <LogStream logs={logs} /> : <p className="muted desc">Traffic appears after the bot is created.</p>}
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,61 @@
+/* New chat. Small screens: a left aligned page with the composer docked below.
+   Desktop: a centered hero with the composer under the heading. */
+.newchat { position: relative; }
+.hero { display: grid; gap: 28px; width: 100%; max-width: 46rem; margin-inline: auto; align-content: start; }
+.hero-head { display: grid; gap: 8px; }
+.hero-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.hero-ghost { flex: none; color: var(--ink-3); }
+.hero-note { color: var(--ink-2); max-width: 44ch; }
+.hero-body { display: grid; gap: 28px; min-width: 0; }
+
+.starters { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.starter { display: grid; gap: 2px; width: 100%; min-height: var(--tap); padding: 10px 2px; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; border-radius: 0; }
+.starter-label { font-weight: 500; }
+.starter-full { font-size: 13.5px; overflow-wrap: anywhere; }
+.starter-mode { font-size: 12.5px; }
+
+.recents-wrap { display: grid; gap: 4px; min-width: 0; }
+.recents { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.recent-card { display: grid; gap: 2px; min-height: var(--tap); padding: 10px 2px; border-bottom: 1px solid var(--line); text-decoration: none; }
+.project-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
+.project-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: 999px; background: var(--hl); color: var(--ink-2); text-decoration: none; font-size: 13.5px; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+.project-pill:hover { background: var(--hl-strong); color: var(--ink); }
+
+.ghost-toggle[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+.ghost-toggle[aria-pressed='true']:hover:not(:disabled) { background: var(--ink); color: var(--paper); opacity: 0.88; }
+.newchat[data-ghost='true'] .composer, .thread[data-ghost='true'] .composer { border-style: dashed; }
+.ghost-badge { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 24px; padding: 0 10px; border-radius: 999px; background: var(--hl-strong); color: var(--ink-2); font-size: 12.5px; }
+.thread[data-ghost='true'] .thread-title { color: var(--ink-2); }
+
+@media (min-width: 1024px) {
+  /* The bar is replaced by a single floating control. */
+  .newchat .topbar { position: absolute; top: 0; right: 0; z-index: 5; min-height: 0; padding: 14px 18px; border: 0; background: transparent; }
+  .newchat .topbar-title { display: none; }
+  .newchat .page-scroll { padding-top: 0; }
+  .hero { max-width: 44rem; gap: 0; padding-top: clamp(40px, calc(50dvh - 250px), 220px); padding-bottom: 48px; }
+  .hero-head { justify-items: center; text-align: center; margin-bottom: 26px; }
+  .hero-title { justify-content: center; max-width: none; font-size: clamp(34px, 3.4vw, 46px); }
+  .hero-note { text-align: center; }
+  .hero-composer .composer { max-width: none; padding: 14px 14px 12px 18px; border-radius: 16px; }
+  .hero-composer .composer-input { min-height: 52px; }
+  .hero-body { gap: 40px; margin-top: 22px; }
+
+  .starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; border-top: 0; }
+  .starter { display: inline-flex; align-items: center; gap: 8px; width: auto; min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--hl); color: var(--ink-2); transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), transform 120ms var(--ease); }
+  .starter:hover { background: var(--hl-strong); color: var(--ink); }
+  .starter:active { transform: scale(0.97); }
+  .starter-label { font-weight: 450; font-size: 14px; }
+  .starter-full { display: none; }
+  .starter-mode { padding: 1px 7px; border-radius: 999px; background: var(--hl-strong); font-size: 11.5px; }
+
+  .recents-wrap { gap: 10px; }
+  .recents-wrap .side-heading { margin: 0; text-align: center; }
+  .recents { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; border-top: 0; }
+  .recents > li { flex: 0 1 calc(50% - 4px); min-width: 0; max-width: 340px; }
+  .recents > li:nth-child(n + 5) { display: none; }
+  .recent-card { gap: 4px; min-height: 0; padding: 12px 14px; border: 0; border-radius: var(--r-md); background: var(--hl); transition: background-color var(--dur) var(--ease); }
+  .recent-card:hover { background: var(--hl-strong); }
+  .recent-card .recent-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; -webkit-line-clamp: unset; font-weight: 450; }
+  .project-pills { justify-content: center; }
+}
+@media (min-width: 1024px) and (max-width: 1180px) { .recents > li { flex-basis: 100%; } }

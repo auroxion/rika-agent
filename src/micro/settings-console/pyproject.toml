@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "settings-console"
+version = "0.1"
+description = "Validated persistent non-secret settings service for Aira Desktop"
+requires-python = ">=3.11"
+dependencies = [
+  "desktop-store>=0.1,<0.2",
+  "resilience-kit>=0.1,<0.2",
+]

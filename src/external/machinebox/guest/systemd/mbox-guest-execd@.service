@@ -1,0 +1,24 @@
+[Unit]
+Description=Machinebox guest command service for user %i
+After=dev-virtio\x2dports-org.machinebox.guest\x2dutils.exec.0.device
+Wants=dev-virtio\x2dports-org.machinebox.guest\x2dutils.exec.0.device
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/mbox-guest-execd --user %i --port /dev/virtio-ports/org.machinebox.guest-utils.exec.0
+Restart=on-failure
+RestartSec=2
+# Startup diagnostics are limited to service errors and remain inside the guest
+# console/journal; request and command content is never logged here.
+StandardError=journal+console
+NoNewPrivileges=yes
+# The agent sandbox requires structured file writes into guest home and a
+# shared /tmp; sandboxing these paths breaks the documented write_file contract.
+PrivateTmp=no
+ProtectSystem=full
+ProtectHome=no
+
+[Install]
+WantedBy=multi-user.target

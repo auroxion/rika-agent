@@ -1,0 +1,12 @@
+# Copy to ~/.config/aira/backend.toml or set AIRA_CONFIG_FILE.
+# These switches affect backend capabilities only; restart Aira after editing.
+[modules]
+mcp = true
+scheduler = true
+memory = true
+host_tools = true
+computer_use = true
+background_workers = true
+
+[settings]
+# Reserved for backend-wide tuning. Unknown keys are ignored by older versions.

@@ -1,0 +1,10 @@
+[package]
+name = "desktop-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Aira Desktop local bridge/session boundary"
+license = "MIT"
+
+[lib]
+name = "desktop_bridge"
+path = "src/lib.rs"

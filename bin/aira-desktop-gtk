@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Launch Aira Desktop's native GTK4/libadwaita frontend from a source checkout.
+# The backend runtime is bootstrapped only from the committed, checksum-verified
+# local wheelhouse; no network package installation is attempted.
+set -Eeuo pipefail
+IFS=$'\n\t'
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -h "$SOURCE" ]]; do
+  SOURCE_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  [[ "$TARGET" == /* ]] || TARGET="$SOURCE_DIR/$TARGET"
+  SOURCE="$TARGET"
+done
+ROOT="$(cd "$(dirname "$SOURCE")/.." && pwd)"
+PYTHON="${PYTHON:-/usr/bin/python3}"
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/io.github.aira-desktop"
+RUNTIME="$DATA_ROOT/gtk-runtime"
+WHEELS="$ROOT/resources/wheels"
+BRIDGE_SOURCE="$ROOT/src/bridge"
+RUNTIME_REQUIREMENTS="$WHEELS/runtime-requirements.txt"
+BACKEND_LOG="$DATA_ROOT/logs/gtk-bridge.log"
+PORT="${AIRA_PORT:-8765}"
+DEBUG=0
+RESET=0
+OWNED_BACKEND=0
+BACKEND_PID=""
+
+fail() { printf 'Aira GTK launcher error: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || fail "missing required command: $1"; }
+usage() {
+  cat <<'EOF'
+Usage: aira-desktop-gtk [--debug] [--reset] [GTK options...]
+
+Starts Aira Desktop's native GTK4/libadwaita frontend and the real local Python
+bridge. The first launch creates an isolated runtime from the packaged offline
+wheelhouse. --debug enables redacted GTK diagnostics and writes bridge logs to
+$XDG_DATA_HOME/io.github.aira-desktop/logs/gtk-bridge.log. --reset removes only
+Aira's local SQLite, settings, logs, cache, and managed runtime before startup;
+OS-keyring entries and every file outside Aira's owned data directory are retained.
+EOF
+}
+
+FORWARD_ARGS=()
+for argument in "$@"; do
+  case "$argument" in
+    --debug) DEBUG=1; FORWARD_ARGS+=("$argument") ;;
+    --reset) RESET=1 ;;
+    --help|-h) usage; exit 0 ;;
+    *) FORWARD_ARGS+=("$argument") ;;
+  esac
+done
+
+[[ "$(uname -s)" == "Linux" ]] || fail "the native GTK launcher is supported on Linux only"
+for bin in "$PYTHON" curl flock sha256sum; do need "$bin"; done
+[[ -r "$WHEELS/SHA256SUMS" && -r "$RUNTIME_REQUIREMENTS" ]] || fail "verified offline wheelhouse is missing"
+[[ -f "$BRIDGE_SOURCE/aira_backend.py" && -f "$ROOT/src/gtk/run_aira_gtk.py" ]] || fail "GTK frontend or Python bridge source is missing"
+"$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")' \
+  || fail "system GTK4, libadwaita, VTE, or PyGObject is unavailable; install the documented system GTK prerequisites"
+
+safe_reset_data() {
+  local resolved_home resolved_data
+  resolved_home="$(cd "$HOME" && pwd -P)"
+  resolved_data="$(realpath -m "$DATA_ROOT")"
+  case "$resolved_data" in
+    "$resolved_home"/.local/share/io.github.aira-desktop|"$resolved_home"/.local/share/aira-desktop) ;;
+    *) fail "--reset refused an unsafe AIRA_DATA_DIR outside Aira's owned default locations" ;;
+  esac
+  if curl --fail --silent --show-error "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+    fail "--reset requires Aira Desktop to be closed so its local bridge cannot hold the database open"
+  fi
+  rm -rf -- "$resolved_data"
+  printf 'Aira GTK reset completed: cleared local application data at %s; OS-keyring entries were retained.\n' "$resolved_data" >&2
+}
+
+if [[ "$RESET" == 1 ]]; then
+  safe_reset_data
+fi
+mkdir -p "$DATA_ROOT/logs"
+if ! command -v secret-tool >/dev/null 2>&1; then
+  printf 'Aira GTK launcher warning: secret-tool is unavailable; provider API keys cannot be stored in the OS keyring, but env:// references remain usable.\n' >&2
+fi
+
+bootstrap_runtime() {
+  local stamp="$RUNTIME/.aira-wheelhouse-sha256"
+  local checksum
+  checksum="$(sha256sum "$WHEELS/SHA256SUMS" | awk '{print $1}')"
+  (
+    flock 9
+    if [[ -x "$RUNTIME/bin/python" && -r "$stamp" && "$(<"$stamp")" == "$checksum" ]]; then
+      return
+    fi
+    rm -rf "$RUNTIME"
+    "$PYTHON" -m venv --system-site-packages "$RUNTIME"
+    "$RUNTIME/bin/python" -m pip install --disable-pip-version-check --no-index --find-links "$WHEELS" \
+      -r "$RUNTIME_REQUIREMENTS" $(cat "$WHEELS/local-wheels.txt")
+    (cd "$WHEELS" && sha256sum -c SHA256SUMS)
+    printf '%s\n' "$checksum" >"$stamp"
+  ) 9>"$DATA_ROOT/.gtk-runtime-bootstrap.lock"
+}
+
+health_ready() {
+  curl --fail --silent --show-error "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1
+}
+
+start_backend() {
+  if health_ready; then
+    return
+  fi
+  bootstrap_runtime
+  local environment=("AIRA_PORT=$PORT" "AIRA_DATA_DIR=$DATA_ROOT" "PYTHONPATH=$BRIDGE_SOURCE:$ROOT/src/gtk${PYTHONPATH:+:$PYTHONPATH}")
+  if [[ "$DEBUG" == 1 ]]; then
+    environment+=("AIRA_DEBUG=1")
+  fi
+  if [[ "$DEBUG" == 1 ]]; then
+    # Preserve a local log while forwarding the bridge's already-redacted trace
+    # to the caller’s terminal (and therefore to any `2>&1` shell capture).
+    env "${environment[@]}" "$RUNTIME/bin/python" -m aira_backend 2>&1 | tee -a "$BACKEND_LOG" >&2 &
+  else
+    env "${environment[@]}" "$RUNTIME/bin/python" -m aira_backend >>"$BACKEND_LOG" 2>&1 &
+  fi
+  BACKEND_PID="$!"
+  OWNED_BACKEND=1
+  for _ in $(seq 1 30); do
+    if health_ready; then
+      return
+    fi
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+      tail -n 80 "$BACKEND_LOG" >&2 || true
+      fail "local Python bridge stopped during startup"
+    fi
+    sleep 0.25
+  done
+  tail -n 80 "$BACKEND_LOG" >&2 || true
+  fail "local Python bridge did not become healthy"
+}
+
+cleanup() {
+  if [[ "$OWNED_BACKEND" == 1 && -n "$BACKEND_PID" ]]; then
+    kill "$BACKEND_PID" 2>/dev/null || true
+    wait "$BACKEND_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+start_backend
+if [[ "$DEBUG" == 1 ]]; then
+  export AIRA_DEBUG=1
+  printf 'Aira GTK debug enabled; redacted GTK, bridge, transport, and agent-work diagnostics stream below. Bridge log: %s\n' "$BACKEND_LOG" >&2
+fi
+"$PYTHON" "$ROOT/src/gtk/run_aira_gtk.py" "${FORWARD_ARGS[@]}"

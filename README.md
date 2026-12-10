@@ -1,0 +1,330 @@
+<div align="center">
+
+```text
+     █████╗ ██╗██████╗  █████╗
+    ██╔══██╗██║██╔══██╗██╔══██╗
+    ███████║██║██████╔╝███████║
+    ██╔══██║██║██╔══██╗██╔══██║
+    ██║  ██║██║██║  ██║██║  ██║
+    ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝╚═╝  ╚═╝
+```
+
+### A local-first agentic workbench for Linux.
+
+**Conversations · Tools · Workspaces · Computer use**
+
+[Repository](https://github.com/piratheon/aira-desktop) · [MachineBox](https://github.com/piratheon/machinebox)
+
+</div>
+
+---
+
+> **Status: Experimental / pre-release.** Aira is under active development. The
+> repository contains substantial working infrastructure, but the complete
+> desktop experience and real-world VM workflows have not yet been validated
+> enough to call it stable. Expect incomplete features, rough edges, and
+> breaking changes. Do not use it as a security boundary for untrusted workloads.
+
+Aira is a local-first agentic workbench designed to keep the agent runtime,
+conversation state, tools, and computer-use environment under your control.
+It combines a local Python service with a native Linux interface and a modular
+runtime. Instead of treating an agent as a chat window, Aira gives work a
+persistent place: conversations, plans, approvals, memory, skills, artifacts,
+and isolated computer sessions.
+
+## What Aira does
+
+Aira connects a provider-backed agent to a local workspace and a set of
+explicitly managed capabilities. A conversation can accumulate context and
+work state, use enabled tools, request approval for sensitive operations, and
+leave behind inspectable results rather than only a final chat response.
+
+The current implementation includes:
+
+- A local FastAPI bridge for conversations, providers, model selection,
+  workspace attachments, artifacts, settings, and runtime status.
+- A GTK 4 / libadwaita desktop client with onboarding, conversation views,
+  settings, provider configuration, and computer-session surfaces.
+- A React web interface under active development. It is not yet the supported
+  release frontend.
+- A modular Python runtime split into focused packages for orchestration,
+  tool routing, policy, memory, scheduling, workspace services, and related
+  capabilities.
+- MachineBox integration for local QEMU virtual machines and guest operations.
+- An Agent Lens stream for observing VM display frames during active GUI work;
+  it is demand-driven rather than an always-on desktop recorder.
+
+## Features
+
+### Agent runtime and work state
+
+- Persistent conversations with message history, branching, duplication,
+  import, and export.
+- Per-conversation goals, plans, tool policies, approvals, and execution state.
+- Background and scheduled task APIs, with job status, cancellation, and retry
+  operations.
+- Workspace attachments, Git attachments, declared artifacts, and reversible
+  workspace-change records where supported by the active backend.
+- A modular runtime rather than one monolithic agent implementation.
+
+### Providers and credentials
+
+- Provider profiles and model selection through the local bridge.
+- Remote model discovery and provider/model management where supported by the
+  provider adapter.
+- API credentials are handed to the operating-system keyring; Aira stores a
+  credential reference rather than the raw key in its application settings.
+- Provider setup is optional during onboarding and can be completed later.
+
+Aira does not provide model inference itself. You need credentials for a
+supported remote provider, or a compatible local provider integration.
+
+### Tools, skills, and integrations
+
+- A tool gateway and per-conversation tool policies.
+- MCP server registration and approval surfaces.
+- A skill registry with per-conversation skill listing, drafting, saving, and
+  activation endpoints.
+- Explicit capability reporting so unavailable integrations can be surfaced
+  rather than silently assumed to work.
+
+### Memory and recovery
+
+- A local memory API with approval, deletion, restoration, and history
+  operations.
+- Application recovery and backup/export endpoints.
+- Local settings and state are stored separately from provider secrets.
+
+### Computer use with MachineBox
+
+Aira uses [MachineBox](https://github.com/piratheon/machinebox) as its VM
+substrate. MachineBox is maintained independently and is intended to be pinned in Aira as a
+Git submodule at `src/external/machinebox`. The submodule URL is recorded in
+`.gitmodules`; the parent repository must also record that path as a Git gitlink
+when this change is committed.
+
+- QEMU-backed Linux guests, with KVM acceleration when available and TCG as a
+  fallback.
+- A private host/guest command channel based on QEMU virtio-serial; the default
+  ad-hoc guest does not need SSH or a virtual network interface.
+- Managed VM lifecycle, snapshots, guest file/command operations, and display
+  inspection through the MachineBox host library.
+- Agent Lens display frames while an agent is performing GUI work. Idle
+  conversations do not continuously capture the guest display.
+
+MachineBox is a separate project with its own license and documentation. See
+its [repository](https://github.com/piratheon/machinebox) for host and guest
+requirements. Container display capture is not currently part of Aira's
+implemented integration.
+
+## Quick start
+
+### Requirements
+
+- Linux x86_64.
+- Python 3.11 or newer (Python 3.12 is the primary development target).
+- [uv](https://docs.astral.sh/uv/) for Python environments and dependency management.
+- Git, including Git submodule support.
+- Node.js 20+ and npm for the React Web UI development server.
+- Build tools and development headers required by GTK, PyGObject, and the
+  bundled native runtime. The AppImage workflow documents the Ubuntu 24.04
+  build environment.
+- QEMU (`qemu-system-x86_64` and `qemu-img`) for VM features. KVM is optional,
+  but recommended.
+
+GTK is optional when running the backend alone. Building the GTK runtime and
+AppImage requires the native build dependencies; `aira --init` installs the
+Meson Python package (1.5+) into Aira's uv-managed `.venv` and places that
+environment first on `PATH` for the GTK build. It does not install system
+packages through your package manager; tools such as Ninja and the native
+compiler toolchain must already be available on the host.
+
+### Get the source
+
+```bash
+git clone --recurse-submodules https://github.com/piratheon/aira-desktop.git
+cd aira-desktop
+```
+
+If you already cloned without submodules:
+
+```bash
+git submodule update --init --recursive
+```
+
+### Prepare the development checkout
+
+```bash
+uv run aira.py --init
+```
+
+This uses **uv** (not `venv`/`pip`) to create `.venv` and install backend and
+development dependencies. It also runs `npm ci` in `web/` using the committed
+lockfile, prepares the offline runtime wheelhouse, builds the pinned GTK
+runtime, and downloads the AppImage builder. Generated dependencies and build
+outputs are kept in ignored local paths; they are not intended to be committed.
+
+You can skip individual stages:
+
+```bash
+uv run aira.py --init --skip-gtk-runtime
+uv run aira.py --init --skip-gtk-runtime --skip-wheels --skip-appimagetool
+uv run aira.py --init --skip-web  # omit frontend dependencies
+```
+
+### Run Aira
+
+```bash
+uv run --no-sync aira.py run       # Start the backend and open GTK when available
+uv run --no-sync aira.py --web     # Start the backend and React Web UI; open browser
+uv run --no-sync aira.py web --no-open  # Same, without opening a browser
+uv run --no-sync aira.py backend   # Run the local API without a graphical UI
+uv run --no-sync aira.py gtk       # Launch the GTK frontend explicitly
+uv run --no-sync aira.py doctor    # Inspect runtime and installation readiness
+```
+
+`run` falls back to backend-only mode when GTK is unavailable. The GTK client
+can also be opened in demo mode with `aira.py gtk --demo`.
+
+#### Web UI development
+
+Frontend dependencies are installed automatically by `aira init` with
+`npm ci`; no separate manual frontend setup is needed. Then launch it through
+Aira:
+
+```bash
+uv run --no-sync aira.py --web
+```
+
+Aira starts the local bridge (unless one is already running), launches Vite
+bound to `127.0.0.1`, waits for the frontend to become ready, and opens
+`http://127.0.0.1:5173/`. Press **Ctrl+C** to stop the Web UI and any backend
+instance started by that launcher. An already-running backend is left alone.
+Set `AIRA_WEB_PORT` to change the Vite port. Use `--no-open` to keep the URL
+from opening automatically.
+
+The React interface is still under active development. Its main data client
+currently uses browser-local storage (Dexie); starting the bridge alongside it
+does not yet mean every Web UI feature is backed by the Python API.
+
+## Build an AppImage
+
+Builds prepare missing project-managed dependencies automatically. Supply the
+release version explicitly:
+
+```bash
+uv run --no-sync python aira.py build-appimage --version 0.2.1
+```
+
+The current release workflow targets x86_64 and publishes the AppImage,
+SHA-256 checksum, and build manifest to a GitHub Release. It is manually
+triggered from **Actions → Build and publish AppImage** with a version input.
+A successful local build is not, by itself, a guarantee that every target Linux
+distribution has been tested.
+
+## Development commands
+
+```bash
+uv run --no-sync python aira.py --help
+uv run --no-sync python aira.py status
+uv run --no-sync python aira.py logs --follow
+uv run --no-sync python aira.py doctor --json
+uv run --no-sync python aira.py version
+uv run --no-sync python aira.py paths
+```
+
+The React interface lives in `web/`. Its package scripts include `dev`,
+`build`, and `typecheck`; `aira init` prepares its locked Node dependencies.
+The web frontend is not currently the
+packaged GTK/AppImage entry point.
+
+## Architecture
+
+```text
+┌───────────────────────────────────────────────────────────────┐
+│                         Aira interfaces                        │
+│             GTK 4 / libadwaita       React web (WIP)            │
+└──────────────────────────────┬────────────────────────────────┘
+                               │ local API / WebSocket
+┌──────────────────────────────▼────────────────────────────────┐
+│                         Python bridge                           │
+│  conversations · providers · approvals · memory · workspaces   │
+│              skills · MCP · jobs · artifacts                    │
+└──────────────────────────────┬────────────────────────────────┘
+                               │
+┌──────────────────────────────▼────────────────────────────────┐
+│                       Modular runtime                           │
+│     agent loop · tool gateway · policy · scheduler · memory     │
+│             workspace services · projections                   │
+└──────────────────────────────┬────────────────────────────────┘
+                               │ managed computer sessions
+┌──────────────────────────────▼────────────────────────────────┐
+│                         MachineBox                              │
+│             QEMU/KVM host library + guest utilities              │
+│             private guest channel · snapshots · display         │
+└───────────────────────────────────────────────────────────────┘
+```
+
+### Repository layout
+
+```text
+aira-desktop/
+├── aira.py                    # Launcher, development bootstrap, build entry point
+├── bin/                       # Source-checkout launchers
+├── packaging/                 # GTK runtime, wheels, AppImage, distro packaging
+├── src/
+│   ├── bridge/                 # Local FastAPI bridge
+│   ├── gtk/                    # GTK 4 / libadwaita client
+│   ├── micro/                  # Modular runtime and services
+│   ├── skills/                 # Bundled skill definitions
+│   └── external/
+│       └── machinebox/         # MachineBox Git submodule
+├── web/                        # React interface (work in progress)
+├── .github/workflows/          # Manual AppImage release workflow
+└── .work/                      # Ignored local notes, tests, and work scripts
+```
+
+## Security model and limitations
+
+Aira is designed to keep its control plane local and to avoid putting provider
+API keys in ordinary application settings or frontend state. Computer work is
+intended to run through a managed guest rather than granting the agent
+unrestricted access to the host desktop.
+
+That design is not a security certification. Aira is experimental, and its
+isolation depends on the active backend, VM configuration, host kernel, QEMU,
+and the tools enabled for a conversation. Review tool permissions and do not
+connect it to sensitive data or expose its local API to untrusted networks.
+
+## Project status and release readiness
+
+Aira is an active engineering project, not a stable general-purpose release.
+The GTK client and local bridge are the current desktop path. Before calling a
+release stable, the project still needs:
+
+- A verified end-to-end run against a real managed guest, including Agent Lens
+  refresh, reconnect, and GUI-only capture behavior.
+- A completed web-to-backend adapter. The React client still has local/demo
+  behavior and is not yet a supported connected frontend.
+- Broader integration and security testing of approvals, authorization,
+  workspace isolation, recovery, and interrupted operations.
+- A successful full AppImage build and smoke test on a clean supported Linux
+  environment, followed by testing on additional distributions.
+- A contributor-facing test strategy. The current private verification suite
+  lives under the ignored `.work/` directory and is not present in public
+  checkouts.
+
+Container display capture and the Telegram transport are not implemented
+release features. Features described above may also be incomplete or
+backend-dependent; consult the issue tracker and release notes before relying
+on a particular workflow.
+
+Contributions, bug reports, and focused technical feedback are welcome. Please
+include your Linux distribution, Python version, QEMU version (for VM issues),
+and relevant redacted logs when reporting a problem.
+
+## License
+
+Aira is licensed under the Apache License 2.0. See [COPYING](COPYING).
+MachineBox is a separate project under the BSD 3-Clause License; its license is
+included with the submodule.

@@ -1,0 +1,74 @@
+# Maintainer: Chafiq El IBRAHIMI <piratheon>
+# Contributor: Aira Desktop contributors
+
+pkgname=aira-desktop
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Local-first GTK4/libadwaita agentic workbench (native install)'
+arch=('any')
+url='https://github.com/piratheon/aira-desktop'
+license=('Apache-2.0')
+depends=(
+  'python' 'python-gobject' 'gtk4' 'libadwaita' 'vte4'
+  'python-fastapi' 'python-pydantic' 'uvicorn' 'python-websockets'
+  'python-argon2-cffi' 'python-cryptography' 'python-yaml'
+  'qemu-desktop' 'curl'
+)
+optdepends=(
+  'libsecret: store provider credentials in the OS keyring (secret-tool)'
+  'aria2: faster downloads when preparing guest images'
+  'noto-fonts: recommended fonts for the guest desktop'
+)
+makedepends=('git')
+provides=('aira-desktop')
+conflicts=('aira-desktop-bin' 'aira-desktop-git')
+source=("${pkgname}::git+${url}.git#branch=main")
+sha256sums=('SKIP')
+options=('!strip')
+
+prepare() {
+  cd "${pkgname}"
+  git submodule update --init --recursive
+}
+
+package() {
+  local share="$pkgdir/usr/share/aira-desktop"
+  cd "${pkgname}"
+  # support both old (src/ at repo root) and new (aira/src/ at repo root) layouts
+  local src_root="src"
+  [[ -d "aira/src/bridge" ]] && src_root="aira/src"
+  local pkg_root="packaging"
+  [[ -d "aira/packaging/aur" ]] && pkg_root="aira/packaging"
+
+  # application code
+  install -d "$share"/{bridge,micro,gtk,external,resources}
+  cp -r "$src_root/bridge/." "$share/bridge/"
+  cp -r "$src_root/gtk/." "$share/gtk/"
+  cp -r "$src_root/micro/." "$share/micro/"
+  cp -r "$src_root/external/machinebox/." "$share/external/machinebox/"
+  if [[ -d "$src_root/skills" ]]; then cp -r "$src_root/skills" "$share/skills"; fi
+
+  # guest-image preparation helper
+  if [[ -f "$src_root/external/machinebox/scripts/prepare-agent-guest-image.sh" ]]; then
+    install -Dm0755 "$src_root/external/machinebox/scripts/prepare-agent-guest-image.sh" "$share/src/external/machinebox/scripts/prepare-agent-guest-image.sh"
+    sed -i "s#ROOT=\"\$(cd \"\$(dirname \"\${BASH_SOURCE\[0\]}\")/..\" && pwd)\"#ROOT=\"/usr/share/aira-desktop\"#" \
+      "$share/src/external/machinebox/scripts/prepare-agent-guest-image.sh"
+  fi
+
+  # launcher - support source at aira/aira.py or top-level aira.py
+  if [[ -f "aira/aira.py" ]]; then install -Dm0755 aira/aira.py "$pkgdir/usr/bin/aira-desktop"
+  elif [[ -f "aira.py" ]]; then install -Dm0755 aira.py "$pkgdir/usr/bin/aira-desktop"
+  else install -Dm0755 src/../aira.py "$pkgdir/usr/bin/aira-desktop"
+  fi
+
+  # desktop entry and icon
+  if [[ -f "$pkg_root/aur/aira-desktop/aira-desktop.desktop" ]]; then install -Dm0644 "$pkg_root/aur/aira-desktop/aira-desktop.desktop" "$pkgdir/usr/share/applications/aira-desktop.desktop"
+  elif [[ -f "$pkg_root/aur/aira-desktop.desktop" ]]; then install -Dm0644 "$pkg_root/aur/aira-desktop.desktop" "$pkgdir/usr/share/applications/aira-desktop.desktop"
+  fi
+  if [[ -f "aira/assets/aira-desktop.png" ]]; then install -Dm0644 "aira/assets/aira-desktop.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aira-desktop.png"
+  elif [[ -f "assets/aira-desktop.png" ]]; then install -Dm0644 "assets/aira-desktop.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aira-desktop.png"
+  fi
+
+  # license
+  install -Dm0644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

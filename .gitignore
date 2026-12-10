@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environments and generated build products
+.venv/
+.verify-venv/
+.release-venv/
+build/
+.dist/
+release/
+node_modules/
+.pnpm-store/
+
+# Generated offline runtime wheelhouse (created by `aira --init` / build)
+resources/wheels/*
+!resources/wheels/.gitignore
+
+# Local-only working notes, test helpers, and scratch documentation
+.work/

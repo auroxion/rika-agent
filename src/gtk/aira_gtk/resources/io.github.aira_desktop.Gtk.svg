@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Aira Desktop</title>
+  <desc id="desc">An indigo rounded-square icon with an orbital A mark and spark.</desc>
+  <defs>
+    <linearGradient id="surface" x1="52" y1="470" x2="462" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#161269"/>
+      <stop offset="0.52" stop-color="#4131bf"/>
+      <stop offset="1" stop-color="#a66be9"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="148" y1="404" x2="359" y2="119" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#cdaeff"/>
+      <stop offset="0.5" stop-color="#f8efff"/>
+      <stop offset="1" stop-color="#fff8ff"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="soft"/>
+      <feMerge><feMergeNode in="soft"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="126" fill="url(#surface)"/>
+  <path d="M159 411C160 282 194 154 252 112c32 24 70 94 97 174-34-62-62-98-95-98-37 0-69 45-95 128-18 58-29 115-32 172 0 18 0  1 1 1Z" fill="url(#mark)" filter="url(#glow)"/>
+  <path d="M85 264c54-40 166-43 261-5 75 30 115 78 94 117-19 37-84 49-167 27-104-27-184-87-188-139Z" fill="none" stroke="url(#mark)" stroke-width="20" stroke-linecap="round" opacity=".96" filter="url(#glow)"/>
+  <path d="M378 128c4 25 12 33 37 37-25 4-33 12-37 37-4-25-12-33-37-37 25-4 33-12 37-37Z" fill="#fff8ff" filter="url(#glow)"/>
+</svg>

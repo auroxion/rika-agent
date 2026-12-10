@@ -1,0 +1,150 @@
+import type { ReactElement } from 'react'
+import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
+import { Icon, type IconName } from '../components/common/Icon'
+import { TopBar } from '../components/shell/TopBar'
+import { AppearanceSection } from '../components/settings/AppearanceSection'
+import { AutomationSection } from '../components/settings/AutomationSection'
+import { ContextSection, TitlesSection } from '../components/settings/ContextSection'
+import { DataSection, MemorySection, SkillsSection } from '../components/settings/DataSections'
+import { DemoSection } from '../components/settings/DemoSection'
+import { GenerationSection } from '../components/settings/GenerationSection'
+import { McpSection } from '../components/settings/McpSection'
+import { ImageGenerationSection, TranscriptionSection } from '../components/settings/MultimodalSections'
+import { ModelsSection } from '../components/settings/ModelsSection'
+import { PromptsSection } from '../components/settings/PromptsSection'
+import { ProvidersSection } from '../components/settings/ProvidersSection'
+import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
+import { useMedia } from '../lib/hooks/useMedia'
+import { NotFoundPage } from './NotFound'
+
+interface Entry {
+  id: string
+  label: string
+  icon: IconName
+  element: () => ReactElement
+}
+
+interface Group {
+  label: string
+  entries: Entry[]
+}
+
+const GROUPS: Group[] = [
+  {
+    label: 'Services',
+    entries: [
+      { id: 'providers', label: 'Providers', icon: 'key', element: ProvidersSection },
+      { id: 'models', label: 'Models', icon: 'layers', element: ModelsSection },
+    ],
+  },
+  {
+    label: 'Responses',
+    entries: [
+      { id: 'system-prompts', label: 'System prompts', icon: 'file', element: PromptsSection },
+      { id: 'generation', label: 'Generation', icon: 'sliders', element: GenerationSection },
+      { id: 'context', label: 'Context', icon: 'memory', element: ContextSection },
+      { id: 'titles', label: 'Title generation', icon: 'edit', element: TitlesSection },
+    ],
+  },
+  {
+    label: 'Multimodal',
+    entries: [
+      { id: 'image-transcription', label: 'Image transcription', icon: 'image', element: TranscriptionSection },
+      { id: 'image-generation', label: 'Image generation', icon: 'palette', element: ImageGenerationSection },
+    ],
+  },
+  {
+    label: 'Tools',
+    entries: [
+      { id: 'mcp', label: 'MCP', icon: 'server', element: McpSection },
+      { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: ConversationSearchSection },
+      { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: SandboxSection },
+      { id: 'web-search', label: 'Web search', icon: 'globe', element: WebSearchSection },
+      { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSection },
+    ],
+  },
+  {
+    label: 'Memory and data',
+    entries: [
+      { id: 'memory', label: 'Memory', icon: 'folder', element: MemorySection },
+      { id: 'skills', label: 'Skills', icon: 'bolt', element: SkillsSection },
+      { id: 'data', label: 'Data control', icon: 'download', element: DataSection },
+    ],
+  },
+  {
+    label: 'Appearance',
+    entries: [{ id: 'appearance', label: 'Appearance', icon: 'palette', element: AppearanceSection }],
+  },
+  {
+    label: 'Demo settings',
+    entries: [{ id: 'demo', label: 'Demo settings', icon: 'flask', element: DemoSection }],
+  },
+]
+
+const ALL = GROUPS.flatMap((g) => g.entries)
+const DEFAULT_SECTION = 'providers'
+
+function Nav({ onPick }: { onPick?: () => void }) {
+  return (
+    <nav className="snav" aria-label="Settings sections">
+      {GROUPS.map((group) => (
+        <div key={group.label} className="snav-group">
+          <h2 className="snav-label">{group.label}</h2>
+          <ul>
+            {group.entries.map((e) => (
+              <li key={e.id}>
+                <NavLink to={`/settings/${e.id}`} className="snav-link" onClick={onPick}>
+                  <Icon name={e.icon} size={16} />
+                  <span>{e.label}</span>
+                  <Icon name="chevronRight" size={14} className="snav-chevron" />
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  )
+}
+
+export function SettingsPage() {
+  const { section } = useParams()
+  const wide = useMedia('(min-width: 900px)')
+  const navigate = useNavigate()
+  const goBack = () => navigate('/settings')
+  const entry = ALL.find((e) => e.id === section)
+
+  if (section && !entry) return <NotFoundPage />
+  if (!section && wide) return <Navigate to={`/settings/${DEFAULT_SECTION}`} replace />
+
+  const Content = entry?.element
+  const showNav = wide || !entry
+  const showContent = Boolean(entry)
+
+  return (
+    <div className="page settings">
+      <TopBar
+        title={
+          !wide && entry
+            ? <button type="button" className="topbar-back" onClick={goBack}><Icon name="chevronLeft" size={16} /> Settings</button>
+            : <span className="topbar-plain">Settings</span>
+        }
+      />
+      <div className="page-scroll" key={wide ? 'wide' : 'narrow'}>
+        <div className="settings-grid" data-wide={wide}>
+          {showNav && (
+            <aside className="settings-nav">
+              {!wide && <h1 className="display settings-heading">Settings</h1>}
+              <Nav />
+            </aside>
+          )}
+          {showContent && Content && (
+            <section className="settings-content" aria-label={entry?.label} key={entry?.id}>
+              <Content />
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

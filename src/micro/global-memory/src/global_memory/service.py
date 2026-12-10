@@ -1,0 +1,300 @@
+"""Filesystem-like global memory built on the Aira Desktop Store public API."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from desktop_store import DesktopStore, MemoryNodeRecord, StoreValidationError, new_identifier
+
+from .models import MemoryCapture, MemoryRecall, MemoryTreeEntry
+
+
+class GlobalMemoryError(RuntimeError):
+    """Base class for expected global-memory domain failures."""
+
+
+class MemoryScopeError(GlobalMemoryError, ValueError):
+    """Raised when a memory path crosses a prohibited scope boundary."""
+
+
+class MemoryConsentError(GlobalMemoryError):
+    """Raised when a proposed or deleted node is used without its required action."""
+
+
+_ROOTS = {"profile", "workspaces", "chats", "skills", "connections", "tasks", "archive"}
+_KINDS = {"directory", "note", "fact", "summary", "artifact", "skill", "connection", "task"}
+
+
+class GlobalMemory:
+    """Consent-aware durable memory organized as a virtual local filesystem."""
+
+    def __init__(self, store: DesktopStore) -> None:
+        self._store = store
+
+    @staticmethod
+    def scope_root(scope: str) -> str:
+        """Return the virtual root allowed for a scope, rejecting ambiguous scopes."""
+        if scope == "profile":
+            return "/profile"
+        for prefix, root in (
+            ("workspace:", "/workspaces/"),
+            ("chat:", "/chats/"),
+            ("skill:", "/skills/"),
+            ("connection:", "/connections/"),
+            ("task:", "/tasks/"),
+        ):
+            if scope.startswith(prefix):
+                identifier = scope.removeprefix(prefix)
+                if not identifier:
+                    break
+                if any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-" for character in identifier):
+                    break
+                return root + identifier
+        raise MemoryScopeError("memory scope must be profile or a normalized workspace/chat/skill/connection/task scope")
+
+    def capture(
+        self,
+        path: str,
+        scope: str,
+        kind: str,
+        content: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+        consent_state: str = "proposed",
+        author: str = "user",
+    ) -> MemoryCapture:
+        """Create or revise one scoped memory node with an immutable new revision."""
+        if kind not in _KINDS:
+            raise GlobalMemoryError("memory kind is not supported")
+        root = self.scope_root(scope)
+        normalized_path = self._validate_scoped_path(path, root)
+        if kind != "directory" and not content.strip():
+            raise GlobalMemoryError("non-directory memory content cannot be empty")
+        parent = self._ensure_parent_directories(normalized_path, scope, author)
+        existing = self._store.get_memory_node_by_path(normalized_path, include_deleted=True)
+        if existing and existing.deleted_at is not None:
+            raise MemoryConsentError("restore the archived memory node before capturing at this path")
+        if existing:
+            revised = self._store.revise_memory_node(
+                existing.node_id,
+                content=content,
+                metadata=dict(metadata or {}),
+                consent_state=consent_state,
+                author=author,
+            )
+            return self._capture_from_node(revised)
+        node = self._store.create_memory_node(
+            new_identifier("memory-node"),
+            normalized_path,
+            scope,
+            kind,
+            content,
+            dict(metadata or {}),
+            consent_state,
+            parent_id=parent.node_id if parent else None,
+            author=author,
+        )
+        return self._capture_from_node(node)
+
+    def approve(self, node_id: str, *, author: str = "user") -> MemoryCapture:
+        node = self._require_active_node(node_id)
+        if node.consent_state == "approved":
+            return self._capture_from_node(node)
+        updated = self._store.revise_memory_node(
+            node_id,
+            content=node.content,
+            metadata=node.metadata,
+            consent_state="approved",
+            author=author,
+        )
+        return self._capture_from_node(updated)
+
+    def recall(
+        self,
+        query: str,
+        *,
+        scopes: Iterable[str] | None = None,
+        include_proposed: bool = False,
+        limit: int = 12,
+    ) -> tuple[MemoryRecall, ...]:
+        """Return only allowed active memory, with scope and consent provenance."""
+        allowed_scopes = tuple(scopes) if scopes is not None else None
+        if allowed_scopes is not None:
+            for scope in allowed_scopes:
+                self.scope_root(scope)
+        candidates = self._store.search_memory(query, limit=100)
+        result: list[MemoryRecall] = []
+        for node in candidates:
+            if allowed_scopes is not None and node.scope not in allowed_scopes:
+                continue
+            if node.consent_state == "proposed" and not include_proposed:
+                continue
+            result.append(
+                MemoryRecall(
+                    node_id=node.node_id,
+                    path=node.path,
+                    scope=node.scope,
+                    kind=node.kind,
+                    content=node.content,
+                    metadata=node.metadata,
+                    consent_state=node.consent_state,
+                    revision=node.revision,
+                    provenance=f"{node.path} revision {node.revision} ({node.consent_state})",
+                    updated_at=node.updated_at,
+                )
+            )
+            if len(result) >= limit:
+                break
+        return tuple(result)
+
+    def history(self, node_id: str) -> tuple[dict[str, Any], ...]:
+        node = self._require_any_node(node_id)
+        return tuple(
+            {
+                "revision_id": revision.revision_id,
+                "node_id": revision.node_id,
+                "revision": revision.revision,
+                "content": revision.content,
+                "metadata": revision.metadata,
+                "author": revision.author,
+                "created_at": revision.created_at,
+                "path": node.path,
+            }
+            for revision in self._store.list_memory_revisions(node_id)
+        )
+
+    def archive(self, node_id: str) -> MemoryCapture:
+        node = self._store.soft_delete_memory_node(node_id)
+        return self._capture_from_node(node)
+
+    def restore(self, node_id: str) -> MemoryCapture:
+        try:
+            node = self._store.restore_memory_node(node_id)
+        except StoreValidationError as exc:
+            raise MemoryConsentError("restore parent directories before restoring this memory node") from exc
+        return self._capture_from_node(node)
+
+    def tree(self, *, include_archived: bool = False) -> tuple[MemoryTreeEntry, ...]:
+        roots: list[MemoryTreeEntry] = []
+        for root_name in sorted(_ROOTS - {"archive"}):
+            root = self._store.get_memory_node_by_path(f"/{root_name}", include_deleted=include_archived)
+            if root:
+                roots.append(self._tree_from_node(root, include_archived))
+        if include_archived:
+            archived = self._archived_entries()
+            roots.append(
+                MemoryTreeEntry(
+                    node_id="virtual-archive",
+                    path="/archive",
+                    name="archive",
+                    scope="archive",
+                    kind="directory",
+                    revision=1,
+                    deleted=False,
+                    children=tuple(archived),
+                )
+            )
+        return tuple(roots)
+
+    def export_safe(self, *, include_archived: bool = False) -> dict[str, Any]:
+        """Export inspectable memory state without credentials or hidden provenance."""
+        def flatten(entries: Iterable[MemoryTreeEntry]) -> list[dict[str, Any]]:
+            output: list[dict[str, Any]] = []
+            for entry in entries:
+                if entry.node_id != "virtual-archive":
+                    node = self._store.get_memory_node(entry.node_id, include_deleted=True)
+                    if node:
+                        output.append(
+                            {
+                                "node_id": node.node_id,
+                                "path": node.path,
+                                "scope": node.scope,
+                                "kind": node.kind,
+                                "content": node.content,
+                                "metadata": node.metadata,
+                                "consent_state": node.consent_state,
+                                "revision": node.revision,
+                                "deleted_at": node.deleted_at.isoformat() if node.deleted_at else None,
+                            }
+                        )
+                output.extend(flatten(entry.children))
+            return output
+
+        return {"roots": flatten(self.tree(include_archived=include_archived))}
+
+    def _ensure_parent_directories(self, path: str, scope: str, author: str) -> MemoryNodeRecord | None:
+        parts = path.strip("/").split("/")
+        parent: MemoryNodeRecord | None = None
+        for index in range(1, len(parts)):
+            current_path = "/" + "/".join(parts[:index])
+            current = self._store.get_memory_node_by_path(current_path, include_deleted=True)
+            if current is not None and current.deleted_at is not None:
+                raise MemoryConsentError("cannot capture under an archived memory directory")
+            if current is None:
+                current = self._store.create_memory_node(
+                    new_identifier("memory-directory"),
+                    current_path,
+                    scope,
+                    "directory",
+                    "",
+                    {"system_created": True},
+                    "automatic",
+                    parent_id=parent.node_id if parent else None,
+                    author=author,
+                )
+            if current.kind != "directory":
+                raise GlobalMemoryError("memory path has a non-directory parent")
+            parent = current
+        return parent
+
+    @staticmethod
+    def _capture_from_node(node: MemoryNodeRecord) -> MemoryCapture:
+        return MemoryCapture(node.node_id, node.path, node.scope, node.kind, node.content, node.metadata, node.consent_state, node.revision, node.created_at)
+
+    def _require_active_node(self, node_id: str) -> MemoryNodeRecord:
+        node = self._store.get_memory_node(node_id)
+        if node is None:
+            raise MemoryConsentError("active memory node does not exist")
+        return node
+
+    def _require_any_node(self, node_id: str) -> MemoryNodeRecord:
+        node = self._store.get_memory_node(node_id, include_deleted=True)
+        if node is None:
+            raise GlobalMemoryError("memory node does not exist")
+        return node
+
+    @staticmethod
+    def _validate_scoped_path(path: str, root: str) -> str:
+        if path == root or not path.startswith(root + "/"):
+            raise MemoryScopeError("memory path must be inside its declared scope root")
+        return path
+
+    def _tree_from_node(self, node: MemoryNodeRecord, include_archived: bool) -> MemoryTreeEntry:
+        children = self._store.list_memory_children(node.node_id, include_deleted=include_archived)
+        return MemoryTreeEntry(
+            node_id=node.node_id,
+            path=node.path,
+            name=node.name,
+            scope=node.scope,
+            kind=node.kind,
+            revision=node.revision,
+            deleted=node.deleted_at is not None,
+            children=tuple(self._tree_from_node(child, include_archived) for child in children),
+            consent_state=node.consent_state,
+        )
+
+    def _archived_entries(self) -> list[MemoryTreeEntry]:
+        output: list[MemoryTreeEntry] = []
+
+        def visit(node: MemoryNodeRecord) -> None:
+            for child in self._store.list_memory_children(node.node_id, include_deleted=True):
+                if child.deleted_at is not None:
+                    output.append(self._tree_from_node(child, include_archived=True))
+                visit(child)
+
+        for root_name in sorted(_ROOTS - {"archive"}):
+            root = self._store.get_memory_node_by_path(f"/{root_name}", include_deleted=True)
+            if root:
+                visit(root)
+        return output
