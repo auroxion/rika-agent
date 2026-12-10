@@ -100,7 +100,7 @@ export function NewChatPage() {
                       <button type="button" className="starter" onClick={() => seedComposer(s.text, s.mode)}>
                         <span className="starter-label">{s.label}</span>
                         <span className="starter-full muted">{s.text}</span>
-                        {s.mode === 'agent' && <span className="starter-mode muted">Agent</span>}
+                        {s.mode !== 'fast' && <span className="starter-mode muted">{s.mode === 'agent' ? 'Agent' : 'Auto'}</span>}
                       </button>
                     </li>
                   ))}
@@ -116,7 +116,7 @@ export function NewChatPage() {
                     <li key={c.id}>
                       <Link to={`/c/${c.id}`} className="recent-card">
                         <span className="recent-title">{c.title}</span>
-                        <span className="muted recent-meta">{c.mode === 'agent' ? 'Agent' : 'Fast'} · {formatRelative(c.updatedAt)}</span>
+                        <span className="muted recent-meta">{c.mode === 'agent' ? 'Agent' : c.mode === 'fast' ? 'Fast' : 'Auto'} · {formatRelative(c.updatedAt)}</span>
                       </Link>
                     </li>
                   ))}

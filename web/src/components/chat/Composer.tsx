@@ -230,7 +230,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
         className="composer-input"
         rows={1}
         value={text}
-        placeholder={placeholder ?? (mode === 'agent' ? 'Describe the task. Type @ to use a skill.' : 'Ask anything. Type @ to use a skill.')}
+        placeholder={placeholder ?? (mode === 'fast' ? 'Ask anything. Type @ to use a skill.' : 'Describe the task. Type @ to use a skill.')}
         disabled={disabled}
         onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
@@ -253,8 +253,9 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
             <Icon name="clip" />
           </button>
           <div className="segmented" role="group" aria-label="Mode">
-            <button type="button" aria-pressed={mode === 'fast'} onClick={() => switchMode('fast')} title="One streamed reply">Fast</button>
-            <button type="button" aria-pressed={mode === 'agent'} onClick={() => switchMode('agent')} title="Plan, run subagents, then summarize">Agent</button>
+            <button type="button" aria-pressed={mode === 'auto'} onClick={() => switchMode('auto')} title="Aira decides: a plain reply, or tools when the request needs them">Auto</button>
+            <button type="button" aria-pressed={mode === 'fast'} onClick={() => switchMode('fast')} title="Always one streamed reply">Fast</button>
+            <button type="button" aria-pressed={mode === 'agent'} onClick={() => switchMode('agent')} title="Always use tools, asking before a sandbox is needed">Agent</button>
           </div>
         </div>
         {busy ? (

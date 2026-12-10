@@ -1,4 +1,4 @@
-export type Mode = 'fast' | 'agent'
+export type Mode = 'auto' | 'fast' | 'agent'
 export type MemoryScope = 'none' | 'project'
 export type AgentStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 export type MessageStatus = 'streaming' | 'done' | 'error' | 'cancelled'

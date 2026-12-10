@@ -1609,7 +1609,7 @@ async def backend_capabilities() -> dict[str, Any]:
         "modules": {name: bool(modules.get(name, True)) for name in (
             "mcp", "scheduler", "memory", "host_tools", "computer_use", "background_workers", "telegram"
         )},
-        "chat_modes": ["completion", "agent"],
+        "chat_modes": ["auto", "completion", "agent"],
     }
 
 
@@ -6257,6 +6257,139 @@ def _tool_failure_error(name: str, message: str) -> ToolExecutionError | None:
     return None
 
 
+_AGENTIC_HINTS = re.compile(
+    r"\b(run|execute|install|uninstall|build|compile|delete|remove|download|upload|fetch|browse|scrape|"
+    r"search the web|git|commit|push|pull|patch|refactor|tests?|debug|fix|deploy|script|terminal|shell|"
+    r"command|curl|bash|python|node|npm|pip|docker|podman|csv|file|files|folder|directory|repo|repository|"
+    r"api|log|logs|config)\b",
+    re.IGNORECASE,
+)
+
+
+def _route_request(text: str, mode: str | None) -> str:
+    """Decide what one message needs, without assuming where tools run.
+
+    Explicit modes win: "fast"/"chat" is always a plain reply, "agent"/"agentic"
+    always runs the tool loop. Otherwise the request decides. A question or a
+    message that only needs words is answered directly; anything that asks Aira to
+    do something to a file, a machine or the web needs tools, and tools are what
+    make a run agentic. Nothing in here knows whether a sandbox exists.
+    """
+    normalized = (mode or "").strip().lower()
+    if normalized in {"fast", "chat", "plain"}:
+        return "plain"
+    if normalized in {"agent", "agentic"}:
+        return "agentic"
+    stripped = text.strip()
+    if not stripped:
+        return "plain"
+    if "```" in stripped:
+        return "agentic"
+    if _AGENTIC_HINTS.search(stripped):
+        return "agentic"
+    return "plain"
+
+
+def _lazy_agent_tool_executor(
+    *,
+    chat_id: str,
+    block_queue: asyncio.Queue[Any] | None,
+    block_loop: asyncio.AbstractEventLoop | None,
+    cancel_event: threading.Event | None,
+):
+    """Build the real executor on the first tool call, not when the run starts.
+
+    A run must not need a sandbox before it knows a tool is wanted: the model may
+    answer without touching one. The first tool call is where a sandbox becomes
+    necessary, so that is where the user is asked once, and where the sandbox is
+    started. The concrete machine comes from the runtime interface, so replacing
+    what runs tools does not touch this code.
+    """
+    holder: dict[str, Any] = {}
+
+    def executor(name: str, args: dict[str, Any]) -> str:
+        if "run" not in holder:
+            sandbox = runtime.machines.get(chat_id)
+            if sandbox is None:
+                if not _wait_for_sandbox_consent(chat_id, name, block_queue, block_loop, cancel_event):
+                    raise ToolExecutionError(
+                        "the user did not allow a sandbox for this run", code=ToolErrorCode.DENIED
+                    )
+                try:
+                    sandbox = runtime.ensure_chat_machine(chat_id)
+                except AiraError as error:
+                    raise ToolExecutionError(
+                        f"a sandbox is required for {name} and could not be started: {error.message}",
+                        code=ToolErrorCode.EXECUTION_FAILED,
+                    ) from error
+            holder["run"] = _agent_tool_executor(
+                sandbox,
+                chat_id=chat_id,
+                block_queue=block_queue,
+                block_loop=block_loop,
+                cancel_event=cancel_event,
+            )
+        return holder["run"](name, args)
+
+    return executor
+
+
+def _wait_for_sandbox_consent(
+    chat_id: str,
+    tool_name: str,
+    block_queue: asyncio.Queue[Any] | None,
+    block_loop: asyncio.AbstractEventLoop | None,
+    cancel_event: threading.Event | None,
+    timeout_seconds: int = 300,
+) -> bool:
+    """Ask the user once, at the moment a tool needs a sandbox, and wait.
+
+    Returns True when they approve. The card is a normal confirm block, so it
+    survives a reload through the pending-approvals inbox like any other.
+    """
+    if block_queue is None or block_loop is None:
+        return False
+    block_id = f"sandbox-{uuid4().hex[:12]}"
+    block = {
+        "id": block_id,
+        "type": "confirm",
+        "payload": {
+            "prompt": f"Aira needs a sandbox to run {tool_name} for this chat. Start one now?",
+        },
+    }
+    event = threading.Event()
+    waiter: dict[str, Any] = {"event": event, "answer": None}
+    with _agent_decisions_lock:
+        _agent_decisions[(chat_id, block_id)] = waiter
+    try:
+        block_loop.call_soon_threadsafe(block_queue.put_nowait, ("agent_block", dict(block)))
+        deadline = time.monotonic() + max(1, timeout_seconds)
+        while not event.wait(0.2):
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            if time.monotonic() >= deadline:
+                return False
+        return _plan_block_decision(waiter.get("answer")) == "approved"
+    finally:
+        with _agent_decisions_lock:
+            if _agent_decisions.get((chat_id, block_id)) is waiter:
+                _agent_decisions.pop((chat_id, block_id), None)
+        _pending_blocks.get(chat_id, {}).pop(block_id, None)
+        _close_pending_approval(block_id)
+
+
+def _lazy_spill_handler(chat_id: str):
+    """Spill to whichever sandbox the chat has when a tool actually overflows."""
+
+    def spill(name: str, output: str) -> str | None:
+        sandbox = runtime.machines.get(chat_id)
+        if sandbox is None:
+            return None
+        return _agent_spill_handler(sandbox)(name, output)
+
+    return spill
+
+
 def _agent_tool_executor(
     managed: ManagedChatMachine,
     *,
@@ -7035,7 +7168,9 @@ def _agent_tool_executor(
     return execute
 
 
-async def stream_agent_message(websocket: WebSocket, chat: ChatRuntime, goal: str) -> None:
+async def stream_agent_message(
+    websocket: WebSocket, chat: ChatRuntime, goal: str, *, user_content: str | None = None
+) -> None:
     """Refuse a concurrent run in one chat, then run a bounded agent loop (finding W25, C31)."""
     if not runtime.chat_runs.try_begin(chat.chat_id):
         await websocket.send_json({
@@ -7047,44 +7182,43 @@ async def stream_agent_message(websocket: WebSocket, chat: ChatRuntime, goal: st
         return
     runtime.clear_gui_activity(chat.chat_id)
     try:
-        await _stream_agent_message_locked(websocket, chat, goal)
+        await _stream_agent_message_locked(websocket, chat, goal, user_content=user_content)
     finally:
         runtime.chat_runs.finish(chat.chat_id)
 
 
-async def _stream_agent_message_locked(websocket: WebSocket, chat: ChatRuntime, goal: str) -> None:
-    """Run one bounded agent loop with tools executing inside the chat's VM."""
-    status = runtime.machine_status(chat.chat_id)
-    if not status["base_image_configured"]:
-        await websocket.send_json({"type": "error", "message": "Select a MachineBox base image before starting an agentic run.", "chat_id": chat.chat_id})
-        return
-    if not status["machine_running"]:
-        await websocket.send_json({"type": "error", "message": "Start this chat's VM first (Terminal ▸ Start this chat's VM), then run /agent again.", "chat_id": chat.chat_id})
-        return
-    managed = runtime.machines[chat.chat_id]
+async def _stream_agent_message_locked(
+    websocket: WebSocket, chat: ChatRuntime, goal: str, *, user_content: str | None = None
+) -> None:
+    """Run one bounded agent loop. Tools start a sandbox only when they need one."""
+    # No sandbox is required to begin: the model may answer without a tool, and a
+    # tool that needs one asks the user at that moment (see the lazy executor).
+    sandbox = runtime.machines.get(chat.chat_id)
     prior_history = _agent_prior_history(chat.chat_id)
     agent_system, agent_prompt_meta = _chat_system_prompt(
         chat,
         model_id=(_selected_model_option(chat.chat_id) or {}).get("model_id"),
-        vm_state="running",
+        vm_state="running" if sandbox is not None else None,
     )
     agent_budgets = _agent_run_budgets()
     if runtime.store.get_conversation(chat.chat_id) is None:
         runtime.store.create_conversation(chat.chat_id, _title_from_first_message(goal))
     user_message_id = f"message-{uuid4().hex}"
-    runtime.store.append_message(user_message_id, chat.chat_id, "user", f"/agent {goal}", status="complete")
+    stored_user_text = user_content if user_content is not None else f"/agent {goal}"
+    runtime.store.append_message(user_message_id, chat.chat_id, "user", stored_user_text, status="complete")
     assistant_message_id = f"message-{uuid4().hex}"
     runtime.store.append_message(assistant_message_id, chat.chat_id, "assistant", "", status="streaming")
     chat.run_id = uuid4().hex
     cancel_event = threading.Event()
     runtime.chat_runs.set_cancel_event(chat.chat_id, cancel_event)
-    try:
-        snap = f"pre-agent-{chat.run_id[:8]}"
-        await asyncio.to_thread(managed.vm.snapshot, snap)
-        await emit(websocket, chat, ActivityKind.PLANNING, f"Snapshot {snap} before agentic run")
-    except Exception as snapshot_error:
-        _LOG.debug("pre-agent snapshot skipped for %s: %s", chat.chat_id, snapshot_error)
-    await emit(websocket, chat, ActivityKind.PLANNING, "Started agentic run inside the chat VM")
+    if sandbox is not None:
+        try:
+            snap = f"pre-agent-{chat.run_id[:8]}"
+            await asyncio.to_thread(sandbox.vm.snapshot, snap)
+            await emit(websocket, chat, ActivityKind.PLANNING, f"Snapshot {snap} before agentic run")
+        except Exception as snapshot_error:
+            _LOG.debug("pre-agent snapshot skipped for %s: %s", chat.chat_id, snapshot_error)
+    await emit(websocket, chat, ActivityKind.PLANNING, "Started agentic run")
     if agent_prompt_meta:
         _debug("prompt_assembled", chat_id=chat.chat_id, run_id=chat.run_id, **agent_prompt_meta)
         await websocket.send_json(
@@ -7100,10 +7234,15 @@ async def _stream_agent_message_locked(websocket: WebSocket, chat: ChatRuntime, 
         try:
             result = AgentLoop(
                 stream_fn=runtime.providers.stream,
-                executor=_agent_tool_executor(managed, chat_id=chat.chat_id, block_queue=event_queue, block_loop=loop, cancel_event=cancel_event),
+                executor=_lazy_agent_tool_executor(
+                    chat_id=chat.chat_id,
+                    block_queue=event_queue,
+                    block_loop=loop,
+                    cancel_event=cancel_event,
+                ),
                 max_steps=agent_budgets["agent.max_steps"],
                 max_tool_output_chars=agent_budgets["agent.max_tool_output_chars"],
-                spill_handler=_agent_spill_handler(managed),
+                spill_handler=_lazy_spill_handler(chat.chat_id),
                 retry_policy=_stream_retry_policy(),
                 system=agent_system,
                 max_total_tokens=agent_budgets["agent.max_total_tokens"],
@@ -7181,8 +7320,11 @@ async def _stream_agent_message_locked(websocket: WebSocket, chat: ChatRuntime, 
                 path = str(payload.get("path") or "")
                 label = str(payload.get("label") or Path(path).name)
                 try:
+                    current = runtime.machines.get(chat.chat_id)
+                    if current is None:
+                        raise RuntimeError("no sandbox is running for this chat")
                     content = await asyncio.to_thread(
-                        managed.vm.read_guest_file, path, maximum_bytes=runtime._vm_configuration()["artifact_limit"]
+                        current.vm.read_guest_file, path, maximum_bytes=runtime._vm_configuration()["artifact_limit"]
                     )
                     artifact = _store_artifact(
                         chat,
@@ -7466,6 +7608,11 @@ async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mod
         await websocket.send_json({"type": "error", "message": f"/{command.name} is not available because Aira has no released desktop contract for it."})
         return
 
+    if _route_request(text, mode) == "agentic":
+        # The request needs tools, so it runs agentically. Nothing here requires a
+        # sandbox up front: the first tool call is where one becomes necessary.
+        await stream_agent_message(websocket, chat, text, user_content=text)
+        return
     if runtime._background_work_enabled():
         await queue_background_provider_message(websocket, chat, text)
     else:

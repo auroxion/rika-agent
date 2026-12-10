@@ -184,7 +184,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   models: { enabled: [], defaultModel: null },
   prompts: { items: [{ id: 'prompt_default', name: 'Default', content: DEFAULT_SYSTEM_PROMPT }], defaultId: 'prompt_default' },
   generation: {
-    defaultMode: 'fast',
+    defaultMode: 'auto',
     stream: true,
     serviceTier: 'auto',
     temperature: 0.7,
@@ -370,7 +370,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
     },
     prompts: { items: promptItems, defaultId },
     generation: {
-      defaultMode: oneOf(g.defaultMode, ['fast', 'agent'] as const, d.generation.defaultMode),
+      defaultMode: oneOf(g.defaultMode, ['auto', 'fast', 'agent'] as const, d.generation.defaultMode),
       stream: bool(g.stream, d.generation.stream),
       serviceTier: oneOf(g.serviceTier, ['auto', 'standard', 'flex', 'priority'] as const, d.generation.serviceTier),
       temperature: num(g.temperature, 0, 2, d.generation.temperature),

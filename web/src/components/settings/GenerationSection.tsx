@@ -77,7 +77,12 @@ export function GenerationSection() {
     <Panel title="Generation" intro="How models are asked to answer. Providers ignore settings they do not support.">
       <Group title="Behavior">
         <Row title="Default mode" hint="Fast answers in one pass. Agent splits the work across subagents and shows its steps.">
-          <Segmented label="Default mode" value={g.defaultMode} options={[{ value: 'fast', label: 'Fast' }, { value: 'agent', label: 'Agent' }]} onChange={(v) => set({ defaultMode: v })} />
+          <Segmented
+            label="Default mode"
+            value={g.defaultMode}
+            options={[{ value: 'auto', label: 'Auto' }, { value: 'fast', label: 'Fast' }, { value: 'agent', label: 'Agent' }]}
+            onChange={(v) => set({ defaultMode: v })}
+          />
         </Row>
         <Row title="Stream replies" hint="Show the answer as it is written instead of waiting for the whole reply.">
           <Switch label="Stream replies" checked={g.stream} onChange={(v) => set({ stream: v })} />

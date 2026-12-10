@@ -9,6 +9,7 @@ import { DEFAULT_RUNTIME } from '../types'
 import { composeFast } from './compose'
 import { builtInSkills, db } from './db'
 import { abandoned, holdGhost, openGhosts } from './ghostLock'
+import { looksAgentic } from '../../chat/autoRoute'
 import { appendMemory } from './memory'
 import { retryAgentFlow, runAgentFlow, runFastFlow, cancelAgent, type FlowContext } from './runner'
 import {
@@ -236,7 +237,8 @@ async function* streamFlow(
 
   await latency(signal)
   const ctx = await flowContext(current, assistantId, prompt, attachments, options.skillIds, options.simulation ?? DEFAULT_SIMULATION, options.runtime ?? DEFAULT_RUNTIME, signal)
-  const flow = mode === 'agent' ? runAgentFlow(ctx) : runFastFlow(ctx)
+  const agentic = mode === 'agent' || (mode === 'auto' && looksAgentic(prompt))
+  const flow = agentic ? runAgentFlow(ctx) : runFastFlow(ctx)
   yield* record(flow, emptyRun(assistantId), current, assistantId, signal)
 }
 

@@ -21,6 +21,12 @@ function toMarkdown(title: string, messages: Message[], runs: Record<string, Run
   return parts.join('\n')
 }
 
+function modeLabel(mode: string): string {
+  if (mode === 'agent') return 'Agent'
+  if (mode === 'fast') return 'Fast'
+  return 'Auto'
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="fact">
@@ -108,7 +114,7 @@ export function Inspector() {
             <>
               <dl className="facts">
                 <Fact label="Title">{chat.title}</Fact>
-                <Fact label="Mode">{chat.mode === 'agent' ? 'Agent' : 'Fast'}</Fact>
+                <Fact label="Mode">{modeLabel(chat.mode)}</Fact>
                 <Fact label="Project">{project ? <Link to={`/projects/${project.id}`}>{project.name}</Link> : 'None'}</Fact>
                 <Fact label="Project memory">{chat.projectId ? (chat.memoryScope === 'project' ? 'Shared with this chat' : 'Not shared') : 'Not applicable'}</Fact>
                 <Fact label="Messages">{messages.length}</Fact>
