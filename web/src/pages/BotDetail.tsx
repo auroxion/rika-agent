@@ -8,9 +8,11 @@ import { ApiError } from '../lib/api'
 import type { BotLog, TelegramBot } from '../lib/api/types'
 import { formatTime } from '../lib/format'
 import { useLenis } from '../lib/hooks/useLenis'
+import { parseOwnerIds } from '../lib/api/local/telegram'
 import { useBots } from '../lib/store/bots'
 import { useSkills } from '../lib/store/skills'
 import { reportError, useUi } from '../lib/store/ui'
+import { botStateLabel } from './Bots'
 
 type Tab = 'setup' | 'test' | 'logs'
 
@@ -18,9 +20,10 @@ interface Fields {
   name: string
   username: string
   token: string
-  webhookUrl: string
+  agentName: string
   prompt: string
   skillIds: string[]
+  ownerIds: string
 }
 
 function BotForm({ bot }: { bot: TelegramBot | null }) {
@@ -31,7 +34,13 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
   const skills = useSkills((s) => s.skills)
   const toast = useUi((s) => s.toast)
   const [fields, setFields] = useState<Fields>({
-    name: bot?.name ?? '', username: bot?.username ?? '', token: '', webhookUrl: bot?.webhookUrl ?? '', prompt: bot?.prompt ?? '', skillIds: bot?.skillIds ?? [],
+    name: bot?.name ?? '',
+    username: bot?.username ?? '',
+    token: '',
+    agentName: bot?.agentName ?? 'Aira',
+    prompt: bot?.prompt ?? '',
+    skillIds: bot?.skillIds ?? [],
+    ownerIds: (bot?.ownerIds ?? []).join('\n'),
   })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
@@ -41,15 +50,36 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const owners = parseOwnerIds(fields.ownerIds)
+    if (owners.invalid.length > 0) {
+      setErrors({ ownerIds: `These are not Telegram user ids: ${owners.invalid.join(', ')}` })
+      return
+    }
     setSaving(true)
     setErrors({})
     try {
       if (bot) {
-        await update(bot.id, { name: fields.name, username: fields.username, webhookUrl: fields.webhookUrl, prompt: fields.prompt, skillIds: fields.skillIds, token: fields.token.trim() || undefined })
+        await update(bot.id, {
+          name: fields.name,
+          username: fields.username,
+          agentName: fields.agentName,
+          prompt: fields.prompt,
+          skillIds: fields.skillIds,
+          ownerIds: owners.ids.map(String),
+          token: fields.token.trim() || undefined,
+        })
         set('token', '')
         toast('Chatbot saved.')
       } else {
-        const created = await create({ name: fields.name, username: fields.username, token: fields.token, webhookUrl: fields.webhookUrl, prompt: fields.prompt, skillIds: fields.skillIds })
+        const created = await create({
+          name: fields.name,
+          username: fields.username,
+          token: fields.token,
+          agentName: fields.agentName,
+          prompt: fields.prompt,
+          skillIds: fields.skillIds,
+          ownerIds: owners.ids.map(String),
+        })
         toast('Chatbot created. The token is now masked.')
         navigate(`/bots/${created.id}`, { replace: true })
       }
@@ -93,16 +123,25 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
       </div>
 
       <div className="field">
-        <label htmlFor="bot-webhook">Webhook URL</label>
-        <input id="bot-webhook" className="input mono" type="url" inputMode="url" value={fields.webhookUrl} onChange={(e) => set('webhookUrl', e.target.value)} {...aria('webhookUrl')} />
-        <p className="field-hint">Public HTTPS endpoint that receives updates. Leave empty to test without one.</p>
-        {fe('webhookUrl')}
+        <label htmlFor="bot-agent">Speaks as</label>
+        <input id="bot-agent" className="input" value={fields.agentName} maxLength={64} onChange={(e) => set('agentName', e.target.value)} {...aria('agentName')} />
+        <p className="field-hint">The name the agent uses inside the bot's conversations.</p>
+        {fe('agentName')}
+      </div>
+
+      <div className="field">
+        <label htmlFor="bot-owners">Owner Telegram ids</label>
+        <textarea id="bot-owners" className="textarea mono" value={fields.ownerIds} rows={2} spellCheck={false} placeholder="123456789" onChange={(e) => set('ownerIds', e.target.value)} {...aria('ownerIds')} />
+        <p className="field-hint">
+          <Icon name="lock" size={14} /> Only these Telegram accounts get an answer. Leave it empty and message the bot: it replies with your id and ignores everyone else.
+        </p>
+        {fe('ownerIds')}
       </div>
 
       <div className="field">
         <label htmlFor="bot-prompt">System prompt</label>
         <textarea id="bot-prompt" className="textarea" value={fields.prompt} maxLength={4000} onChange={(e) => set('prompt', e.target.value)} {...aria('prompt')} />
-        <p className="field-hint">Stored with the bot and sent to your backend. The local simulator answers from its reference notes and does not follow free-form prompts.</p>
+        <p className="field-hint">Extra instructions for this bot's conversations, on top of your usual Aira prompt.</p>
         {fe('prompt')}
       </div>
 
@@ -126,7 +165,7 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
         <ConfirmDialog
           open={confirm}
           title="Delete this chatbot?"
-          body={`"${bot.name}" and its message logs are removed from this browser. Telegram is not contacted, so revoke the token with BotFather if you no longer use it.`}
+          body={`"${bot.name}" stops polling and its message log is deleted. The token is removed from your keyring. Revoke it with BotFather too if you no longer use it.`}
           confirmLabel="Delete chatbot"
           onCancel={() => setConfirm(false)}
           onConfirm={async () => {
@@ -220,6 +259,8 @@ export function BotDetailPage() {
   const error = useBots((s) => s.error)
   const load = useBots((s) => s.load)
   const loadLogs = useBots((s) => s.loadLogs)
+  const start = useBots((s) => s.start)
+  const stop = useBots((s) => s.stop)
   const logsByBot = useBots((s) => s.logs)
   const loadSkills = useSkills((s) => s.load)
   const [tab, setTab] = useState<Tab>('setup')
@@ -251,7 +292,19 @@ export function BotDetailPage() {
   return (
     <div className="page">
       <TopBar title={<h1 className="page-title">{bot ? bot.name : 'New Telegram bot'}</h1>}>
-        {bot && <span className="webhook" data-ok={bot.webhookOk}><Icon name={bot.webhookOk ? 'check' : 'alert'} size={14} /> {bot.webhookOk ? 'Webhook URL valid' : 'No webhook'}</span>}
+        {bot && (
+          <>
+            <span className="webhook" data-ok={bot.status.state === 'polling'}>
+              <Icon name={bot.status.state === 'polling' ? 'check' : bot.status.state === 'error' ? 'alert' : 'clock'} size={14} />{' '}
+              {botStateLabel(bot.status.state, bot.status.lastError)}
+            </span>
+            {bot.status.state === 'polling' ? (
+              <button type="button" className="btn btn-sm" onClick={() => void stop(bot.id).catch(reportError)}><Icon name="stop" size={14} /> Stop</button>
+            ) : (
+              <button type="button" className="btn btn-sm" onClick={() => void start(bot.id).catch(reportError)}><Icon name="bolt" size={14} /> Start</button>
+            )}
+          </>
+        )}
       </TopBar>
       <div className="page-scroll" ref={scroll}>
         <div className="page-col wide" ref={inner}>

@@ -22,6 +22,7 @@ AIRA_RUNTIME_WHEEL_NAMES=(
   "activity_journal"
   "agent_loop"
   "background_worker"
+  "bot_hosts"
   "chat_machine_coordinator"
   "command_router"
   "computer_session"

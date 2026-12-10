@@ -56,7 +56,16 @@ export interface ApiClient {
     list(): Promise<TelegramBot[]>
     get(id: string): Promise<TelegramBot | null>
     createTelegram(input: NewTelegramBotInput): Promise<TelegramBot>
-    update(id: string, patch: Partial<Pick<TelegramBot, 'name' | 'username' | 'webhookUrl' | 'prompt' | 'skillIds'>> & { token?: string }): Promise<TelegramBot>
+    update(
+      id: string,
+      patch: Partial<Pick<TelegramBot, 'name' | 'username' | 'agentName' | 'prompt' | 'skillIds' | 'ownerIds' | 'enabled'>> & {
+        token?: string
+      },
+    ): Promise<TelegramBot>
+    /** Start polling for this bot, enabling it first if it was stopped. */
+    start(id: string): Promise<TelegramBot>
+    /** Stop polling without deleting the bot. */
+    stop(id: string): Promise<TelegramBot>
     delete(id: string): Promise<void>
     sendTest(botId: string, text: string): Promise<BotLog[]>
     logs(botId: string): Promise<BotLog[]>

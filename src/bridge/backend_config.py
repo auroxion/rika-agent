@@ -19,7 +19,7 @@ _DEFAULTS: dict[str, bool] = {
     "host_tools": True,
     "computer_use": True,
     "background_workers": True,
-    "telegram": False,
+    "bots": True,
 }
 
 

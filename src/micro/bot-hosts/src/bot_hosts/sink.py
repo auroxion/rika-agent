@@ -1,0 +1,361 @@
+"""The bridge-to-Telegram frame sink.
+
+``handle_message`` in the bridge only ever talks to its client through
+``send_json``. A sink implements that one method, so a Telegram chat drives the
+same router, provider stream, agent loop, tools and approvals as the desktop
+window does, with no second implementation of the runtime.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Protocol
+
+from .render import MAX_MESSAGE_CHARS, WorkBubble, escape_html, markdown_to_telegram_html, split_html
+from .telegram import TelegramBotApi, TelegramError
+
+STOP_CALLBACK = "stop"
+BLOCK_PREFIX = "blk"
+
+
+class MessageSink(Protocol):
+    """What the bridge needs from a client, in the shape a bot can provide."""
+
+    async def send_json(self, frame: dict[str, Any]) -> None: ...
+
+    async def finish(self) -> None: ...
+
+
+def stop_keyboard() -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": "⏹ Stop", "callback_data": STOP_CALLBACK}]]}
+
+
+@dataclass
+class _PendingBlock:
+    block_id: str
+    kind: str
+    options: tuple[str, ...]
+
+
+@dataclass
+class TelegramSink:
+    """Render one bridge run into one edited Telegram message."""
+
+    api: TelegramBotApi
+    chat_id: int
+    message_id: int
+    bubble: WorkBubble
+    on_block_answer: Callable[[str, Any], Awaitable[None]]
+    throttle: float = 0.8
+    clock: Callable[[], float] = time.monotonic
+    blocks: dict[str, _PendingBlock] = field(default_factory=dict)
+    final_text: str = ""
+    failure: str = ""
+    export: dict[str, str] | None = None
+    attachments: list[Path] = field(default_factory=list)
+    _last_flush: float = 0.0
+    _dirty: bool = False
+    _closed: bool = False
+    _counter: int = 0
+
+    # -- callbacks ----------------------------------------------------------
+    def register_block(self, block: dict[str, Any]) -> dict[str, Any] | None:
+        """Build the inline keyboard for one bridge block and remember it."""
+        kind = str(block.get("type") or "")
+        payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
+        block_id = str(block.get("id") or "")
+        if not block_id:
+            return None
+        self._counter += 1
+        key = f"{self._counter:x}"
+        options: tuple[str, ...] = ()
+        rows: list[list[dict[str, str]]] = []
+        if kind == "confirm":
+            confirm = str(payload.get("confirm_label") or "Approve")
+            cancel = str(payload.get("cancel_label") or "Cancel")
+            options = ("approved", "denied")
+            rows.append(
+                [
+                    {"text": confirm[:32], "callback_data": f"{BLOCK_PREFIX}:{key}:0"},
+                    {"text": cancel[:32], "callback_data": f"{BLOCK_PREFIX}:{key}:1"},
+                ]
+            )
+        elif kind == "choice":
+            raw = payload.get("options")
+            values = [str(item) for item in raw] if isinstance(raw, list) else []
+            options = tuple(values)
+            for index, value in enumerate(values[:8]):
+                rows.append([{"text": value[:48], "callback_data": f"{BLOCK_PREFIX}:{key}:{index}"}])
+        elif kind == "question":
+            options = ("answered",)
+        self.blocks[key] = _PendingBlock(block_id, kind, options)
+        return {"inline_keyboard": rows} if rows else None
+
+    def resolve_callback(self, data: str) -> tuple[str, Any] | None:
+        """Turn callback data back into ("stop", None) or ("answer", (id, value))."""
+        if data == STOP_CALLBACK:
+            return ("stop", None)
+        parts = data.split(":")
+        if len(parts) != 3 or parts[0] != BLOCK_PREFIX:
+            return None
+        key, index_text = parts[1], parts[2]
+        pending = self.blocks.pop(key, None)
+        if pending is None:
+            return None
+        if pending.kind == "question":
+            return ("answer", (pending.block_id, index_text))
+        try:
+            option = pending.options[int(index_text)]
+        except (ValueError, IndexError):
+            return None
+        answer: Any = option
+        if pending.kind == "confirm":
+            answer = "approved" if option == "approved" else "denied"
+        return ("answer", (pending.block_id, answer))
+
+    # -- frames -------------------------------------------------------------
+    async def send_json(self, frame: dict[str, Any]) -> None:
+        if not isinstance(frame, dict):
+            return
+        kind = str(frame.get("type") or "")
+        if kind == "message_delta":
+            self.bubble.think("writing")
+            self.bubble.set_final(self.final_text + str(frame.get("content") or ""))
+            self.final_text = self.bubble.final_text
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "message":
+            content = str(frame.get("content") or "")
+            if frame.get("final"):
+                self.final_text = content
+                self.bubble.set_final(content)
+            elif content.strip():
+                self.bubble.note(content.strip()[:200])
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "tool_call":
+            name = str(frame.get("name") or "tool")
+            self.bubble.tool_call(name, _argument_preview(frame.get("arguments")))
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "tool_result":
+            name = str(frame.get("name") or "tool")
+            ok = not frame.get("error_code")
+            self.bubble.tool_result(name, ok=ok)
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind in {"task_progress", "step_done", "file_read", "file_written", "mcp_call", "subagent_spawned",
+                    "subagent_progress", "gui_click", "gui_type", "gui_scroll", "gui_observation"}:
+            summary = str(frame.get("summary") or "").strip()
+            if summary:
+                if kind == "step_done" or frame.get("status") == "succeeded":
+                    self.bubble.step_done()
+                    self.bubble.note(summary, "result")
+                elif frame.get("status") == "failed":
+                    self.bubble.note(summary, "step_failed")
+                else:
+                    self.bubble.note(summary, "note")
+                self._dirty = True
+                await self._maybe_flush()
+            return
+        if kind == "error":
+            message = _error_text(frame)
+            if message:
+                self.failure = message
+                self.bubble.note(message, "step_failed")
+                self._dirty = True
+                await self._maybe_flush()
+            return
+        if kind == "message_failed":
+            message = _error_text(frame.get("error")) or "The run failed."
+            self.failure = message
+            self.bubble.note(message, "step_failed")
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "block":
+            block = frame.get("block") if isinstance(frame.get("block"), dict) else {}
+            markup = self.register_block(block)
+            prompt = _block_prompt(block)
+            if prompt:
+                self.bubble.note(prompt, "note")
+            self._dirty = True
+            await self.flush(force=True, reply_markup=markup)
+            return
+        if kind == "machine_start_requested":
+            self.bubble.note(str(frame.get("message") or "Aira requested a sandbox for this chat."), "note")
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "machine_start_unavailable":
+            self.bubble.note(str(frame.get("message") or "No sandbox base image is configured."), "step_failed")
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        if kind == "export_ready":
+            self.export = {
+                "format": str(frame.get("format") or "markdown"),
+                "document": str(frame.get("document") or ""),
+            }
+            return
+        if kind == "message_cancelled":
+            self.bubble.note("Stopped.", "step_failed")
+            self._dirty = True
+            await self._maybe_flush()
+            return
+        # Frames a Telegram chat has no surface for (terminal bytes, provider
+        # status, catalogs) are acknowledged by doing nothing.
+        return
+
+    # -- flushing -----------------------------------------------------------
+    async def _maybe_flush(self) -> None:
+        if self._closed:
+            return
+        if self.clock() - self._last_flush < self.throttle:
+            return
+        await self.flush()
+
+    async def flush(self, *, force: bool = False, reply_markup: dict[str, Any] | None = None) -> None:
+        if self._closed or (not self._dirty and not force):
+            return
+        text = self.bubble.render_live()
+        self._last_flush = self.clock()
+        self._dirty = False
+        await self._edit(text, reply_markup if reply_markup is not None else stop_keyboard())
+
+    async def _edit(self, text: str, markup: dict[str, Any] | None) -> None:
+        try:
+            await self.api.edit_message_text(self.chat_id, self.message_id, text, reply_markup=markup)
+        except TelegramError as error:
+            if "not modified" in error.description.lower():
+                return
+            # A rejected entity usually means the model emitted HTML-looking
+            # text; retry once as plain text so the answer is never lost.
+            try:
+                await self.api.edit_message_text(
+                    self.chat_id, self.message_id, _plain(text), parse_mode=None, reply_markup=markup
+                )
+            except TelegramError:
+                return
+
+    async def finish(self) -> None:
+        """Settle the bubble into its final form, delivering any long remainder."""
+        if self._closed:
+            return
+        self._closed = True
+        if not self.final_text and self.failure:
+            self.final_text = f"⚠️ {self.failure}"
+            self.bubble.set_final(self.final_text)
+        elif not self.final_text:
+            self.final_text = "Done."
+            self.bubble.set_final(self.final_text)
+        rendered = self.bubble.render_final()
+        chunks = split_html(rendered, MAX_MESSAGE_CHARS)
+        await self._edit(chunks[0], None)
+        for chunk in chunks[1:]:
+            await self._send(chunk)
+        if self.export:
+            await self._deliver_export()
+
+    async def _send(self, text: str) -> None:
+        try:
+            await self.api.send_message(self.chat_id, text)
+        except TelegramError:
+            try:
+                await self.api.send_message(self.chat_id, _plain(text), parse_mode=None)
+            except TelegramError:
+                return
+
+    async def _deliver_export(self) -> None:
+        export = self.export or {}
+        document = export.get("document") or ""
+        if not document:
+            return
+        suffix = {"markdown": ".md", "html": ".html", "json": ".json"}.get(export.get("format", "markdown"), ".md")
+        target = Path(f"/tmp/aira-bot-export-{self.message_id}{suffix}")
+        try:
+            target.write_text(document, encoding="utf-8")
+            await self.api.send_document(self.chat_id, target, caption="Conversation export")
+        except (OSError, TelegramError):
+            return
+        finally:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+
+def _plain(text: str) -> str:
+    """Strip the HTML the bubble added, for the fallback send."""
+    import re
+
+    return re.sub(r"<[^>]+>", "", text)
+
+
+@dataclass
+class RecordingSink(TelegramSink):
+    """A sink that keeps what it would have sent, for the in-app test console."""
+
+    sent: list[str] = field(default_factory=list)
+    bubble_text: str = ""
+
+    @property
+    def messages(self) -> list[str]:
+        return ([self.bubble_text] if self.bubble_text else []) + self.sent
+
+    async def _edit(self, text: str, markup: dict[str, Any] | None) -> None:
+        self.bubble_text = text
+
+    async def _send(self, text: str) -> None:
+        self.sent.append(text)
+
+    async def _deliver_export(self) -> None:
+        return
+
+
+def _argument_preview(arguments: Any, limit: int = 80) -> str:
+    if isinstance(arguments, dict):
+        for key in ("path", "command", "query", "goal", "url", "name", "title"):
+            if key in arguments:
+                value = str(arguments[key])
+                return value if len(value) <= limit else f"{value[: limit - 3]}..."
+        if arguments:
+            first = next(iter(arguments.items()))
+            value = f"{first[0]}={first[1]}"
+            return value if len(value) <= limit else f"{value[: limit - 3]}..."
+        return ""
+    if isinstance(arguments, str) and arguments:
+        return arguments if len(arguments) <= limit else f"{arguments[: limit - 3]}..."
+    return ""
+
+
+def _error_text(frame: Any) -> str:
+    if not isinstance(frame, dict):
+        return str(frame or "")
+    error = frame.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or error.get("code") or "").strip()
+    if isinstance(error, str):
+        return error.strip()
+    return str(frame.get("message") or "").strip()
+
+
+def _block_prompt(block: dict[str, Any]) -> str:
+    payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
+    kind = str(block.get("type") or "")
+    if kind == "progress":
+        return str(payload.get("label") or "")
+    text = str(payload.get("prompt") or payload.get("label") or "").strip()
+    if not text:
+        return ""
+    if kind == "choice" and isinstance(payload.get("options"), list):
+        options = ", ".join(str(item) for item in payload["options"][:8])
+        text = f"{text} ({options})"
+    return text

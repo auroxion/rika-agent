@@ -1,0 +1,497 @@
+"""Behaviour tests for the bot host package.
+
+The host is exercised against a fake Bot API, so these run with no network and
+no Telegram account, and they assert the behaviour rika has on Telegram: an
+owner gate, one edited message per run, a stop button, and commands.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bot_hosts import (
+    BotHost,
+    BotHostManager,
+    BotLogEntry,
+    BotRecord,
+    InMemoryBotStore,
+    RecordingSink,
+    TelegramBotApi,
+    TelegramError,
+    WorkBubble,
+    markdown_to_telegram_html,
+    normalize_owner_ids,
+    normalize_username,
+    redact_for_log,
+    render_help,
+    split_html,
+    validate_token,
+)
+from bot_hosts.models import BotValidationError, mask_token
+from bot_hosts.render import escape_html
+from bot_hosts.sink import TelegramSink, stop_keyboard
+
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class FakeApi:
+    """Stands in for TelegramBotApi and records every call."""
+
+    def __init__(self, updates: list[dict[str, Any]] | None = None) -> None:
+        self.updates = updates or []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._next_message_id = 100
+        self.edits: list[str] = []
+        self.messages: list[str] = []
+
+    async def get_updates(self, *, offset: int | None = None, timeout: int = 25) -> list[dict[str, Any]]:
+        self.calls.append(("getUpdates", {"offset": offset, "timeout": timeout}))
+        if not self.updates:
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
+        batch, self.updates = self.updates, []
+        return batch
+
+    async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("sendMessage", {"chat_id": chat_id, "text": text, **kwargs}))
+        self.messages.append(text)
+        self._next_message_id += 1
+        return {"message_id": self._next_message_id}
+
+    async def edit_message_text(self, chat_id: int, message_id: int, text: str, **kwargs: Any) -> bool:
+        self.calls.append(("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text, **kwargs}))
+        self.edits.append(text)
+        return True
+
+    async def send_chat_action(self, chat_id: int, action: str = "typing") -> None:
+        self.calls.append(("sendChatAction", {"chat_id": chat_id, "action": action}))
+
+    async def answer_callback_query(self, callback_query_id: str, *, text: str | None = None) -> None:
+        self.calls.append(("answerCallbackQuery", {"id": callback_query_id}))
+
+    async def get_file(self, file_id: str) -> Any:
+        raise TelegramError("getFile", "not used in this test")
+
+    async def adownload(self, remote_path: str, *, limit_bytes: int) -> bytes:
+        return b""
+
+    async def send_document(self, chat_id: int, path: Path, *, caption: str | None = None) -> None:
+        self.calls.append(("sendDocument", {"chat_id": chat_id, "caption": caption}))
+
+
+class FakeRunner:
+    def __init__(self) -> None:
+        self.turns: list[tuple[str, str]] = []
+        self.cancelled: list[str] = []
+        self.answers: list[tuple[str, str, Any]] = []
+        self.attachments: list[tuple[str, str]] = []
+        self.reply = "Here is the answer."
+        self.frames: list[dict[str, Any]] = []
+
+    def commands(self) -> list[tuple[str, str, str]]:
+        return [("model", "[model-id]", "Show or switch this chat's provider model.")]
+
+    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> None:
+        self.turns.append((chat_id, text))
+        for frame in self.frames:
+            await sink.send_json(frame)
+        await sink.send_json({"type": "message", "content": self.reply, "final": True, "chat_id": chat_id})
+
+    async def cancel(self, chat_id: str) -> None:
+        self.cancelled.append(chat_id)
+
+    async def answer_block(self, chat_id: str, block_id: str, answer: Any) -> None:
+        self.answers.append((chat_id, block_id, answer))
+
+    async def status(self, *, bot: BotRecord, chat_id: str) -> dict[str, Any]:
+        return {"model": "groq/llama-3.3-70b", "workspace": "/tmp/ws"}
+
+    async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
+        self.attachments.append((chat_id, label))
+        return True
+
+
+def make_record(**overrides: Any) -> BotRecord:
+    values: dict[str, Any] = {
+        "bot_id": "bot-test",
+        "name": "Aira Test",
+        "username": "aira_test_bot",
+        "token_reference": "keyring://aira-desktop/bot-token-bot-test",
+        "agent_name": "Aira",
+        "owner_ids": (42,),
+    }
+    values.update(overrides)
+    return BotRecord(**values)
+
+
+def message_update(text: str, *, sender: int = 42, chat: int = 9001) -> dict[str, Any]:
+    return {
+        "update_id": 1,
+        "message": {
+            "message_id": 5,
+            "date": 0,
+            "text": text,
+            "chat": {"id": chat, "type": "private"},
+            "from": {"id": sender, "is_bot": False, "first_name": "Owner"},
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Records and validation
+# ---------------------------------------------------------------------------
+
+
+def test_record_validation_rules() -> None:
+    assert normalize_username("@aira_test_bot") == "aira_test_bot"
+    assert validate_token("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw") .startswith("123456789:")
+    assert normalize_owner_ids("42, 43") == (42, 43)
+    assert normalize_owner_ids("") == ()
+    with pytest.raises(BotValidationError):
+        normalize_username("no-suffix")
+    with pytest.raises(BotValidationError):
+        validate_token("not-a-token")
+    with pytest.raises(BotValidationError):
+        normalize_owner_ids("abc")
+
+
+def test_token_masking_and_log_redaction() -> None:
+    token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+    masked = mask_token(token)
+    assert "AAHdqTcv" not in masked
+    assert masked.endswith(token[-4:])
+    assert "<bot-token>" in redact_for_log(f"my token is {token}")
+    assert redact_for_log("plain text") == "plain text"
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def test_markdown_is_escaped_and_formatted() -> None:
+    rendered = markdown_to_telegram_html("**bold** and `code <x>` and [link](https://example.com)")
+    assert "<b>bold</b>" in rendered
+    assert "<code>code &lt;x&gt;</code>" in rendered
+    assert '<a href="https://example.com">link</a>' in rendered
+    assert escape_html("<script>") == "&lt;script&gt;"
+
+
+def test_fenced_code_is_preserved_verbatim() -> None:
+    rendered = markdown_to_telegram_html("look:\n```python\nprint('<hi>')\n```")
+    assert "<pre><code class=\"language-python\">print('&lt;hi&gt;')</code></pre>" in rendered
+
+
+def test_split_html_balances_tags() -> None:
+    text = "<b>" + ("word " * 900) + "</b>"
+    chunks = split_html(text, 500)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.count("<b>") == chunk.count("</b>")
+
+
+def test_work_bubble_settles_into_a_work_log() -> None:
+    bubble = WorkBubble(agent_name="Aira")
+    bubble.tool_call("run_shell_command", "ls")
+    bubble.tool_result("run_shell_command", ok=True)
+    live = bubble.render_live()
+    assert "Aira" in live
+    bubble.set_final("Two files.")
+    final = bubble.render_final()
+    assert "[+]" in final
+    assert "Two files." in final
+
+
+def test_help_lists_bot_and_chat_commands() -> None:
+    text = render_help("Aira Test", "Aira", [("model", "[model-id]", "Show the model.")])
+    assert "/start" in text
+    assert "/model [model-id]" in text
+
+
+# ---------------------------------------------------------------------------
+# The HTTP client, against a real local server
+# ---------------------------------------------------------------------------
+
+
+class _Handler(BaseHTTPRequestHandler):
+    routes: dict[str, Any] = {}
+    requests: list[tuple[str, dict[str, Any]]] = []
+
+    def do_POST(self) -> None:  # noqa: N802 - http.server contract
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = {"raw": raw[:80]}
+        method = self.path.rsplit("/", 1)[-1]
+        _Handler.requests.append((method, body))
+        route = _Handler.routes.get(method, {"ok": True, "result": True})
+        if route == 429:
+            payload = {"ok": False, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 0}}
+            status = 429
+        else:
+            payload, status = route, 200
+        encoded = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server contract
+        data = b"x" * 64
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: Any) -> None:
+        return
+
+
+@pytest.fixture()
+def fake_server() -> Any:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    _Handler.requests = []
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def test_client_calls_the_bot_api(fake_server: Any) -> None:
+    _Handler.routes = {"getUpdates": {"ok": True, "result": [{"update_id": 7}]}}
+    api = TelegramBotApi("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+                         base_url=f"http://127.0.0.1:{fake_server.server_port}")
+    updates = asyncio.run(api.get_updates(offset=3, timeout=1))
+    assert updates == [{"update_id": 7}]
+    method, body = _Handler.requests[-1]
+    assert method == "getUpdates"
+    assert body["offset"] == 3
+
+
+def test_client_surfaces_telegram_errors_without_the_token(fake_server: Any) -> None:
+    _Handler.routes = {"sendMessage": {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"}}
+    api = TelegramBotApi("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+                         base_url=f"http://127.0.0.1:{fake_server.server_port}")
+    with pytest.raises(TelegramError) as caught:
+        asyncio.run(api.send_message(1, "hello"))
+    assert "blocked" in str(caught.value)
+    assert "AAHdqTcv" not in str(caught.value)
+
+
+def test_client_retries_once_after_a_rate_limit(fake_server: Any) -> None:
+    _Handler.routes = {"getMe": 429}
+    api = TelegramBotApi("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+                         base_url=f"http://127.0.0.1:{fake_server.server_port}",
+                         sleeper=lambda _seconds: None)
+    _Handler.routes = {"getMe": 429}
+    with pytest.raises(TelegramError) as caught:
+        asyncio.run(api.get_me())
+    assert caught.value.code == 429
+    assert len([call for call in _Handler.requests if call[0] == "getMe"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# The host
+# ---------------------------------------------------------------------------
+
+
+def build_host(record: BotRecord, runner: FakeRunner, api: FakeApi) -> tuple[BotHost, InMemoryBotStore]:
+    store = InMemoryBotStore()
+    store.upsert_bot(record)
+    host = BotHost(record=record, api=api, runner=runner, store=store, throttle=0.0)  # type: ignore[arg-type]
+    return host, store
+
+
+def test_stranger_gets_no_reply() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(), runner, api)
+    asyncio.run(host._dispatch(message_update("hello", sender=999)))
+    assert runner.turns == []
+    assert api.messages == []
+
+
+def test_pairing_mode_reports_the_sender_id() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(owner_ids=()), runner, api)
+    asyncio.run(host._dispatch(message_update("hi", sender=555)))
+    assert runner.turns == []
+    assert any("555" in text for text in api.messages)
+
+
+def test_start_and_status_are_answered_by_the_host() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(), runner, api)
+    asyncio.run(host._dispatch(message_update("/start")))
+    assert runner.turns == []
+    assert any("/help" in text for text in api.messages)
+    asyncio.run(host._dispatch(message_update("/status")))
+    assert any("groq/llama-3.3-70b" in text for text in api.messages)
+
+
+def test_a_message_runs_a_turn_in_one_edited_bubble() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    runner.frames = [
+        {"type": "tool_call", "name": "read_file", "arguments": {"path": "notes.md"}},
+        {"type": "tool_result", "name": "read_file"},
+    ]
+    host, store = build_host(make_record(), runner, api)
+    asyncio.run(host._dispatch(message_update("summarise notes.md")))
+    assert runner.turns == [("bot-bot-test-9001", "summarise notes.md")]
+    assert any("is thinking" in text for text in api.messages)
+    assert api.edits, "the bubble should be edited in place"
+    assert any("Here is the answer." in text for text in api.edits)
+    assert api.calls[1][1].get("reply_markup") == stop_keyboard()
+    logs = store.list_bot_logs("bot-test")
+    assert {entry.direction for entry in logs} == {"in", "out"}
+
+
+def test_stop_button_cancels_the_run() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(), runner, api)
+    sink = TelegramSink(api=api, chat_id=9001, message_id=1, bubble=WorkBubble(), on_block_answer=_noop)
+    host._sinks["bot-bot-test-9001"] = sink
+    callback = {
+        "id": "cb1",
+        "data": "stop",
+        "from": {"id": 42},
+        "message": {"message_id": 1, "chat": {"id": 9001}},
+    }
+    asyncio.run(host._dispatch({"update_id": 2, "callback_query": callback}))
+    assert runner.cancelled == ["bot-bot-test-9001"]
+
+
+def test_a_confirm_block_becomes_buttons_and_reports_the_answer() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(), runner, api)
+    sink = TelegramSink(
+        api=api, chat_id=9001, message_id=1, bubble=WorkBubble(), on_block_answer=host._answer_block("bot-bot-test-9001")
+    )
+    host._sinks["bot-bot-test-9001"] = sink
+    asyncio.run(
+        sink.send_json(
+            {
+                "type": "block",
+                "block": {
+                    "id": "plan-confirm-1",
+                    "type": "confirm",
+                    "payload": {"prompt": "Approve this plan?", "confirm_label": "Approve plan", "cancel_label": "Revise"},
+                },
+            }
+        )
+    )
+    keyboard = api.calls[-1][1]["reply_markup"]
+    assert keyboard["inline_keyboard"][0][0]["text"] == "Approve plan"
+    data = keyboard["inline_keyboard"][0][0]["callback_data"]
+    callback = {"id": "cb2", "data": data, "from": {"id": 42}, "message": {"message_id": 1, "chat": {"id": 9001}}}
+    asyncio.run(host._dispatch({"update_id": 3, "callback_query": callback}))
+    assert runner.answers == [("bot-bot-test-9001", "plan-confirm-1", "approved")]
+
+
+def test_second_message_while_running_is_refused() -> None:
+    runner, api = FakeRunner(), FakeApi()
+    host, _store = build_host(make_record(), runner, api)
+    lock = asyncio.Semaphore(1)
+    lock._value = 0  # type: ignore[attr-defined]
+    host._locks["bot-bot-test-9001"] = lock
+    asyncio.run(host._dispatch(message_update("second")))
+    assert runner.turns == []
+    assert any("already running" in text for text in api.messages)
+
+
+def test_poll_loop_starts_and_reports_status() -> None:
+    runner, api = FakeRunner(), FakeApi(updates=[message_update("hello")])
+    host, _store = build_host(make_record(), runner, api)
+
+    async def scenario() -> None:
+        await host.start()
+        await asyncio.sleep(0.05)
+        await host.stop()
+
+    asyncio.run(scenario())
+    assert runner.turns == [("bot-bot-test-9001", "hello")]
+    assert host.status().state == "stopped"
+
+
+# ---------------------------------------------------------------------------
+# The manager
+# ---------------------------------------------------------------------------
+
+
+def test_manager_starts_enabled_bots_and_reports_missing_tokens() -> None:
+    store = InMemoryBotStore()
+    store.upsert_bot(make_record())
+    store.upsert_bot(make_record(bot_id="bot-off", enabled=False))
+    runner = FakeRunner()
+
+    def resolve(reference: str) -> str:
+        if reference.endswith("bot-off"):
+            raise KeyError(reference)
+        return "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+
+    manager = BotHostManager(store=store, runner=runner, resolve_token=resolve, api_factory=lambda token: FakeApi())
+
+    async def scenario() -> None:
+        await manager.sync()
+        assert set(manager.hosts) == {"bot-test"}
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+    assert manager.status_for("bot-off").state == "stopped"
+    assert manager.status_for("bot-test").state == "stopped"
+
+
+def test_manager_reports_an_unresolvable_token_as_an_error() -> None:
+    store = InMemoryBotStore()
+    store.upsert_bot(make_record())
+
+    def resolve(_reference: str) -> str:
+        raise RuntimeError("keyring unavailable")
+
+    manager = BotHostManager(store=store, runner=FakeRunner(), resolve_token=resolve)
+
+    async def scenario() -> None:
+        await manager.sync()
+
+    asyncio.run(scenario())
+    status = manager.status_for("bot-test")
+    assert status.state == "error"
+    assert "unavailable" in status.last_error
+
+
+def test_test_console_runs_the_real_pipeline_without_sending() -> None:
+    store = InMemoryBotStore()
+    record = make_record()
+    store.upsert_bot(record)
+    runner = FakeRunner()
+    manager = BotHostManager(store=store, runner=runner, resolve_token=lambda _ref: "123456789:token")
+    entries = asyncio.run(manager.test_turn(record, "hello there"))
+    assert runner.turns == [("bot-bot-test-test", "hello there")]
+    assert [entry.direction for entry in entries] == ["in", "out"]
+    assert "Here is the answer." in entries[-1].payload["text"]
+
+
+def test_recording_sink_keeps_the_final_text() -> None:
+    sink = RecordingSink(api=None, chat_id=0, message_id=0, bubble=WorkBubble(), on_block_answer=_noop, throttle=0.0)  # type: ignore[arg-type]
+    asyncio.run(sink.send_json({"type": "message_delta", "content": "partial "}))
+    asyncio.run(sink.send_json({"type": "message", "content": "done", "final": True}))
+    asyncio.run(sink.finish())
+    assert "done" in sink.messages[-1]
+
+
+async def _noop(_block_id: str, _answer: Any) -> None:
+    return None

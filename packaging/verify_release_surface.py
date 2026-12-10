@@ -20,6 +20,7 @@ EXPECTED_RUNTIME_WHEELS = frozenset(
         "activity_journal",
         "agent_loop",
         "background_worker",
+        "bot_hosts",
         "chat_machine_coordinator",
         "command_router",
         "computer_session",

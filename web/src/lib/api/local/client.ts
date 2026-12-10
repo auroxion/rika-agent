@@ -13,7 +13,7 @@ import { looksAgentic } from '../../chat/autoRoute'
 import { appendMemory } from './memory'
 import { retryAgentFlow, runAgentFlow, runFastFlow, cancelAgent, type FlowContext } from './runner'
 import {
-  assertValidBot, clampTelegramText, isPublicHttps, markdownToPlain, maskToken,
+  assertValidBot, clampTelegramText, markdownToPlain, maskToken,
 } from './telegram'
 import { AbortError, latency, now, titleFromPrompt, truncate, uid } from './util'
 
@@ -607,11 +607,16 @@ export function createLocalApiClient(): ApiClient {
           name: input.name.trim(),
           username,
           tokenMasked: maskToken(input.token.trim()),
-          webhookUrl: input.webhookUrl.trim(),
+          transport: 'telegram-polling',
+          agentName: input.agentName?.trim() || 'Aira',
           prompt: input.prompt,
           skillIds: input.skillIds,
-          webhookOk: isPublicHttps(input.webhookUrl.trim()),
+          ownerIds: input.ownerIds ?? [],
+          enabled: true,
+          // The demo client keeps bots in this browser only, so there is no host polling.
+          status: { state: 'stopped', detail: 'Preview only. Connect the desktop app to run this bot.' },
           createdAt: now(),
+          updatedAt: now(),
           stats: { last24h: 0, total: 0 },
         }
         await db.bots.add(bot)
@@ -619,20 +624,27 @@ export function createLocalApiClient(): ApiClient {
       }),
       update: (id, patch) => net(async () => {
         const bot = requireFound(await db.bots.get(id), 'The bot')
-        const merged = { name: bot.name, username: bot.username, webhookUrl: bot.webhookUrl, prompt: bot.prompt, ...patch }
+        const merged = { name: bot.name, username: bot.username, prompt: bot.prompt, ...patch }
         assertValidBot(merged, false)
         const next: Partial<TelegramBot> = {
           name: merged.name.trim(),
           username: merged.username.replace(/^@/, ''),
-          webhookUrl: merged.webhookUrl.trim(),
           prompt: merged.prompt,
+          agentName: patch.agentName ?? bot.agentName,
           skillIds: patch.skillIds ?? bot.skillIds,
-          webhookOk: isPublicHttps(merged.webhookUrl.trim()),
+          ownerIds: patch.ownerIds ?? bot.ownerIds,
+          enabled: patch.enabled ?? bot.enabled,
+          updatedAt: now(),
         }
         if (patch.token) next.tokenMasked = maskToken(patch.token.trim())
         await db.bots.update(id, next)
         return requireFound(await db.bots.get(id), 'The bot')
       }),
+      start: (id) => net(async () => {
+        const bot = requireFound(await db.bots.get(id), 'The bot')
+        throw new ApiError('unsupported', `Polling needs the desktop app. ${bot.name} stays a preview here.`)
+      }),
+      stop: (id) => net(async () => requireFound(await db.bots.get(id), 'The bot')),
       delete: (id) => net(async () => {
         await db.transaction('rw', db.bots, db.botLogs, async () => {
           await db.botLogs.where('botId').equals(id).delete()

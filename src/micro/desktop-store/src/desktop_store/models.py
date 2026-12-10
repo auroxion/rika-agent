@@ -286,3 +286,33 @@ class MessageSearchHit:
     sequence: int
     snippet: str
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class BotRegistrationRecord:
+    """One configured bot. The token itself is never stored, only its reference."""
+
+    bot_id: str
+    name: str
+    username: str
+    transport: str
+    token_reference: str
+    agent_name: str
+    instruction: str
+    skill_ids: tuple[str, ...]
+    owner_ids: tuple[int, ...]
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class BotLogRecord:
+    """One recorded bot exchange, for the in-app bot console."""
+
+    log_id: str
+    bot_id: str
+    direction: str
+    method: str
+    payload: dict[str, Any]
+    at: datetime

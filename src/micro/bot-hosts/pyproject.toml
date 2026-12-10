@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bot-hosts"
+version = "0.1"
+description = "Telegram bot hosts that run Aira's own conversation runtime in a chat app"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Aira Desktop Contributors"}]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8,<9"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

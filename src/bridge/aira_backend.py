@@ -65,8 +65,8 @@ from scheduler import LocalScheduler, ScheduledTask
 from tool_gateway import HostToolGateway, ToolRequest
 from mcp_runtime import McpRuntime, McpClient
 from mcp_bridge import StdioMcpClient
-from desktop_store import ConversationStateRecord, DesktopStore, WorkspaceChangeRecord
-from desktop_store.errors import DesktopStoreError
+from desktop_store import BotRegistrationRecord, ConversationStateRecord, DesktopStore, WorkspaceChangeRecord
+from desktop_store.errors import CredentialBoundaryError, DesktopStoreError, StoreValidationError
 from local_vault import LocalVaultError, VaultSession
 from provider_orchestrator import (
     CATALOG, Capability, ModelSpec, ProviderKind, ProviderOrchestrator, ProviderProfile, ProviderRequest, ToolSpec, UsageCertainty,
@@ -76,6 +76,7 @@ from agent_loop import AgentLoop, StreamRetryPolicy, ToolErrorCode, ToolExecutio
 from prompt_kit import (
     PRIORITY_GOAL,
     PRIORITY_MEMORY,
+    PRIORITY_PERSONA,
     PRIORITY_PLAN,
     PRIORITY_SKILLS,
     PromptProfile,
@@ -93,6 +94,23 @@ from conversation_runtime import ConversationEventType, ConversationRuntime
 from resilience_kit import AiraError, BackoffPolicy, ErrorCode, redact
 from settings_console import SettingsConsole
 from skill_registry import SkillRegistry
+from bot_hosts import (
+    BotHostManager,
+    BotLogEntry,
+    BotRecord,
+    BotStatus,
+    BotValidationError,
+    TelegramBotApi,
+    mask_token,
+    normalize_owner_ids,
+    normalize_username,
+    validate_agent_name,
+    validate_instruction,
+    validate_name,
+    validate_reference,
+    validate_token,
+    validate_transport,
+)
 from workspace_service import WorkspaceService, WorkspaceSelection
 from workspace_service.search import SearchPolicy, search_text_files
 # Container sandbox replaces the QEMU guest. The names below are the same ones the
@@ -605,6 +623,7 @@ class DesktopRuntime:
 
     def __init__(self) -> None:
         self.machine_coordinator = ChatMachineCoordinator()
+        self.bots: BotHostManager | None = None
         self.chats: dict[str, ChatRuntime] = {}
         self.machines: dict[str, ManagedChatMachine] = {}
         self.chat_runs = ChatRunRegistry()
@@ -1430,9 +1449,11 @@ runtime = DesktopRuntime()
 async def _bridge_lifespan(_app: FastAPI):
     """Release app-owned QEMU guests, stop loops, and seal encrypted data on shutdown."""
     runtime.start_scheduler()
+    await _start_bot_hosts()
     try:
         yield
     finally:
+        await _stop_bot_hosts()
         if runtime._scheduler_task is not None:
             runtime._scheduler_task.cancel()
             runtime._scheduler_task = None
@@ -5665,6 +5686,17 @@ def _chat_system_prompt(
                 f"{state.goal}"
             )
         sections.append(PromptSection("conversation_goal", goal_text, PRIORITY_GOAL))
+    transport_instruction = _BOT_INSTRUCTIONS.get(chat.chat_id)
+    if transport_instruction:
+        sections.append(
+            PromptSection(
+                "transport_instruction",
+                "This conversation reaches the user through a chat app, so answers arrive as plain chat "
+                "messages: keep them short, do not use tables, and put any long output in a file.\n"
+                f"The bot's operating instructions:\n{transport_instruction[:4000]}",
+                PRIORITY_PERSONA,
+            )
+        )
     if state is not None and isinstance(state.plan, dict) and state.plan.get("state") == "approved":
         plan_markdown = str(state.plan.get("markdown") or "").strip()
         if plan_markdown:
@@ -8048,6 +8080,571 @@ async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mod
         await queue_background_provider_message(websocket, chat, text)
     else:
         await stream_provider_message(websocket, chat, text)
+
+
+# ---------------------------------------------------------------------------
+# Chat-app bots: Telegram hosts that drive real Aira conversations
+# ---------------------------------------------------------------------------
+#
+# A bot is a transport, not a second agent. Each accepted Telegram message runs
+# through ``handle_message`` against a real conversation, so the same router,
+# provider stream, agent loop, tools, approvals and history apply. The host
+# package (``bot_hosts``) owns the chat-app side; everything below owns Aira's.
+
+#: Per-conversation instructions supplied by the transport that owns the chat.
+_BOT_INSTRUCTIONS: dict[str, str] = {}
+_BOT_TOKEN_KEY_PREFIX = "bot-token-"
+_BOT_CHAT_PREFIX = "bot-"
+_BOT_LOG_LIMIT = 100
+
+
+def _bot_conversation_title(bot: BotRegistrationRecord, text: str) -> str:
+    """A conversation title that names the bot and the opening message."""
+    first_line = " ".join(text.strip().split())[:48] or "new chat"
+    return f"@{bot.username}: {first_line}"
+
+
+def _bot_record(record: BotRegistrationRecord) -> BotRecord:
+    return BotRecord(
+        bot_id=record.bot_id,
+        name=record.name,
+        username=record.username,
+        token_reference=record.token_reference,
+        transport=record.transport,
+        agent_name=record.agent_name,
+        instruction=record.instruction,
+        skill_ids=tuple(record.skill_ids),
+        owner_ids=tuple(record.owner_ids),
+        enabled=record.enabled,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+    )
+
+
+class _BotStoreAdapter:
+    """Adapt the desktop store to the bot-host persistence contract.
+
+    ``bot_hosts`` is transport code and knows nothing about Aira's records, so the
+    bridge translates in both directions: stored records become host records and
+    host log entries become stored log rows.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+
+    def list_bots(self) -> tuple[BotRecord, ...]:
+        return tuple(_bot_record(record) for record in self._store.list_bots())
+
+    def get_bot(self, bot_id: str) -> BotRecord | None:
+        record = self._store.get_bot(bot_id)
+        return _bot_record(record) if record is not None else None
+
+    def upsert_bot(self, record: BotRecord) -> BotRecord:
+        stored = self._store.get_bot(record.bot_id)
+        if stored is None:
+            raise StoreValidationError("bot does not exist")
+        updated = self._store.upsert_bot(
+            BotRegistrationRecord(
+                bot_id=stored.bot_id,
+                name=record.name,
+                username=record.username,
+                token_reference=record.token_reference,
+                transport=record.transport,
+                agent_name=record.agent_name,
+                instruction=record.instruction,
+                skill_ids=tuple(record.skill_ids),
+                owner_ids=tuple(record.owner_ids),
+                enabled=record.enabled,
+                created_at=stored.created_at,
+                updated_at=record.updated_at,
+            )
+        )
+        return _bot_record(updated)
+
+    def delete_bot(self, bot_id: str) -> bool:
+        return self._store.delete_bot(bot_id)
+
+    def append_bot_log(self, entry: BotLogEntry) -> BotLogEntry:
+        stored = self._store.append_bot_log(
+            log_id=entry.log_id,
+            bot_id=entry.bot_id,
+            direction=entry.direction,
+            method=entry.method,
+            payload=dict(entry.payload),
+            at=entry.at,
+        )
+        return _bot_log_entry(stored)
+
+    def list_bot_logs(self, bot_id: str, *, limit: int = 100) -> tuple[BotLogEntry, ...]:
+        return tuple(_bot_log_entry(row) for row in self._store.list_bot_logs(bot_id, limit=limit))
+
+    def count_bot_messages(self, bot_id: str, *, since: Any = None) -> dict[str, int]:
+        return self._store.count_bot_messages(bot_id, since=since)
+
+
+def _bot_log_entry(record: Any) -> BotLogEntry:
+    return BotLogEntry(
+        log_id=record.log_id,
+        bot_id=record.bot_id,
+        direction=record.direction,
+        method=record.method,
+        payload=dict(record.payload),
+        at=record.at,
+    )
+
+
+def _bot_payload(record: BotRegistrationRecord, manager: BotHostManager | None) -> dict[str, Any]:
+    status = manager.status_for(record.bot_id) if manager is not None else BotStatus(bot_id=record.bot_id)
+    stats = runtime.store.count_bot_messages(record.bot_id)
+    return {
+        "id": record.bot_id,
+        "name": record.name,
+        "username": record.username,
+        "tokenMasked": mask_token(record.token_reference.rsplit("/", 1)[-1] if record.token_reference else ""),
+        "transport": record.transport,
+        "agentName": record.agent_name,
+        "prompt": record.instruction,
+        "skillIds": list(record.skill_ids),
+        "ownerIds": list(record.owner_ids),
+        "enabled": record.enabled,
+        "status": _bot_status_payload(status),
+        "stats": stats,
+        "createdAt": record.created_at.isoformat(),
+        "updatedAt": record.updated_at.isoformat(),
+    }
+
+
+def _bot_log_payload(entry: Any) -> dict[str, Any]:
+    return {
+        "id": entry.log_id,
+        "botId": entry.bot_id,
+        "direction": entry.direction,
+        "method": entry.method,
+        "payload": dict(entry.payload),
+        "at": int(entry.at.timestamp() * 1000),
+    }
+
+
+def _store_bot_token(bot_id: str, token: str) -> str:
+    """Store a bot token in the operating-system keyring, returning its reference."""
+    key_name = f"{_BOT_TOKEN_KEY_PREFIX}{bot_id}"
+    try:
+        result = subprocess.run(
+            ["secret-tool", "store", "--label=Aira Desktop bot token", "service", _KEYRING_SERVICE, "key_name", key_name],
+            input=token,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=_host_keyring_environment(),
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AiraError(
+            ErrorCode.AUTHENTICATION,
+            "The operating-system keyring is unavailable, so the bot token was not saved.",
+            "bots",
+            False,
+        ) from error
+    if result.returncode != 0:
+        raise AiraError(ErrorCode.AUTHENTICATION, "The operating-system keyring rejected the bot token.", "bots", False)
+    return f"keyring://{_KEYRING_SERVICE}/{key_name}"
+
+
+def _delete_bot_token(reference: str) -> None:
+    """Best-effort removal of a stored bot token; the database row is the source of truth."""
+    if not reference.startswith(f"keyring://{_KEYRING_SERVICE}/"):
+        return
+    key_name = reference.rsplit("/", 1)[-1]
+    try:
+        subprocess.run(
+            ["secret-tool", "clear", "service", _KEYRING_SERVICE, "key_name", key_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=_host_keyring_environment(),
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+
+
+def _resolve_bot_token(reference: str) -> str:
+    """Resolve a bot token reference for a running host. Never logged."""
+    if reference.startswith("env://"):
+        value = os.environ.get(reference.removeprefix("env://"), "")
+        if value:
+            return value
+    if reference.startswith("keyring://"):
+        service, _, key_name = reference.removeprefix("keyring://").partition("/")
+        if service == _KEYRING_SERVICE and _KEY_NAME_PATTERN.fullmatch(key_name):
+            try:
+                result = subprocess.run(
+                    ["secret-tool", "lookup", "service", service, "key_name", key_name],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    env=_host_keyring_environment(),
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                result = None
+            if result and result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+    raise AiraError(ErrorCode.AUTHENTICATION, "The bot token is unavailable in the local keyring.", "bots", False)
+
+
+class _BotBridgeRunner:
+    """The Aira side of a bot: one real conversation per Telegram chat."""
+
+    def commands(self) -> list[tuple[str, str, str]]:
+        return [(item.name, item.arguments, item.description) for item in command_definitions()]
+
+    async def run_turn(self, *, bot: BotRecord, chat_id: str, text: str, sink: Any) -> None:
+        chat = runtime.chat(chat_id)
+        if bot.instruction:
+            _BOT_INSTRUCTIONS[chat_id] = bot.instruction
+        else:
+            _BOT_INSTRUCTIONS.pop(chat_id, None)
+        self._activate_skills(bot, chat)
+        if runtime.store.get_conversation(chat_id) is None:
+            record = runtime.store.get_bot(bot.bot_id)
+            title = _bot_conversation_title(record, text) if record is not None else f"Bot: {text[:48]}"
+            runtime.store.create_conversation(chat_id, title)
+        await handle_message(sink, chat, text, None)
+
+    def _activate_skills(self, bot: BotRecord, chat: ChatRuntime) -> None:
+        if not bot.skill_ids:
+            return
+        active = {item.skill_id for item in runtime.skills.active(chat.chat_id)}
+        for skill_id in bot.skill_ids:
+            if skill_id in active:
+                continue
+            try:
+                runtime.skills.activate(chat.chat_id, skill_id, chat.workspace_root)
+            except Exception as error:  # noqa: BLE001 - a missing skill must not block a turn
+                _LOG.debug("bot_skill_activation_failed skill=%s error=%s", skill_id, type(error).__name__)
+
+    async def cancel(self, chat_id: str) -> None:
+        cancel_event = runtime.chat_runs.cancel_event(chat_id)
+        if cancel_event is not None:
+            cancel_event.set()
+        runtime.cancel_chat_run(chat_id)
+
+    async def answer_block(self, chat_id: str, block_id: str, answer: Any) -> None:
+        """Answer one live agent block exactly as the desktop client's frame does."""
+        _signal_agent_decision(chat_id, block_id, answer)
+        _pending_blocks.get(chat_id, {}).pop(block_id, None)
+        _close_pending_approval(block_id)
+        text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        if runtime.store.get_conversation(chat_id) is not None:
+            runtime.store.append_message(
+                f"message-{uuid4().hex}", chat_id, "user", f"[block:{block_id}] {text[:2000]}", status="complete"
+            )
+
+    async def status(self, *, bot: BotRecord, chat_id: str) -> dict[str, Any]:
+        chat = runtime.chat(chat_id)
+        selected = _selected_model_option(chat_id)
+        model = f"{selected['provider_id']}/{selected['model_id']}" if selected is not None else "(automatic)"
+        return {
+            "model": model,
+            "workspace": str(chat.workspace_root) if chat.workspace_root is not None else "(sandbox workspace)",
+            "skills": ", ".join(bot.skill_ids) or "none",
+        }
+
+    async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
+        """Attach a downloaded Telegram file to the conversation's next request."""
+        chat = runtime.chat(chat_id)
+        try:
+            content = Path(path).read_bytes()
+        except OSError:
+            return False
+        root = Path(chat.workspace_root) if chat.workspace_root is not None else runtime.data_dir / "uploads" / chat_id
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            target = root / Path(label).name
+            stem, suffix = target.stem, target.suffix
+            counter = 1
+            while target.exists():
+                target = root / f"{stem}-{counter}{suffix}"
+                counter += 1
+            target.write_bytes(content)
+            workspace = _select_workspace_root(root)
+            chat.workspace_root = root
+            snapshot = runtime.workspaces.read_file(workspace, target.name)
+        except (OSError, AiraError) as error:
+            _LOG.debug("bot_attachment_failed error=%s", type(error).__name__)
+            return False
+        chat.pending_attachments.append(
+            PendingAttachment(
+                attachment_id=f"attachment-{uuid4().hex}",
+                workspace=workspace,
+                relative_path=target.name,
+                label=target.name,
+                media_type=snapshot.media_type or media_type,
+                digest=snapshot.digest,
+                size_bytes=len(content),
+                text_content=_text_attachment_content(snapshot),
+            )
+        )
+        return True
+
+
+def _bot_api_factory(token: str) -> TelegramBotApi:
+    """Build a Bot API client, honouring a self-hosted Bot API server when configured."""
+    base = os.environ.get("AIRA_TELEGRAM_API_BASE", "").strip()
+    return TelegramBotApi(token, base_url=base) if base else TelegramBotApi(token)
+
+
+def _ensure_bot_manager() -> BotHostManager:
+    manager = getattr(runtime, "bots", None)
+    if manager is None:
+        manager = BotHostManager(
+            store=_BotStoreAdapter(runtime.store),
+            runner=_BotBridgeRunner(),
+            resolve_token=_resolve_bot_token,
+            api_factory=_bot_api_factory,
+            logger=_LOG,
+        )
+        runtime.bots = manager
+    return manager
+
+
+async def _start_bot_hosts() -> None:
+    """Start every enabled bot once the bridge is serving."""
+    if runtime.locked or not module_enabled("telegram", runtime.backend_config):
+        return
+    try:
+        await _ensure_bot_manager().sync()
+    except Exception as error:  # noqa: BLE001 - bots must never block the bridge
+        _LOG.warning("bot_hosts_start_failed error=%s", type(error).__name__)
+
+
+async def _stop_bot_hosts() -> None:
+    manager = getattr(runtime, "bots", None)
+    if manager is None:
+        return
+    try:
+        await manager.shutdown()
+    except Exception as error:  # noqa: BLE001 - shutdown continues regardless
+        _LOG.warning("bot_hosts_stop_failed error=%s", type(error).__name__)
+
+
+#: The web client speaks camelCase; the store and the host package speak snake_case.
+_BOT_PAYLOAD_ALIASES = {
+    "agentName": "agent_name",
+    "ownerIds": "owner_ids",
+    "skillIds": "skill_ids",
+}
+
+
+def _bot_normalized_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload)
+    for camel, snake in _BOT_PAYLOAD_ALIASES.items():
+        if camel in normalized and snake not in normalized:
+            normalized[snake] = normalized[camel]
+    if "prompt" in normalized and "instruction" not in normalized:
+        normalized["instruction"] = normalized["prompt"]
+    return normalized
+
+
+def _bot_status_payload(status: BotStatus) -> dict[str, Any]:
+    return {
+        "state": status.state,
+        "detail": status.detail,
+        "startedAt": status.started_at.isoformat() if status.started_at else None,
+        "lastUpdateAt": status.last_update_at.isoformat() if status.last_update_at else None,
+        "lastError": status.last_error,
+        "activeRuns": status.active_runs,
+        "messagesIn": status.messages_in,
+        "messagesOut": status.messages_out,
+    }
+
+
+def _bot_from_payload(payload: dict[str, Any], *, existing: BotRegistrationRecord | None = None) -> dict[str, Any]:
+    """Validate a create/update payload into store keyword arguments."""
+    payload = _bot_normalized_payload(payload)
+    try:
+        name = validate_name(str(payload.get("name") if payload.get("name") is not None else (existing.name if existing else "")))
+        raw_username = payload.get("username")
+        username = normalize_username(
+            str(raw_username) if raw_username is not None else (existing.username if existing else "")
+        )
+        agent_name = validate_agent_name(
+            str(payload.get("agent_name") if payload.get("agent_name") is not None else (existing.agent_name if existing else "Aira"))
+        )
+        instruction = validate_instruction(
+            str(payload.get("instruction") if payload.get("instruction") is not None else (existing.instruction if existing else ""))
+        )
+        owner_ids = normalize_owner_ids(
+            payload.get("owner_ids") if payload.get("owner_ids") is not None else (list(existing.owner_ids) if existing else [])
+        )
+        transport = validate_transport(str(payload.get("transport") or (existing.transport if existing else "telegram-polling")))
+    except BotValidationError as error:
+        raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+    skill_ids = payload.get("skill_ids")
+    skills = (
+        [str(item) for item in skill_ids if str(item).strip()]
+        if isinstance(skill_ids, list)
+        else (list(existing.skill_ids) if existing else [])
+    )
+    enabled = bool(payload.get("enabled")) if "enabled" in payload else (existing.enabled if existing else True)
+    return {
+        "name": name,
+        "username": username,
+        "agent_name": agent_name,
+        "instruction": instruction,
+        "owner_ids": owner_ids,
+        "transport": transport,
+        "skill_ids": skills,
+        "enabled": enabled,
+    }
+
+
+@app.get("/api/bots")
+async def list_bots_api() -> dict[str, Any]:
+    """Every configured bot with its live host state and message counts."""
+    manager = getattr(runtime, "bots", None)
+    return {"bots": [_bot_payload(record, manager) for record in runtime.store.list_bots()]}
+
+
+@app.get("/api/bots/{bot_id}")
+async def get_bot_api(bot_id: str) -> dict[str, Any]:
+    record = runtime.store.get_bot(bot_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    return {"bot": _bot_payload(record, getattr(runtime, "bots", None))}
+
+
+@app.post("/api/bots")
+async def create_bot_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Create a bot. The token goes to the OS keyring, never into the database."""
+    body = _bot_normalized_payload(dict(payload or {}))
+    raw_token = body.get("token")
+    reference = body.get("token_reference")
+    fields = _bot_from_payload(body)
+    bot_id = f"bot-{uuid4().hex[:12]}"
+    if isinstance(raw_token, str) and raw_token.strip():
+        try:
+            token = validate_token(raw_token)
+        except BotValidationError as error:
+            raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+        token_reference = await asyncio.to_thread(_store_bot_token, bot_id, token)
+    elif isinstance(reference, str) and reference.strip():
+        try:
+            token_reference = validate_reference(reference)
+        except BotValidationError as error:
+            raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+    else:
+        raise HTTPException(400, detail={"code": "validation", "message": "A bot needs a token from BotFather."})
+    try:
+        record = runtime.store.upsert_bot(bot_id, token_reference=token_reference, **fields)
+    except (CredentialBoundaryError, StoreValidationError, DesktopStoreError) as error:
+        raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+    manager = getattr(runtime, "bots", None)
+    if manager is not None and record.enabled:
+        await manager.start_bot(_bot_record(record))
+    return {"bot": _bot_payload(record, getattr(runtime, "bots", None))}
+
+
+@app.put("/api/bots/{bot_id}")
+async def update_bot_api(bot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    existing = runtime.store.get_bot(bot_id)
+    if existing is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    body = _bot_normalized_payload(dict(payload or {}))
+    fields = _bot_from_payload(body, existing=existing)
+    token_reference = existing.token_reference
+    raw_token = body.get("token")
+    if isinstance(raw_token, str) and raw_token.strip():
+        try:
+            token = validate_token(raw_token)
+        except BotValidationError as error:
+            raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+        token_reference = await asyncio.to_thread(_store_bot_token, bot_id, token)
+    try:
+        record = runtime.store.upsert_bot(bot_id, token_reference=token_reference, **fields)
+    except (CredentialBoundaryError, StoreValidationError, DesktopStoreError) as error:
+        raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+    manager = getattr(runtime, "bots", None)
+    if manager is not None:
+        if record.enabled:
+            await manager.restart_bot(_bot_record(record))
+        else:
+            await manager.stop_bot(record.bot_id)
+    return {"bot": _bot_payload(record, getattr(runtime, "bots", None))}
+
+
+@app.delete("/api/bots/{bot_id}")
+async def delete_bot_api(bot_id: str) -> dict[str, bool]:
+    existing = runtime.store.get_bot(bot_id)
+    if existing is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    manager = getattr(runtime, "bots", None)
+    if manager is not None:
+        await manager.stop_bot(bot_id)
+    deleted = runtime.store.delete_bot(bot_id)
+    await asyncio.to_thread(_delete_bot_token, existing.token_reference)
+    return {"deleted": deleted}
+
+
+@app.get("/api/bots/{bot_id}/logs")
+async def list_bot_logs_api(bot_id: str, limit: int = _BOT_LOG_LIMIT) -> dict[str, Any]:
+    if runtime.store.get_bot(bot_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    entries = runtime.store.list_bot_logs(bot_id, limit=limit)
+    return {"logs": [_bot_log_payload(entry) for entry in entries]}
+
+
+@app.post("/api/bots/{bot_id}/test")
+async def test_bot_api(bot_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run one real turn and return what Telegram would have received."""
+    record = runtime.store.get_bot(bot_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, detail={"code": "validation", "message": "Type a message to test with."})
+    if len(text) > 4096:
+        raise HTTPException(400, detail={"code": "validation", "message": "Telegram messages are limited to 4096 characters."})
+    manager = _ensure_bot_manager()
+    entries = await manager.test_turn(_bot_record(record), text)
+    return {"logs": [_bot_log_payload(entry) for entry in entries]}
+
+
+@app.post("/api/bots/{bot_id}/start")
+async def start_bot_api(bot_id: str) -> dict[str, Any]:
+    record = runtime.store.get_bot(bot_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    if not record.enabled:
+        record = runtime.store.upsert_bot(
+            record.bot_id,
+            token_reference=record.token_reference,
+            name=record.name,
+            username=record.username,
+            transport=record.transport,
+            agent_name=record.agent_name,
+            instruction=record.instruction,
+            skill_ids=record.skill_ids,
+            owner_ids=record.owner_ids,
+            enabled=True,
+        )
+    manager = _ensure_bot_manager()
+    await manager.start_bot(_bot_record(record))
+    return {"bot": _bot_payload(record, manager)}
+
+
+@app.post("/api/bots/{bot_id}/stop")
+async def stop_bot_api(bot_id: str) -> dict[str, Any]:
+    record = runtime.store.get_bot(bot_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    manager = getattr(runtime, "bots", None)
+    if manager is not None:
+        await manager.stop_bot(bot_id)
+    return {"bot": _bot_payload(record, manager)}
 
 
 @app.websocket("/ws")

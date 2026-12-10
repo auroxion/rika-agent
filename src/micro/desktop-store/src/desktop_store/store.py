@@ -34,6 +34,8 @@ from .models import (
     ActivityRecord,
     ApprovalRecord,
     AttachmentRecord,
+    BotLogRecord,
+    BotRegistrationRecord,
     CitationRecord,
     ConversationRecord,
     ConversationStateRecord,
@@ -65,6 +67,9 @@ _CREDENTIAL_VALUE_PATTERN = re.compile(
 )
 _CREDENTIAL_KEY_PATTERN = re.compile(r"(?i)(?:api[_-]?key|secret|password|token|credential)")
 #: Repeated lookups keep one SQL literal so call sites stay inside the line budget.
+_BOT_USERNAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,30}[Bb][Oo][Tt]$")
+_BOT_TOKEN_PATTERN = re.compile(r"\b\d{5,15}:[A-Za-z0-9_-]{30,64}\b")
+_BOT_TRANSPORTS = frozenset({"telegram-polling"})
 _CONVERSATION_EXISTS_SQL = "SELECT 1 FROM conversations WHERE conversation_id = ?"
 _CONVERSATION_STATE_SQL = "SELECT * FROM conversation_state WHERE conversation_id = ?"
 
@@ -744,11 +749,15 @@ class DesktopStore:
 
     @staticmethod
     def _migration_13(connection: sqlite3.Connection, applied_at: str) -> None:
-        """Projects: named groups of conversations with their own instructions and memory (C42).
+        """Projects and chat-app bots.
 
-        The web had a project store of its own, so a project created there was
-        invisible to the runtime and its instructions never reached a run. A
-        project now lives where the agent can read it.
+        Projects: named groups of conversations with their own instructions and
+        memory (C42). The web had a project store of its own, so a project created
+        there was invisible to the runtime and its instructions never reached a
+        run. A project now lives where the agent can read it.
+
+        Bots: a bot row keeps a credential reference and never the token itself,
+        so the database stays free of secrets exactly as the provider profiles do.
         """
         connection.executescript(
             f"""
@@ -774,6 +783,29 @@ class DesktopStore:
             ALTER TABLE conversations ADD COLUMN folder_id TEXT;
             ALTER TABLE conversations ADD COLUMN memory_scope TEXT NOT NULL DEFAULT 'none';
             CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
+            CREATE TABLE IF NOT EXISTS bots (
+                bot_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                username TEXT NOT NULL UNIQUE,
+                transport TEXT NOT NULL CHECK (transport IN ('telegram-polling')),
+                token_reference TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                instruction TEXT NOT NULL DEFAULT '',
+                skill_ids_json TEXT NOT NULL DEFAULT '[]',
+                owner_ids_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bot_logs (
+                log_id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+                direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+                method TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_bot_logs_bot ON bot_logs(bot_id, at);
             INSERT INTO schema_migrations(version, applied_at) VALUES (13, '{applied_at}');
             COMMIT;
             """
@@ -2745,6 +2777,166 @@ class DesktopStore:
             row["name"],
             row["parent_id"],
             _from_text(row["created_at"]) or _now(),
+        )
+
+    # -- bots ---------------------------------------------------------------
+    def upsert_bot(
+        self,
+        bot_id: str,
+        *,
+        name: str,
+        username: str,
+        token_reference: str,
+        transport: str = "telegram-polling",
+        agent_name: str = "Aira",
+        instruction: str = "",
+        skill_ids: Sequence[str] = (),
+        owner_ids: Sequence[int] = (),
+        enabled: bool = True,
+    ) -> BotRegistrationRecord:
+        """Create or update one bot registration, keeping its created_at."""
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        _assert_no_credentials(name, "bot.name")
+        _assert_no_credentials(instruction, "bot.instruction")
+        name = _ensure_non_empty(name, "bot.name", 64)
+        if not _BOT_USERNAME_PATTERN.fullmatch(username or ""):
+            raise StoreValidationError("bot.username must be a Telegram bot username")
+        if transport not in _BOT_TRANSPORTS:
+            raise StoreValidationError("bot.transport is not supported")
+        if not isinstance(token_reference, str) or not token_reference.startswith(("keyring://", "secret://", "env://")):
+            raise CredentialBoundaryError("bot.token_reference must be an external credential reference")
+        if _BOT_TOKEN_PATTERN.search(token_reference):
+            raise CredentialBoundaryError("a raw bot token is not permitted in bot.token_reference")
+        agent_name = _ensure_non_empty(agent_name, "bot.agent_name", 32)
+        if len(instruction) > 4000:
+            raise StoreValidationError("bot.instruction must be at most 4000 characters")
+        skills = tuple(_ensure_identifier(str(item), "skill_id") for item in skill_ids)
+        owners = tuple(int(item) for item in owner_ids)
+        if any(owner <= 0 for owner in owners):
+            raise StoreValidationError("bot.owner_ids must be positive Telegram user ids")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            existing = connection.execute("SELECT created_at FROM bots WHERE bot_id = ?", (bot_id,)).fetchone()
+            created_at = existing["created_at"] if existing is not None else timestamp
+            connection.execute(
+                "INSERT INTO bots(bot_id, name, username, transport, token_reference, agent_name, instruction, "
+                "skill_ids_json, owner_ids_json, enabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(bot_id) DO UPDATE SET name = excluded.name, username = excluded.username, "
+                "transport = excluded.transport, token_reference = excluded.token_reference, "
+                "agent_name = excluded.agent_name, instruction = excluded.instruction, "
+                "skill_ids_json = excluded.skill_ids_json, owner_ids_json = excluded.owner_ids_json, "
+                "enabled = excluded.enabled, updated_at = excluded.updated_at",
+                (
+                    bot_id,
+                    name,
+                    username,
+                    transport,
+                    token_reference,
+                    agent_name,
+                    instruction,
+                    _json(list(skills)),
+                    _json(list(owners)),
+                    1 if enabled else 0,
+                    created_at,
+                    timestamp,
+                ),
+            )
+            row = connection.execute("SELECT * FROM bots WHERE bot_id = ?", (bot_id,)).fetchone()
+        return self._bot_from_row(row)
+
+    def get_bot(self, bot_id: str) -> BotRegistrationRecord | None:
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        with self._lock:
+            row = self._connection.execute("SELECT * FROM bots WHERE bot_id = ?", (bot_id,)).fetchone()
+        return self._bot_from_row(row) if row else None
+
+    def list_bots(self) -> tuple[BotRegistrationRecord, ...]:
+        with self._lock:
+            rows = self._connection.execute("SELECT * FROM bots ORDER BY created_at, bot_id").fetchall()
+        return tuple(self._bot_from_row(row) for row in rows)
+
+    def delete_bot(self, bot_id: str) -> bool:
+        """Remove one bot and its console log; returns whether a row was deleted."""
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        with self.transaction() as connection:
+            connection.execute("DELETE FROM bot_logs WHERE bot_id = ?", (bot_id,))
+            cursor = connection.execute("DELETE FROM bots WHERE bot_id = ?", (bot_id,))
+        return cursor.rowcount > 0
+
+    def append_bot_log(
+        self,
+        log_id: str,
+        bot_id: str,
+        direction: str,
+        method: str,
+        payload: dict[str, Any],
+        at: datetime | None = None,
+    ) -> BotLogRecord:
+        """Record one inbound update or outbound message for a bot."""
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        log_id = _ensure_identifier(log_id or new_identifier("log"), "log_id")
+        if direction not in {"in", "out"}:
+            raise StoreValidationError("bot log direction must be in or out")
+        method = _ensure_non_empty(method, "bot log method", 64)
+        moment = _to_text(at or _now())
+        with self.transaction() as connection:
+            if connection.execute("SELECT 1 FROM bots WHERE bot_id = ?", (bot_id,)).fetchone() is None:
+                raise StoreValidationError("bot does not exist")
+            connection.execute(
+                "INSERT INTO bot_logs(log_id, bot_id, direction, method, payload_json, at) VALUES (?, ?, ?, ?, ?, ?)",
+                (log_id, bot_id, direction, method, _json(dict(payload or {})), moment),
+            )
+        return BotLogRecord(log_id, bot_id, direction, method, dict(payload or {}), _from_text(moment) or _now())
+
+    def list_bot_logs(self, bot_id: str, *, limit: int = 100) -> tuple[BotLogRecord, ...]:
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        capped = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM bot_logs WHERE bot_id = ? ORDER BY at DESC, log_id DESC LIMIT ?", (bot_id, capped)
+            ).fetchall()
+        return tuple(self._bot_log_from_row(row) for row in reversed(rows))
+
+    def count_bot_messages(self, bot_id: str, *, since: datetime | None = None) -> dict[str, int]:
+        """Inbound message counts for one bot, used by the bot list."""
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        with self._lock:
+            total = self._connection.execute(
+                "SELECT COUNT(*) AS count FROM bot_logs WHERE bot_id = ? AND direction = 'in'", (bot_id,)
+            ).fetchone()
+            recent = self._connection.execute(
+                "SELECT COUNT(*) AS count FROM bot_logs WHERE bot_id = ? AND direction = 'in' AND at >= ?",
+                (bot_id, _to_text(since or (_now() - timedelta(hours=24)))),
+            ).fetchone()
+        return {"last24h": int(recent["count"] if recent else 0), "total": int(total["count"] if total else 0)}
+
+    @staticmethod
+    def _bot_from_row(row: sqlite3.Row) -> BotRegistrationRecord:
+        return BotRegistrationRecord(
+            row["bot_id"],
+            row["name"],
+            row["username"],
+            row["transport"],
+            row["token_reference"],
+            row["agent_name"],
+            row["instruction"],
+            tuple(_decode(row["skill_ids_json"])),
+            tuple(int(item) for item in _decode(row["owner_ids_json"])),
+            bool(row["enabled"]),
+            _from_text(row["created_at"]) or _now(),
+            _from_text(row["updated_at"]) or _now(),
+        )
+
+    @staticmethod
+    def _bot_log_from_row(row: sqlite3.Row) -> BotLogRecord:
+        return BotLogRecord(
+            row["log_id"],
+            row["bot_id"],
+            row["direction"],
+            row["method"],
+            _decode(row["payload_json"]),
+            _from_text(row["at"]) or _now(),
         )
 
     @staticmethod

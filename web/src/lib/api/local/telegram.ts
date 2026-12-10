@@ -12,8 +12,26 @@ export interface BotFieldInput {
   name: string
   username: string
   token?: string
-  webhookUrl: string
   prompt: string
+  /** Telegram user ids allowed to talk to the bot. Empty means setup mode. */
+  ownerIds?: string[]
+}
+
+/** Telegram user ids are positive integers. */
+export function parseOwnerIds(raw: string): { ids: number[]; invalid: string[] } {
+  const ids: number[] = []
+  const invalid: string[] = []
+  for (const part of raw.split(/[\s,]+/)) {
+    const value = part.trim()
+    if (!value) continue
+    if (!/^\d{4,20}$/.test(value)) {
+      invalid.push(value)
+      continue
+    }
+    const id = Number(value)
+    if (!ids.includes(id)) ids.push(id)
+  }
+  return { ids, invalid }
 }
 
 export function validateBotFields(input: BotFieldInput, requireToken: boolean): Record<string, string> {
@@ -28,24 +46,8 @@ export function validateBotFields(input: BotFieldInput, requireToken: boolean): 
       errors.token = 'Paste the token from BotFather. It looks like 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.'
     }
   }
-  if (input.webhookUrl.trim()) {
-    if (!isPublicHttps(input.webhookUrl.trim())) errors.webhookUrl = 'Telegram only delivers to public HTTPS URLs.'
-  }
   if (input.prompt.length > 4000) errors.prompt = 'Keep the prompt under 4,000 characters.'
   return errors
-}
-
-export function isPublicHttps(raw: string): boolean {
-  try {
-    const url = new URL(raw)
-    if (url.protocol !== 'https:') return false
-    const host = url.hostname
-    if (host === 'localhost' || !host.includes('.')) return false
-    if (/^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false
-    return true
-  } catch {
-    return false
-  }
 }
 
 export function assertValidBot(input: BotFieldInput, requireToken: boolean): void {

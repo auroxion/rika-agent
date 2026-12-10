@@ -15,6 +15,8 @@ interface BotsState {
   update: (id: string, patch: Parameters<typeof api.bots.update>[1]) => Promise<TelegramBot>
   remove: (id: string) => Promise<void>
   sendTest: (botId: string, text: string) => Promise<void>
+  start: (botId: string) => Promise<void>
+  stop: (botId: string) => Promise<void>
 }
 
 export const useBots = create<BotsState>((set, get) => ({
@@ -50,6 +52,14 @@ export const useBots = create<BotsState>((set, get) => ({
       const { [id]: _removed, ...logs } = s.logs
       return { bots: s.bots.filter((b) => b.id !== id), logs }
     })
+  },
+  start: async (botId) => {
+    const bot = await api.bots.start(botId)
+    set((s) => ({ bots: s.bots.map((b) => (b.id === botId ? { ...b, ...bot, stats: b.stats } : b)) }))
+  },
+  stop: async (botId) => {
+    const bot = await api.bots.stop(botId)
+    set((s) => ({ bots: s.bots.map((b) => (b.id === botId ? { ...b, ...bot, stats: b.stats } : b)) }))
   },
   sendTest: async (botId, text) => {
     const added = await api.bots.sendTest(botId, text)

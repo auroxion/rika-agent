@@ -314,9 +314,12 @@ release stable, the project still needs:
   lives under the ignored `.work/` directory and is not present in public
   checkouts.
 
-The Telegram transport is not an implemented release feature. Features
-described above may also be incomplete or backend-dependent; consult the issue
-tracker and release notes before relying on a particular workflow.
+Chat-app bots run on the same Aira runtime as the desktop window: a Telegram bot
+conversation drives the same router, provider stream, agent loop, tools and
+approvals, and is stored as a normal Aira conversation. See `docs/bots.md`.
+
+Features described above may also be incomplete or backend-dependent; consult
+the issue tracker and release notes before relying on a particular workflow.
 
 Contributions, bug reports, and focused technical feedback are welcome. Please
 include your Linux distribution, Python version, container engine and version,

@@ -126,16 +126,35 @@ export interface Skill {
   format: SkillFormat
 }
 
+/** Live state of the host that is polling Telegram for one bot. */
+export interface BotStatus {
+  state: 'stopped' | 'polling' | 'error' | string
+  detail?: string | null
+  startedAt?: string | null
+  lastUpdateAt?: string | null
+  lastError?: string | null
+  activeRuns?: number
+  messagesIn?: number
+  messagesOut?: number
+}
+
 export interface TelegramBot {
   id: string
   name: string
   username: string
   tokenMasked: string
-  webhookUrl: string
+  /** How updates arrive. Aira ships Telegram long polling. */
+  transport: string
+  /** The agent the bot speaks as inside its conversations. */
+  agentName: string
   prompt: string
   skillIds: string[]
-  webhookOk: boolean
+  /** Telegram user ids allowed to talk to the bot. Empty means setup mode. */
+  ownerIds: string[]
+  enabled: boolean
+  status: BotStatus
   createdAt: number
+  updatedAt: number
   stats: { last24h: number; total: number }
 }
 
@@ -236,7 +255,8 @@ export interface NewTelegramBotInput {
   name: string
   username: string
   token: string
-  webhookUrl: string
+  agentName?: string
   prompt: string
   skillIds: string[]
+  ownerIds?: string[]
 }

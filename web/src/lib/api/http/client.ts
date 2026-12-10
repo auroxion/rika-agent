@@ -1,5 +1,8 @@
 import { ApiError, type ApiClient } from '../client'
-import type { AgentEvent, Chat, MemoryScope, Message, Mode, NewChatInput, NewSkillInput, Project, SearchHit, Skill, SkillFormat, StreamOptions } from '../types'
+import type {
+  AgentEvent, BotLog, Chat, MemoryScope, Message, Mode, NewChatInput, NewSkillInput, NewTelegramBotInput, Project,
+  SearchHit, Skill, SkillFormat, StreamOptions, TelegramBot,
+} from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
 import { registerSocket } from '../../bridge/blocks'
@@ -46,6 +49,41 @@ interface ConversationList {
 interface MessagePage {
   messages: BridgeMessage[]
   page: { after_sequence: number; next_sequence: number; has_more: boolean }
+}
+
+interface BridgeBot {
+  id: string
+  name: string
+  username: string
+  tokenMasked: string
+  transport: string
+  agentName: string
+  prompt: string
+  skillIds: string[]
+  ownerIds: string[]
+  enabled: boolean
+  status: {
+    state: string
+    detail?: string | null
+    startedAt?: string | null
+    lastUpdateAt?: string | null
+    lastError?: string | null
+    activeRuns?: number
+    messagesIn?: number
+    messagesOut?: number
+  }
+  stats: { last24h: number; total: number }
+  createdAt: string
+  updatedAt: string
+}
+
+interface BridgeBotLog {
+  id: string
+  botId: string
+  direction: 'in' | 'out'
+  method: string
+  payload: unknown
+  at: number
 }
 
 function time(value: string | undefined): number {
@@ -95,6 +133,30 @@ function toSkill(record: BridgeSkill): Skill {
 async function projectList(config: BridgeConfig): Promise<BridgeProject[]> {
   const body = await bridgeFetch<{ projects: BridgeProject[] }>(config, '/api/projects')
   return body.projects ?? []
+}
+
+/** Bridge bot records carry ISO timestamps; the UI works in epoch milliseconds. */
+function toBot(record: BridgeBot): TelegramBot {
+  return {
+    id: record.id,
+    name: record.name,
+    username: record.username,
+    tokenMasked: record.tokenMasked,
+    transport: record.transport,
+    agentName: record.agentName,
+    prompt: record.prompt,
+    skillIds: record.skillIds ?? [],
+    ownerIds: record.ownerIds ?? [],
+    enabled: record.enabled,
+    status: { ...record.status, state: record.status?.state ?? 'stopped' },
+    createdAt: time(record.createdAt),
+    updatedAt: time(record.updatedAt),
+    stats: record.stats ?? { last24h: 0, total: 0 },
+  }
+}
+
+function toBotLog(record: BridgeBotLog): BotLog {
+  return { id: record.id, botId: record.botId, direction: record.direction, method: record.method, payload: record.payload, at: record.at }
 }
 
 function toChat(record: BridgeConversation): Chat {
@@ -494,7 +556,70 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         await bridgeFetch<unknown>(config, `/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
       },
     },
-    bots: fallback.bots,
+    bots: {
+      list: async () => {
+        const body = await bridgeFetch<{ bots: BridgeBot[] }>(config, '/api/bots')
+        return body.bots.map(toBot)
+      },
+      get: async (id: string) => {
+        try {
+          const body = await bridgeFetch<{ bot: BridgeBot }>(config, `/api/bots/${encodeURIComponent(id)}`)
+          return toBot(body.bot)
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'not_found') return null
+          throw error
+        }
+      },
+      createTelegram: async (input: NewTelegramBotInput) => {
+        const body = await bridgeFetch<{ bot: BridgeBot }>(config, '/api/bots', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: input.name,
+            username: input.username,
+            token: input.token,
+            agentName: input.agentName,
+            prompt: input.prompt,
+            skillIds: input.skillIds,
+            ownerIds: input.ownerIds ?? [],
+          }),
+        })
+        return toBot(body.bot)
+      },
+      update: async (id: string, patch) => {
+        const body = await bridgeFetch<{ bot: BridgeBot }>(config, `/api/bots/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        })
+        return toBot(body.bot)
+      },
+      start: async (id: string) => {
+        const body = await bridgeFetch<{ bot: BridgeBot }>(config, `/api/bots/${encodeURIComponent(id)}/start`, {
+          method: 'POST',
+        })
+        return toBot(body.bot)
+      },
+      stop: async (id: string) => {
+        const body = await bridgeFetch<{ bot: BridgeBot }>(config, `/api/bots/${encodeURIComponent(id)}/stop`, {
+          method: 'POST',
+        })
+        return toBot(body.bot)
+      },
+      delete: async (id: string) => {
+        await bridgeFetch<unknown>(config, `/api/bots/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      },
+      sendTest: async (botId: string, text: string) => {
+        const body = await bridgeFetch<{ logs: BridgeBotLog[] }>(
+          config,
+          `/api/bots/${encodeURIComponent(botId)}/test`,
+          { method: 'POST', body: JSON.stringify({ text }) },
+        )
+        return body.logs.map(toBotLog)
+      },
+      logs: async (botId: string) => {
+        const body = await bridgeFetch<{ logs: BridgeBotLog[] }>(config, `/api/bots/${encodeURIComponent(botId)}/logs`)
+        return body.logs.map(toBotLog)
+      },
+    },
     search: {
       // The bridge keeps an FTS index over every message, which is the only thing
       // that knows what was said in a chat this tab never loaded. Titles are

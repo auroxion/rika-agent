@@ -1,0 +1,132 @@
+# Chat-app bots
+
+A bot is a second way into the same Aira. A Telegram message runs through the
+desktop bridge's normal `handle_message` path, so the same router, provider
+stream, agent loop, tools, approvals and conversation history apply. The bot is a
+transport, not a second agent: nothing about the answer changes because it was
+typed in Telegram instead of the desktop window.
+
+```
+Telegram  ──long poll──▶  bot_hosts.BotHost  ──sink.send_json──▶  bridge handle_message
+   ▲                                                                      │
+   └──────────── one edited message (LiveBubble frames) ◀──────────────────┘
+```
+
+## What a conversation looks like
+
+Each Telegram chat maps to one Aira conversation with the id
+`bot-<bot id>-<telegram chat id>`, titled `@<bot>: <first line of the message>`.
+It shows up in the desktop chat list like any other chat, with the full
+transcript, artifacts and approvals.
+
+One message per turn is sent and then edited in place:
+
+- `<agent> is thinking…` with a `⏹ Stop` button, sent as soon as the update
+  arrives, followed by the `typing` chat action.
+- Work-log lines (tool calls, tool results, steps, notes) are appended under a
+  spinner while the run is in flight. Edits are throttled to one every 800 ms so
+  Telegram's rate limit is never the reason a turn stalls.
+- The final answer replaces the bubble, chunked at 4000 characters on paragraph
+  boundaries when it is long, with Markdown rendered as Telegram HTML.
+- Approvals and choices arrive as inline keyboards. A `confirm` block becomes
+  Approve/Cancel, a `choice` block becomes one button per option, and a question
+  block is answered by the next text message in that chat.
+- `/stop` or the Stop button cancels the running turn.
+
+Up to two turns run at once per chat; a third message gets "Another task is
+already running. Please wait."
+
+## Owner gate
+
+A bot with no owner ids is in setup mode: it answers every sender with their
+Telegram user id and nothing else, so the owner can copy it into the app. Once
+owner ids are saved, anyone else is ignored silently, including button presses.
+That is the same rule the Telegram bot in rika used: a stranger learns nothing
+about the bot.
+
+## Commands
+
+| Command | Handled by | What it does |
+| --- | --- | --- |
+| `/start`, `/help` | the host | Bot name, agent name and the command list |
+| `/status` | the host | Host state, owner ids, runs, message counts, last error, current model |
+| `/whoami` | the host | Your Telegram user id |
+| `/stop` | the host | Cancels the running turn |
+| every other `/command` | Aira's command router | Exactly what the desktop composer does: `/agent`, `/plan`, `/model`, `/skills`, `/shell` and the rest |
+
+## Transports
+
+`telegram-polling` is the shipped transport: `getUpdates` long polling with a
+25 second timeout, no inbound network port, no public HTTPS URL and no webhook
+registration. A self-hosted Bot API server can be pointed at with
+`AIRA_TELEGRAM_API_BASE`.
+
+Webhooks are deliberately absent. A desktop app cannot receive one without a
+public endpoint, and polling keeps the bot working behind NAT with no
+configuration.
+
+## Tokens
+
+The BotFather token is written to the operating-system keyring under
+`keyring://aira-desktop/bot-token-<bot id>`. The database stores that reference
+and nothing else, and the store rejects a raw token. The app only ever shows the
+masked form. Deleting a bot removes the keyring entry; revoke the token with
+BotFather as well if you are done with it.
+
+## Persistence
+
+Two tables, schema version 13 of the desktop store:
+
+- `bots` — name, username, token reference, transport, agent name, instruction,
+  skill ids, owner ids, enabled flag, timestamps.
+- `bot_logs` — one row per inbound update and outbound message, capped at 500
+  rows per read in the app's traffic panel.
+
+## HTTP surface
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/bots` | Every bot with live host state and message counts |
+| `POST` | `/api/bots` | Create a bot; the token goes straight to the keyring |
+| `GET` | `/api/bots/{id}` | One bot |
+| `PUT` | `/api/bots/{id}` | Update; restarts the host when it is enabled |
+| `DELETE` | `/api/bots/{id}` | Stop, delete, drop the keyring entry |
+| `GET` | `/api/bots/{id}/logs` | Recent traffic |
+| `POST` | `/api/bots/{id}/test` | Run one real turn, return what Telegram would have received |
+| `POST` | `/api/bots/{id}/start` | Start polling (enables the bot) |
+| `POST` | `/api/bots/{id}/stop` | Stop polling, keep the bot |
+
+The test console sends nothing to Telegram and does not count against the bot's
+message stats. It runs the real pipeline, which is the point: you see the actual
+answer before the bot is reachable.
+
+## Parity with rika's Telegram bot
+
+| rika on Telegram | Aira bots |
+| --- | --- |
+| `getUpdates` long polling | Same, 25 s timeout, no webhook |
+| Owner gate on the sender id, silent for strangers | Same, plus setup mode that reports the sender's id |
+| One "thinking" message edited in place | Same, plus the full work log under the spinner |
+| Braille spinner, 800 ms edit throttle | Same |
+| Stop button on the thinking message | Same, inline keyboard |
+| `/start` `/help` `/status` `/stop` | Same, plus `/whoami` |
+| Rika's own admin commands (`/providers`, `/addkey`, `/reload`, `/memory` …) | Aira's own command router (`/model`, `/skills`, `/plan`, `/agent` …) |
+| 4000-character chunking, HTML parse mode | Same |
+| Per-user concurrency limit | Two turns per chat |
+| Photos to vision, text documents inlined | Same: photos become image attachments, text files are inlined up to 8000 characters |
+| Retry countdown with Stop / Retry now | Aira's provider retry policy runs inside the same bubble, so a retry is visible as another log line rather than a separate message |
+| Rika's agent loop with `end_thinking` | Aira's own agent loop, tools and approvals |
+| Rika's config, memory and provider stack | Aira's: same conversations, skills, tools and provider profiles as the desktop window |
+
+The last three rows are the point of the port. The Telegram behaviour is
+reproduced, but the engine underneath is Aira's, so a bot conversation has the
+same memory, skills, approvals and tool access as a desktop chat.
+
+## Not in this release
+
+- Voice notes (the bot says so instead of staying silent).
+- Group chats: a bot answers its owner in a group, but the conversation is keyed
+  per chat, not per sender.
+- A second transport. Records carry a `transport` field validated against
+  `SUPPORTED_TRANSPORTS` in `bot_hosts.models`, so a webhook or Slack host would
+  be a new module plus one entry there, not a change to the runtime path.
