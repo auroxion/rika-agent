@@ -1203,15 +1203,15 @@ class DesktopRuntime:
         preview_refresh_ms = self._setting_value("computer.preview_refresh_ms", 200)
         artifact_limit = self._setting_value("artifacts.max_file_bytes", None)
         if not isinstance(memory_mb, int) or isinstance(memory_mb, bool) or not 256 <= memory_mb <= 65_536:
-            raise AiraError(ErrorCode.VALIDATION, "VM memory setting is invalid.", "computer", False)
+            raise AiraError(ErrorCode.VALIDATION, "The sandbox memory setting is invalid.", "computer", False)
         if not isinstance(cpu_cores, int) or isinstance(cpu_cores, bool) or not 1 <= cpu_cores <= 64:
-            raise AiraError(ErrorCode.VALIDATION, "VM CPU setting is invalid.", "computer", False)
+            raise AiraError(ErrorCode.VALIDATION, "The sandbox CPU setting is invalid.", "computer", False)
         if kvm_mode not in {"auto", "disabled"}:
-            raise AiraError(ErrorCode.VALIDATION, "VM acceleration setting is invalid.", "computer", False)
+            raise AiraError(ErrorCode.VALIDATION, "The sandbox acceleration setting is invalid.", "computer", False)
         if not isinstance(internet, bool):
-            raise AiraError(ErrorCode.VALIDATION, "VM internet setting is invalid.", "computer", False)
+            raise AiraError(ErrorCode.VALIDATION, "The sandbox network setting is invalid.", "computer", False)
         if not isinstance(preview_refresh_ms, int) or not 100 <= preview_refresh_ms <= 5_000:
-            raise AiraError(ErrorCode.VALIDATION, "VM preview setting is invalid.", "computer", False)
+            raise AiraError(ErrorCode.VALIDATION, "The sandbox preview setting is invalid.", "computer", False)
         if artifact_limit is not None and (not isinstance(artifact_limit, int) or isinstance(artifact_limit, bool) or not 1_024 <= artifact_limit <= 256 * 1024 * 1024):
             raise AiraError(ErrorCode.VALIDATION, "Artifact size setting is invalid.", "computer", False)
         _debug(
@@ -1267,6 +1267,7 @@ class DesktopRuntime:
             "base_image_configured": bool(sandbox_image),
             "sandbox_image": sandbox_image,
             "legacy_base_image_ignored": self._legacy_base_image_ignored(),
+            "restore_note": getattr(getattr(managed, "vm", None), "restore_note", None) if managed else None,
             "machine_running": running,
             "machine_id": managed.machine_id if running and managed is not None else None,
             "effective_configuration": {
