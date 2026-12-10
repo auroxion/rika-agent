@@ -15,6 +15,7 @@ import { ModelsSection } from '../components/settings/ModelsSection'
 import { PromptsSection } from '../components/settings/PromptsSection'
 import { ProvidersSection } from '../components/settings/ProvidersSection'
 import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
+import { BridgeDataSection } from '../components/settings/BridgeDataSection'
 import { BridgeMcpSection } from '../components/settings/BridgeMcpSection'
 import { BridgeMemorySection } from '../components/settings/BridgeMemorySection'
 import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
@@ -86,7 +87,7 @@ const GROUPS: Group[] = [
     entries: [
       { id: 'memory', label: 'Memory', icon: 'folder', element: bridgeConfig() ? BridgeMemorySection : MemorySection },
       { id: 'skills', label: 'Skills', icon: 'bolt', element: SkillsSection },
-      { id: 'data', label: 'Data control', icon: 'download', element: DataSection },
+      { id: 'data', label: 'Data control', icon: 'download', element: bridgeConfig() ? BridgeDataSection : DataSection },
     ],
   },
   {
