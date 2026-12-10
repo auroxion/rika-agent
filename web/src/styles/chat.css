@@ -710,3 +710,11 @@
 .prose { font-size: calc(16px * var(--density)); }
 .bubble { font-size: calc(16px * var(--density)); }
 .msg-assistant { gap: calc(14px * var(--density)); }
+
+/* The chat machine: a frame of the guest's display and its snapshots. */
+.machine-preview { display: grid; gap: 8px; }
+.machine-preview img { width: 100%; height: auto; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface-2); }
+.machine-snapshots { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.machine-snapshots li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.machine-create { display: flex; gap: 8px; align-items: center; }
+.machine-create .input { flex: 1; min-width: 0; }
