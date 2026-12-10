@@ -3942,6 +3942,67 @@ async def attach_file_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail=detail) from error
 
 
+@app.post("/api/attachments/upload")
+async def upload_attachment_api(payload: dict[str, Any]) -> dict[str, Any]:
+    """Attach bytes a browser client has, since it has no host path to point at.
+
+    The path route reads a file the user picked on this machine. A web client only
+    holds the bytes, so they are written into the chat workspace and attached
+    exactly like a picked file, including the same 2 MB ceiling.
+    """
+    chat = _chat_from_attachment_payload(payload)
+    filename = payload.get("filename")
+    encoded = payload.get("data_base64")
+    if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
+        raise HTTPException(400, detail={"code": "validation", "message": "An attachment needs a file name."})
+    name = Path(filename.strip()).name
+    if name in {"", ".", ".."} or "/" in name or "\\" in name:
+        raise HTTPException(400, detail={"code": "validation", "message": "That attachment name is not allowed."})
+    if not isinstance(encoded, str) or not encoded:
+        raise HTTPException(400, detail={"code": "validation", "message": "The attachment content is missing."})
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except ValueError as error:
+        # binascii.Error, raised for bad base64, is a ValueError subclass.
+        raise HTTPException(400, detail={"code": "validation", "message": "The attachment content is not valid base64."}) from error
+    if len(content) > 2 * 1024 * 1024:
+        raise HTTPException(400, detail={"code": "validation", "message": "Attachments must be at most 2 MB."})
+    if chat.workspace_root is not None:
+        root = Path(chat.workspace_root)
+    else:
+        root = runtime.data_dir / "uploads" / chat.chat_id
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        target = root / name
+        stem, suffix = target.stem, target.suffix
+        counter = 1
+        while target.exists():
+            target = root / f"{stem}-{counter}{suffix}"
+            counter += 1
+        target.write_bytes(content)
+        workspace = _select_workspace_root(root)
+        chat.workspace_root = root
+        snapshot = runtime.workspaces.read_file(workspace, target.name)
+    except (OSError, AiraError) as error:
+        detail = error.public_payload() if isinstance(error, AiraError) else {
+            "code": "storage",
+            "message": "The attachment could not be stored.",
+        }
+        raise HTTPException(400, detail=detail) from error
+    item = PendingAttachment(
+        attachment_id=f"attachment-{uuid4().hex}",
+        workspace=workspace,
+        relative_path=target.name,
+        label=target.name,
+        media_type=snapshot.media_type,
+        digest=snapshot.digest,
+        size_bytes=len(content),
+        text_content=_text_attachment_content(snapshot),
+    )
+    chat.pending_attachments.append(item)
+    return {"attachment": _attachment_payload(item), "converted_with": None}
+
+
 @app.post("/api/attachments/directory")
 async def attach_directory_api(payload: dict[str, Any]) -> dict[str, Any]:
     chat = _chat_from_attachment_payload(payload)
