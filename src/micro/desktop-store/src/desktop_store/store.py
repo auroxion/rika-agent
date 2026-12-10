@@ -110,6 +110,21 @@ def _restrict_owner_permissions(path: Path, mode: int) -> None:
         raise StoreIntegrityError("could not secure local Aira data permissions") from exc
 
 
+def _add_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    """Add a column only when it is missing.
+
+    A migration interrupted between its ``ALTER TABLE`` and its version row
+    leaves a database that has the column but not the version. Re-running the
+    plain statement then fails with "duplicate column name" and the store never
+    opens again, which is a boot failure for a user, not a test artifact. Every
+    column a migration adds goes through here, so a half-applied step is simply
+    finished on the next open.
+    """
+    present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if column not in present:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def _ensure_identifier(value: str, field: str) -> str:
     if not _ID_PATTERN.fullmatch(value):
         raise StoreValidationError(f"{field} must be 1-128 normalized identifier characters")
@@ -744,10 +759,10 @@ class DesktopStore:
         bridge records it on the assistant message and the message is the answer
         from then on.
         """
+        _add_column(connection, "messages", "model", "TEXT")
         connection.executescript(
             f"""
             BEGIN IMMEDIATE;
-            ALTER TABLE messages ADD COLUMN model TEXT;
             INSERT INTO schema_migrations(version, applied_at) VALUES (15, '{applied_at}');
             COMMIT;
             """
@@ -762,8 +777,10 @@ class DesktopStore:
         user had one. A preset lives in the store now and a conversation can point
         at one, which is what makes the choice mean something.
         """
+        _add_column(connection, "conversations", "prompt_id", "TEXT")
         connection.executescript(
             f"""
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS prompt_presets (
                 prompt_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -771,8 +788,8 @@ class DesktopStore:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
-            ALTER TABLE conversations ADD COLUMN prompt_id TEXT;
             INSERT INTO schema_migrations(version, applied_at) VALUES (14, '{applied_at}');
+            COMMIT;
             """
         )
 
@@ -808,6 +825,12 @@ class DesktopStore:
         Bots: a bot row keeps a credential reference and never the token itself,
         so the database stays free of secrets exactly as the provider profiles do.
         """
+        for column, definition in (
+            ("project_id", "TEXT"),
+            ("folder_id", "TEXT"),
+            ("memory_scope", "TEXT NOT NULL DEFAULT 'none'"),
+        ):
+            _add_column(connection, "conversations", column, definition)
         connection.executescript(
             f"""
             BEGIN IMMEDIATE;
@@ -828,9 +851,6 @@ class DesktopStore:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_project_folders_project ON project_folders(project_id);
-            ALTER TABLE conversations ADD COLUMN project_id TEXT;
-            ALTER TABLE conversations ADD COLUMN folder_id TEXT;
-            ALTER TABLE conversations ADD COLUMN memory_scope TEXT NOT NULL DEFAULT 'none';
             CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
             CREATE TABLE IF NOT EXISTS bots (
                 bot_id TEXT PRIMARY KEY,

@@ -155,15 +155,23 @@ def main() -> int:
     try:
         # The bug this harness exists for: the bridge must import from a source
         # checkout with no PYTHONPATH set, because every contract package it
-        # needs lives in the tree next to it.
-        bare = subprocess.run(
-            [sys.executable, "-c", "import aira_backend; print('ok')"],
-            cwd=str(BRIDGE_DIR),
-            env={key: value for key, value in environment.items() if key != "PYTHONPATH"} | {"PYTHONPATH": ""},
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        # needs lives in the tree next to it. The import opens a store, so it gets
+        # a data directory of its own: sharing one with the boot child meant the
+        # two could migrate the same database, and a child killed mid-migration
+        # left the boot child a database it could not open.
+        import_dir = Path(tempfile.mkdtemp(prefix="aira-import-"))
+        try:
+            bare = subprocess.run(
+                [sys.executable, "-c", "import aira_backend; print('ok')"],
+                cwd=str(BRIDGE_DIR),
+                env={key: value for key, value in environment.items() if key != "PYTHONPATH"}
+                | {"PYTHONPATH": "", "AIRA_DATA_DIR": str(import_dir)},
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        finally:
+            shutil.rmtree(import_dir, ignore_errors=True)
         check(
             "the bridge imports from the tree with no PYTHONPATH",
             bare.returncode == 0 and "ok" in bare.stdout,
