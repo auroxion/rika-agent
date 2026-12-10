@@ -82,6 +82,8 @@ export function reduceRun(run: RunView, event: AgentEvent): RunView {
       return { ...run, memoryLine: event.line }
     case 'done':
       return { ...run, status: 'done', endedAt: run.startedAt + event.durationMs }
+    case 'block':
+      return run
     case 'cancelled':
       return { ...run, status: 'cancelled', endedAt: Date.now() }
     case 'error':

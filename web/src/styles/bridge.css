@@ -52,3 +52,65 @@
 .bridge-gate-form input {
   width: 100%;
 }
+
+/* Minimal layout helpers for the bridge settings panels. */
+.stack {
+  display: grid;
+  gap: 14px;
+}
+
+.grid-2 {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+/* Blocks the bridge is waiting on: they pause the run until answered. */
+.block-list {
+  display: grid;
+  gap: 10px;
+  width: min(var(--thread-w, 760px), 100%);
+  margin: 0 auto;
+  padding: 0 var(--gutter) 10px;
+}
+
+.block-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.block-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+
+.block-card-prompt {
+  font-size: 14px;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.block-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.block-card-form {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.block-card-form .field {
+  width: 100%;
+}

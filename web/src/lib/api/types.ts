@@ -156,6 +156,13 @@ export interface SearchHit {
   score: number
 }
 
+/** A question, confirm, choice, form or progress card the bridge is waiting on. */
+export interface Block {
+  id: string
+  type: 'question' | 'form' | 'confirm' | 'choice' | 'progress' | string
+  payload: Record<string, unknown>
+}
+
 export type AgentEvent =
   | { type: 'start'; userMessageId: string; assistantMessageId: string }
   | { type: 'title'; title: string }
@@ -169,6 +176,7 @@ export type AgentEvent =
   | { type: 'citations'; items: Citation[] }
   | { type: 'memory'; line: string | null }
   | { type: 'done'; durationMs: number }
+  | { type: 'block'; block: Block }
   | { type: 'cancelled' }
   | { type: 'error'; message: string }
 

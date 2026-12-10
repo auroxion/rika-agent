@@ -3,6 +3,7 @@ import { api, ApiError } from '../api'
 import type { AgentEvent, Attachment, Chat, Message, Mode, RuntimeOptions, SubAgent } from '../api/types'
 import { emptyRun, reduceRun, runFromMessage, type RunView } from '../agent/reduce'
 import { useChats } from './chats'
+import { useBlocks } from './blocks'
 import { settingsSnapshot } from './settings'
 import { demoSimulation } from './demo'
 import { reportError, useUi } from './ui'
@@ -187,6 +188,10 @@ export const useThread = create<ThreadState>((set, get) => {
               runs: { ...rest, [assistantId]: run },
             }
           })
+          continue
+        }
+        if (event.type === 'block') {
+          useBlocks.getState().add(chatId, event.block)
           continue
         }
         if (event.type === 'title') {

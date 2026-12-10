@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Composer } from '../components/chat/Composer'
 import { AgentLens } from '../components/chat/AgentLens'
+import { BlockList } from '../components/chat/BlockList'
 import { MessageList } from '../components/chat/MessageList'
 import { ErrorState, NotFoundState, SkeletonRows } from '../components/common/States'
 import { Icon } from '../components/common/Icon'
@@ -120,6 +121,8 @@ export function ThreadPage() {
       )}
 
       <AgentLens chatId={chatId ?? ''} enabled={busy && initialMode === 'agent'} />
+
+      {chatId && <BlockList chatId={chatId} />}
 
       <div className="composer-dock">
         <Composer
