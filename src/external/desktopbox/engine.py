@@ -129,11 +129,28 @@ class DockerEngine:
         return b"".join(self.stream("GET", f"/containers/{container_id}/export", timeout=timeout))
 
     def import_image(self, archive: bytes, *, repo: str, tag: str) -> None:
-        for chunk in self.stream("POST", f"/images/create?fromSrc=-&repo={repo}&tag={tag}",
-                                 body=None, timeout=900.0) if False else []:
-            pass
         self.call("POST", f"/images/create?fromSrc=-&repo={repo}&tag={tag}", raw=archive,
                   headers={"Content-Type": "application/x-tar"}, timeout=900.0)
+
+    def image_config(self, reference: str) -> dict:
+        return json.loads(self.call("GET", f"/images/{reference}/json")[1]).get("Config") or {}
+
+    def images(self) -> list[dict]:
+        return json.loads(self.call("GET", "/images/json?all=0")[1])
+
+    @staticmethod
+    def _bare_reference(tag: str, repo: str) -> str | None:
+        """Return ``<name>`` when ``tag`` names ``repo:<name>`` on any registry prefix.
+
+        Docker keeps ``aira-snapshot/x:snap`` as given, while podman qualifies
+        short names with ``localhost/``. Matching the tail keeps snapshots
+        addressable on every engine that serves this API.
+        """
+        marker = f"{repo}:"
+        index = tag.find(marker)
+        if index == -1 or (index and tag[index - 1] != "/"):
+            return None
+        return tag[index + len(marker):]
 
     def image_present(self, reference: str) -> bool:
         try:
@@ -151,6 +168,7 @@ class DockerEngine:
                          network_mode: str | None = None, shm_size_mb: int | None = None,
                          binds: list[tuple[str, str]] | None = None,
                          working_dir: str | None = None, user: str | None = None,
+                         tmpfs: dict[str, str] | None = None,
                          ports: dict[str, str] | None = None,
                          auto_remove: bool = False) -> str:
         host_config: dict[str, Any] = {}
@@ -166,6 +184,8 @@ class DockerEngine:
             host_config["Binds"] = [f"{source}:{target}" for source, target in binds]
         if auto_remove:
             host_config["AutoRemove"] = True
+        if tmpfs:
+            host_config["Tmpfs"] = dict(tmpfs)
         if ports:
             host_config["PortBindings"] = {
                 f"{container_port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": host_port}]

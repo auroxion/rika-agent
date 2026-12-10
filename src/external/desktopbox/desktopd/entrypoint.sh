@@ -14,6 +14,10 @@ CHROMIUM_PORT="${AIRA_CHROMIUM_PORT:-9222}"
 mkdir -p "$SOCKET_DIR"
 rm -f "$SOCKET"
 
+# A snapshot is the filesystem of a running desktop, so a cold boot can meet
+# the previous session's display lock. This boot owns the display.
+rm -f "/tmp/.X${DISPLAY#:}-lock" "/tmp/.X11-unix/X${DISPLAY#:}"
+
 echo "[aira-desktop] starting Xvfb ${WIDTH}x${HEIGHT}"
 Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x24" -nolisten tcp -dpi 96 -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
 

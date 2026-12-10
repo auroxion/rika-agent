@@ -96,8 +96,22 @@ pixels: navigate, click, read DOM and take element screenshots over CDP. The cha
 - **snapshot**: `export` the container filesystem, `import` it as `aira-snapshot/<machine>:<name>`.
   Deliberately not `commit`: that pauses through cgroups, which fails on hosts without cgroup
   delegation. Export/import works on any Docker-API engine. **A snapshot carries the filesystem
-  only**; the VM's memory snapshots are gone, so a restore resumes with a cold desktop.
-- **restore**: remove, create from the snapshot image, wait for `ping`.
+  only**; the VM's memory snapshots are gone, so a restore resumes with a cold desktop. Verified
+  on a real engine: snapshot 8.8s, a file written before it survives a restore, a file written
+  after it does not.
+- **restore**: remove, create from the snapshot image (addressed by image ID, because engines
+  disagree about the registry prefix they give a short name), wait for `ping`. 11.9s on this
+  machine.
+- Two things make a restored desktop boot rather than fail:
+  - An imported image carries **no config**. The image's `ENV` and `USER` do not survive the
+    export/import round trip, so `create_kwargs` states everything the desktop needs
+    (`DISPLAY`, `LANG`, `HOME`, the size and start URL) instead of inheriting it. A base image
+    that declares a `USER` has it re-applied; a host with no uid range for that user cannot
+    start it, so the container falls back to root and the machine records
+    `restore_note` instead of hiding it.
+  - `/tmp` is a tmpfs. A snapshot of a running desktop otherwise captures `/tmp/.X99-lock` and
+    the X socket, and the restored desktop refuses to start a display it believes is already
+    running. Every boot gets an empty `/tmp`; `entrypoint.sh` also clears a stale lock.
 
 ## Runtime selection
 

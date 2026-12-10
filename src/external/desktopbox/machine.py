@@ -43,7 +43,13 @@ def create_kwargs(spec: MachineSpec, image: str | None = None) -> dict[str, Any]
         "none": "none",
         "host": "host",
     }.get(str(spec.network.value), "bridge")
+    # A snapshot is a filesystem only, so a container created from one carries
+    # none of the image's own config. Everything the desktop needs is stated
+    # here instead of being inherited from the image.
     env = {
+        "DISPLAY": ":99",
+        "LANG": "C.UTF-8",
+        "HOME": "/home/agent",
         "AIRA_DISPLAY_WIDTH": str(spec.display.width),
         "AIRA_DISPLAY_HEIGHT": str(spec.display.height),
         "AIRA_START_URL": spec.start_url,
@@ -61,6 +67,9 @@ def create_kwargs(spec: MachineSpec, image: str | None = None) -> dict[str, Any]
         "network_mode": network,
         "shm_size_mb": spec.shm_size_mb,
         "binds": [(str(spec.socket_dir), "/run/aira")],
+        # /tmp is scratch, and a snapshot must not carry X locks and sockets from
+        # the desktop it captured: every boot gets an empty one.
+        "tmpfs": {"/tmp": "rw,size=512m"},
         "working_dir": "/home/agent",
     }
 
@@ -75,6 +84,7 @@ class ContainerMachine:
         self.machine_id = spec.machine_id or spec.name
         self._client: DesktopClient | None = None
         self._display_stream: DisplayStream | None = None
+        self.restore_note: str | None = None
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -224,6 +234,9 @@ class ContainerMachine:
         self.client().call("close_terminal", {"session_id": session_id})
 
     # -- snapshots ------------------------------------------------------
+    def _snapshot_repo(self) -> str:
+        return f"aira-snapshot/{self.machine_id}"
+
     def snapshot(self, name: str) -> None:
         """Filesystem snapshot via export/import.
 
@@ -232,32 +245,68 @@ class ContainerMachine:
         any engine that serves the Docker API.
         """
         archive = self.engine.export_container(self.container_id)
-        self.engine.import_image(archive, repo=f"aira-snapshot/{self.machine_id}", tag=name)
+        self.engine.import_image(archive, repo=self._snapshot_repo(), tag=name)
+        if not any(item["name"] == name for item in self.list_snapshots()):
+            raise EngineError(500, f"the engine did not keep the snapshot {name!r}",
+                              path="images/create")
 
     def list_snapshots(self) -> tuple[dict[str, Any], ...]:
-        data = json.loads(self.engine.call("GET", "/images/json?all=0")[1])
-        prefix = f"aira-snapshot/{self.machine_id}:"
+        repo = self._snapshot_repo()
         snapshots: list[dict[str, Any]] = []
-        for image in data:
+        for image in self.engine.images():
             for tag in image.get("RepoTags") or []:
-                if tag.startswith(prefix):
-                    snapshots.append({"name": tag[len(prefix):], "id": image.get("Id", ""),
+                name = self.engine._bare_reference(tag, repo)
+                if name is not None:
+                    snapshots.append({"name": name, "id": image.get("Id", ""),
                                       "created": image.get("Created"), "size": image.get("Size")})
         return tuple(snapshots)
 
     def restore(self, name: str) -> None:
-        """Recreate the sandbox from a committed snapshot image.
+        """Recreate the sandbox from a snapshot image.
 
-        A container commit carries the filesystem only. Memory state is not part
-        of the snapshot, so a restore resumes with a cold desktop.
+        A snapshot carries the filesystem only. Memory state is not part of it,
+        so a restore resumes with a cold desktop.
         """
-        image = f"aira-snapshot/{self.machine_id}:{name}"
+        known = {item["name"]: item["id"] for item in self.list_snapshots()}
+        if name not in known:
+            raise EngineError(404, f"no snapshot named {name!r} for this sandbox", path="images/json")
+        # Address the image by ID: engines disagree about the registry prefix
+        # they give a short name.
+        image = known[name] or f"{self._snapshot_repo()}:{name}"
         self.stop(timeout_seconds=10.0)
         self.engine.remove(self.container_id, force=True)
         kwargs = create_kwargs(self.spec, image)
-        self.container_id = self.engine.create_container(**kwargs)
-        self.engine.start(self.container_id)
+        # An imported snapshot image carries no config, so the user the base
+        # image declares is re-applied here.
+        user = self._sandbox_user()
+        if user:
+            kwargs["user"] = user
+        try:
+            self.container_id = self.engine.create_container(**kwargs)
+            self.engine.start(self.container_id)
+        except EngineError as error:
+            if "user" not in kwargs or "user" not in str(error).lower():
+                raise
+            # A host with no uid range for that user cannot start it. The
+            # desktop still comes up, as the container's root, and the machine
+            # records it rather than hiding it.
+            self.restore_note = (
+                f"engine could not map user {kwargs['user']!r}; the restored desktop runs as root"
+            )
+            try:
+                self.engine.remove(self.container_id, force=True)
+            except EngineError:
+                pass
+            kwargs.pop("user")
+            self.container_id = self.engine.create_container(**kwargs)
+            self.engine.start(self.container_id)
         self.wait_until_ready()
+
+    def _sandbox_user(self) -> str | None:
+        try:
+            return self.engine.image_config(self.spec.image).get("User") or None
+        except EngineError:
+            return None
 
     def close(self) -> None:
         if self._display_stream is not None:
