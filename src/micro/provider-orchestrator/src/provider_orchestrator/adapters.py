@@ -272,7 +272,7 @@ class OpenAICompatibleClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": True}), request)
+        payload = _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": True}), request)
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
@@ -325,7 +325,7 @@ class OpenAICompatibleClient(_HTTPClient):
                     yield ProviderChunk(content, finished=finished, usage=usage)
 
     def _non_streaming_round(self, profile: ProviderProfile, model_id: str, request: ProviderRequest, credential: str) -> Iterator[ProviderChunk]:
-        _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": False}), request)
+        payload = _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": False}), request)
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "application/json", "Idempotency-Key": request.idempotency_key})
@@ -408,7 +408,7 @@ class AnthropicClient(_HTTPClient):
         if not isinstance(max_tokens, int) or max_tokens < 1:
             raise AiraError(ErrorCode.VALIDATION, "Anthropic max_tokens must be positive.", "provider", False)
         tools, messages = _anthropic_tools_and_messages(request)
-        _anthropic_sampling(self._body(profile, {"model": model_id, "max_tokens": max_tokens, "messages": messages, "stream": True}), request)
+        payload = _anthropic_sampling(self._body(profile, {"model": model_id, "max_tokens": max_tokens, "messages": messages, "stream": True}), request)
         if request.system:
             payload["system"] = request.system
         if tools:
@@ -466,7 +466,7 @@ class GoogleGeminiClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
+        payload = _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"x-goog-api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream"})
@@ -506,7 +506,7 @@ class VertexAIClient(GoogleGeminiClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
+        payload = _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
@@ -553,7 +553,7 @@ class AzureOpenAIClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
+        payload = _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
         url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         with self._open(url_request, profile, model_id) as response:
@@ -587,7 +587,7 @@ class OllamaClient(_HTTPClient):
         headers = {"Content-Type": "application/json", "Accept": "application/x-ndjson"}
         if credential:
             headers["Authorization"] = f"Bearer {credential}"
-        _ollama_sampling(self._body(profile, {"model": model_id, "messages": _openai_history(request), "stream": True}), request)
+        payload = _ollama_sampling(self._body(profile, {"model": model_id, "messages": _openai_history(request), "stream": True}), request)
         url_request = Request(f"{self._base_url(profile)}/api/chat", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=self._headers(profile, headers), method="POST")
         with self._open(url_request, profile, model_id) as response:
             for raw_line in response:
@@ -623,7 +623,7 @@ class CloudflareWorkersAIClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
+        payload = _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
         url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         with self._open(url_request, profile, model_id) as response:
@@ -676,7 +676,7 @@ class AWSBedrockClient(_HTTPClient):
         return _sigv4_headers(method, url, body, access_key, secret_key, region, session_token)
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
-        _bedrock_sampling(self._body(profile, {"messages": _bedrock_history(request)}), request)
+        payload = _bedrock_sampling(self._body(profile, {"messages": _bedrock_history(request)}), request)
         if request.system:
             payload["system"] = [{"text": request.system}]
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
