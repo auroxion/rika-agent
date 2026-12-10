@@ -103,6 +103,7 @@ class FakeRunner:
         self.cleared: list[str] = []
         self.deleted: list[str] = []
         self.produced: list[Path] = []
+        self.staged: list[Path] = []
 
     def commands(self) -> list[tuple[str, str, str]]:
         return [("model", "[model-id]", "Show or switch this chat's provider model.")]
@@ -156,6 +157,7 @@ class FakeRunner:
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
         self.attachments.append((chat_id, label))
+        self.staged.append(Path(path))
         return True
 
     async def history(self, *, chat_id: str, limit: int = 20) -> list[dict[str, str]]:
@@ -780,3 +782,32 @@ def test_a_private_chat_keeps_one_conversation_per_chat() -> None:
     _send(host, "hello")
     _send(host, "again")
     assert {chat_id for chat_id, _ in runner.turns} == {"bot-bot-test-9001"}
+
+
+def test_two_uploads_with_one_name_do_not_overwrite_each_other() -> None:
+    """The file an earlier turn is still reading must survive the next upload."""
+    runner = FakeRunner()
+    api = FakeApi()
+    api.adownload = _downloadable  # type: ignore[method-assign]
+    api.get_file = _remote_file  # type: ignore[method-assign]
+    host = _host_with(api, runner)
+    staged: list[Path] = []
+
+    async def scenario() -> None:
+        for _ in range(2):
+            update = message_update("")
+            update["message"]["document"] = {
+                "file_id": "file-1",
+                "file_name": "notes.md",
+                "mime_type": "text/markdown",
+                "file_size": 12,
+            }
+            await host._dispatch(update)  # noqa: SLF001
+            staged.append(runner.staged[-1])
+
+    asyncio.run(scenario())
+    assert len(set(staged)) == 2, "the second upload reused the first upload's path"
+    for path in staged:
+        assert path.parent.name == "aira-bot-bot-bot-test-9001"
+        assert path.name.endswith("-notes.md")
+        assert path.read_text(encoding="utf-8") == "# notes\nhello\n"

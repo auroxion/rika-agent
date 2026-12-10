@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tempfile
+from uuid import uuid4
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -611,8 +613,14 @@ class BotHost:
         except TelegramError as error:
             await self._reply(telegram_chat_id, f"Could not download that file: {redact_for_log(str(error), limit=200)}")
             return None
-        target = Path("/tmp") / f"aira-bot-{chat_id}-{Path(name).name}"
+        # One directory per conversation, one uniquely named file per message: a
+        # second upload called notes.md must not overwrite the file an earlier
+        # turn is still reading, and a bot chat's uploads belong in one place the
+        # host owns rather than loose in the system temp directory.
+        target_dir = Path(tempfile.gettempdir()) / f"aira-bot-{chat_id}"
         try:
+            target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target = target_dir / f"{uuid4().hex[:12]}-{Path(name).name}"
             target.write_bytes(data)
         except OSError:
             return None
