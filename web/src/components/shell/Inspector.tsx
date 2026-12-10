@@ -12,6 +12,7 @@ import type { RunView } from '../../lib/agent/reduce'
 import { ToolCallView } from '../chat/ToolCallView'
 import { Icon } from '../common/Icon'
 import { ChatFiles } from './ChatFiles'
+import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -117,6 +118,7 @@ export function Inspector() {
                 <Fact label="Title">{chat.title}</Fact>
                 <Fact label="Mode">{modeLabel(chat.mode)}</Fact>
                 <Fact label="Project">{project ? <Link to={`/projects/${project.id}`}>{project.name}</Link> : 'None'}</Fact>
+                <Fact label="System prompt"><ChatPromptPicker chat={chat} /></Fact>
                 <Fact label="Project memory">{chat.projectId ? (chat.memoryScope === 'project' ? 'Shared with this chat' : 'Not shared') : 'Not applicable'}</Fact>
                 <Fact label="Messages">{messages.length}</Fact>
                 <Fact label="Created">{formatDate(chat.createdAt)}</Fact>

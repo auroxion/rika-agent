@@ -92,6 +92,8 @@ export interface Chat {
   folderId?: string
   mode: Mode
   memoryScope: MemoryScope
+  /** The saved system prompt pinned to this chat, if the bridge has one. */
+  promptId?: string
   /** A ghost chat is never listed, searched, exported or remembered, and is deleted when it is closed. */
   ghost?: boolean
   createdAt: number
