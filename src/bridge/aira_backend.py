@@ -1618,18 +1618,13 @@ app = FastAPI(title="Aira Desktop Artifact Bridge", lifespan=_bridge_lifespan)
 
 # The web frontend runs on its own origin (vite dev server, later the Tauri shell),
 # so browser preflights have to be answered here. The bridge token remains the
-# authorization boundary; this list only decides which local pages may try a call.
-_WEB_ORIGINS = (
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:4173",
-    "http://127.0.0.1:4173",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-)
+# authorization boundary; this pattern only decides which local pages may try a
+# call. It matches the socket's own origin rule: any loopback host on any port,
+# because a harness or a second dev server may serve the UI from its own port.
+_WEB_ORIGIN_PATTERN = r"^https?://(localhost|127\.0\.0\.1|\[::1\]|tauri\.localhost)(:\d+)?$"
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(_WEB_ORIGINS),
+    allow_origin_regex=_WEB_ORIGIN_PATTERN,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["x-aira-bridge-token", "content-type"],
@@ -1724,6 +1719,11 @@ async def handle_unexpected_exception(_request: Request, error: Exception) -> JS
 
 @app.middleware("http")
 async def require_local_bridge_auth(request: Request, call_next: Any) -> Any:
+    # A CORS preflight carries no token: the browser sends it before it is allowed
+    # to send the real request's headers. It reads nothing, so it passes to the
+    # CORS middleware, which answers it.
+    if request.method == "OPTIONS" and request.headers.get("origin"):
+        return await call_next(request)
     if request.url.path != "/health":
         supplied = request.headers.get("x-aira-bridge-token", "")
         if not supplied or not hmac.compare_digest(supplied, runtime.bridge_token):

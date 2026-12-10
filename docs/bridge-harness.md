@@ -57,3 +57,11 @@ the bridge as a subprocess, read the token from the data directory, then drive
 the routes and the socket. Do not use `fastapi.testclient` for the check you
 intend to trust: it skips process start-up, the real socket and the lifespan
 work, which is where the bridge's own bugs have been.
+
+## The seeded fixture a browser harness points at
+
+`src/bridge/tests/bridge_fixture.py` is this harness made long-lived and seeded:
+the same real bridge on a fixed port (`8798`) with a known token and a store
+holding a project, a branched chat, two providers, a prompt preset, two skills
+and a bot. Point a panel harness at it instead of a stand-in bridge; see
+[bridge-fixture.md](bridge-fixture.md) for the contract and the seed inventory.
