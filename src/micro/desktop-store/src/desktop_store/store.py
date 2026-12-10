@@ -7,6 +7,7 @@ libraries can compose durable work without silently swallowing failures.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -259,9 +260,31 @@ class DesktopStore:
                 if hook is not None:
                     hook()
 
+    @contextmanager
+    def _migration_lock(self) -> Iterator[None]:
+        """Serialize migrations across processes sharing one database file.
+
+        The version is read outside any write transaction, so two processes that
+        open a fresh database at the same moment both see version 0 and both run
+        the same steps; whichever commits second hits "duplicate column name" and
+        its store never opens. The database file's own lock cannot cover this,
+        because ``executescript`` commits any open transaction before it runs, so
+        the whole sequence is guarded by an exclusive lock on a sibling file.
+        """
+        lock_path = self.path.with_name(self.path.name + ".migrate-lock")
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
     def migrate(self) -> int:
         """Apply all known monotonic migrations and return the resulting schema version."""
-        with self._lock:
+        with self._lock, self._migration_lock():
             self._connection.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
             )

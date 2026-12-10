@@ -65,3 +65,40 @@ def test_an_interrupted_migration_is_finished_on_the_next_open(tmp_path: Path, i
     # The store is usable, not merely open.
     reopened.set_setting("general.setup_complete", True)
     assert reopened.get_setting("general.setup_complete") is not None
+
+
+def test_processes_opening_one_fresh_database_at_once_all_succeed(tmp_path: Path) -> None:
+    """Two builds racing to migrate the same fresh file must both come up.
+
+    The version is read outside any write transaction, so without the migration
+    lock both processes run the same steps and the loser dies on a duplicate
+    column it never expected.
+    """
+    import os
+    import subprocess
+    import sys as _sys
+
+    database = tmp_path / "aira.sqlite3"
+    script = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from desktop_store.store import DesktopStore\n"
+        "store = DesktopStore(%r)\n"
+        "store.set_setting('general.setup_complete', True)\n"
+        "print('ok')\n" % (str(STORE_SRC), str(database))
+    )
+    environment = {**os.environ, "PYTHONPATH": str(STORE_SRC)}
+    children = [
+        subprocess.Popen(
+            [_sys.executable, "-c", script],
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(4)
+    ]
+    results = [(child.wait(timeout=120), child.stdout.read(), child.stderr.read()) for child in children]
+    for code, out, err in results:
+        assert code == 0, f"a concurrent open failed: {err[-800:]}"
+        assert "ok" in out
+    assert _version(database) == _SCHEMA_VERSION
