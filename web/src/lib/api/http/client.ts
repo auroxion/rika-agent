@@ -1,5 +1,5 @@
 import { ApiError, type ApiClient } from '../client'
-import type { AgentEvent, Chat, Message, Mode, NewChatInput, SearchHit, StreamOptions } from '../types'
+import type { AgentEvent, Chat, MemoryScope, Message, Mode, NewChatInput, Project, SearchHit, StreamOptions } from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
 import { registerSocket } from '../../bridge/blocks'
@@ -13,6 +13,9 @@ interface BridgeConversation {
   created_at: string
   updated_at: string
   archived_at?: string | null
+  project_id?: string | null
+  folder_id?: string | null
+  memory_scope?: string | null
 }
 
 interface BridgeMessage {
@@ -39,6 +42,35 @@ function time(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : Date.now()
 }
 
+interface BridgeProject {
+  id: string
+  name: string
+  instruction: string
+  memory: string
+  created_at: string
+  updated_at: string
+  folders: Array<{ id: string; name: string; parent_id: string | null }>
+  chat_ids: string[]
+}
+
+function toProject(record: BridgeProject): Project {
+  return {
+    id: record.id,
+    name: record.name,
+    instruction: record.instruction,
+    memory: record.memory,
+    folders: (record.folders ?? []).map((folder) => ({ id: folder.id, name: folder.name, parentId: folder.parent_id })),
+    chatIds: record.chat_ids ?? [],
+    createdAt: time(record.created_at),
+    updatedAt: time(record.updated_at),
+  }
+}
+
+async function projectList(config: BridgeConfig): Promise<BridgeProject[]> {
+  const body = await bridgeFetch<{ projects: BridgeProject[] }>(config, '/api/projects')
+  return body.projects ?? []
+}
+
 function toChat(record: BridgeConversation): Chat {
   return {
     id: record.id,
@@ -46,7 +78,11 @@ function toChat(record: BridgeConversation): Chat {
     // The bridge routes each message itself, so a chat has no fixed mode. Auto is
     // what it actually does; the transcript keeps the mode each message was sent in.
     mode: 'auto',
-    memoryScope: 'none',
+    // The bridge stores which project and folder a chat belongs to, and whether it
+    // shares that project's memory, so those survive a reload and reach the run.
+    projectId: record.project_id ?? undefined,
+    folderId: record.folder_id ?? undefined,
+    memoryScope: record.memory_scope === 'project' ? 'project' : 'none',
     createdAt: time(record.created_at),
     updatedAt: time(record.updated_at),
   }
@@ -267,7 +303,11 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         const title = input?.title?.trim() || 'New chat'
         const body = await bridgeFetch<{ conversation: BridgeConversation }>(config, '/api/conversations', {
           method: 'POST',
-          body: JSON.stringify({ title }),
+          body: JSON.stringify({
+            title,
+            project_id: input?.projectId ?? null,
+            folder_id: input?.folderId ?? null,
+          }),
         })
         return toChat(body.conversation)
       },
@@ -319,7 +359,77 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         throw new ApiError('unsupported', 'Sub-agent retry is not exposed by the bridge yet.')
       },
     },
-    projects: fallback.projects,
+    projects: {
+      // Projects live in the bridge now, so a project's instructions reach the run
+      // that reads them instead of sitting in this tab.
+      list: async () => (await projectList(config)).map(toProject),
+      get: async (id: string) => {
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, `/api/projects/${encodeURIComponent(id)}`)
+        return toProject(body.project)
+      },
+      create: async (name: string) => {
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, '/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        })
+        return toProject(body.project)
+      },
+      update: async (id: string, patch: Partial<Pick<Project, 'name' | 'instruction' | 'memory'>>) => {
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, `/api/projects/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        })
+        return toProject(body.project)
+      },
+      delete: async (id: string) => {
+        await bridgeFetch<unknown>(config, `/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      },
+      addChat: async (projectId: string, chatId: string, folderId?: string) => {
+        await bridgeFetch<unknown>(config, `/api/projects/${encodeURIComponent(projectId)}/conversations`, {
+          method: 'POST',
+          body: JSON.stringify({ conversation_id: chatId, folder_id: folderId ?? null }),
+        })
+      },
+      removeChat: async (projectId: string, chatId: string) => {
+        await bridgeFetch<unknown>(
+          config,
+          `/api/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(chatId)}`,
+          { method: 'DELETE' },
+        )
+      },
+      setChatMemory: async (chatId: string, scope: MemoryScope) => {
+        await bridgeFetch<unknown>(config, `/api/conversations/${encodeURIComponent(chatId)}/memory-scope`, {
+          method: 'POST',
+          body: JSON.stringify({ scope }),
+        })
+      },
+      addFolder: async (projectId: string, name: string, parentId: string | null) => {
+        await bridgeFetch<unknown>(config, `/api/projects/${encodeURIComponent(projectId)}/folders`, {
+          method: 'POST',
+          body: JSON.stringify({ name, parent_id: parentId }),
+        })
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, `/api/projects/${encodeURIComponent(projectId)}`)
+        return toProject(body.project)
+      },
+      renameFolder: async (projectId: string, folderId: string, name: string) => {
+        await bridgeFetch<unknown>(
+          config,
+          `/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}`,
+          { method: 'PUT', body: JSON.stringify({ name }) },
+        )
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, `/api/projects/${encodeURIComponent(projectId)}`)
+        return toProject(body.project)
+      },
+      deleteFolder: async (projectId: string, folderId: string) => {
+        await bridgeFetch<unknown>(
+          config,
+          `/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}`,
+          { method: 'DELETE' },
+        )
+        const body = await bridgeFetch<{ project: BridgeProject }>(config, `/api/projects/${encodeURIComponent(projectId)}`)
+        return toProject(body.project)
+      },
+    },
     skills: fallback.skills,
     bots: fallback.bots,
     search: {

@@ -1670,6 +1670,33 @@ def _conversation_payload(record: Any) -> dict[str, Any]:
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
         "archived_at": record.archived_at.isoformat() if record.archived_at is not None else None,
+        "project_id": getattr(record, "project_id", None),
+        "folder_id": getattr(record, "folder_id", None),
+        "memory_scope": getattr(record, "memory_scope", "none"),
+    }
+
+
+def _project_payload(record: Any, folders: list[dict[str, Any]] | None = None, chats: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "id": record.project_id,
+        "name": record.name,
+        "instruction": record.instruction,
+        "memory": record.memory,
+        "created_at": record.created_at.isoformat(),
+        "updated_at": record.updated_at.isoformat(),
+        "archived_at": record.archived_at.isoformat() if record.archived_at is not None else None,
+        "folders": folders or [],
+        "chat_ids": chats or [],
+    }
+
+
+def _folder_payload(record: Any) -> dict[str, Any]:
+    return {
+        "id": record.folder_id,
+        "project_id": record.project_id,
+        "name": record.name,
+        "parent_id": record.parent_id,
+        "created_at": record.created_at.isoformat(),
     }
 
 
@@ -1842,18 +1869,192 @@ async def get_conversation_messages_api(
         raise HTTPException(400, detail={"code": "validation", "message": "Conversation history could not be loaded."}) from error
 
 
+def _project_or_404(project_id: str) -> Any:
+    record = runtime.store.get_project(project_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Project was not found."})
+    return record
+
+
+@app.get("/api/projects")
+async def list_projects_api() -> dict[str, Any]:
+    """Projects group conversations and carry instructions the agent reads (C42)."""
+    projects = []
+    for record in runtime.store.list_projects():
+        folders = [_folder_payload(folder) for folder in runtime.store.list_project_folders(record.project_id)]
+        chats = [chat.conversation_id for chat in runtime.store.list_project_conversations(record.project_id)]
+        projects.append(_project_payload(record, folders, chats))
+    return {"projects": projects}
+
+
+@app.post("/api/projects")
+async def create_project_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+        raise HTTPException(400, detail={"code": "validation", "message": "A project name is required."})
+    instruction = payload.get("instruction")
+    if instruction is not None and not isinstance(instruction, str):
+        raise HTTPException(400, detail={"code": "validation", "message": "Project instructions must be text."})
+    try:
+        record = runtime.store.create_project(f"project-{uuid4().hex}", name.strip(), instruction or "")
+        return {"project": _project_payload(record)}
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+
+
+@app.get("/api/projects/{project_id}")
+async def get_project_api(project_id: str) -> dict[str, Any]:
+    record = _project_or_404(project_id)
+    folders = [_folder_payload(folder) for folder in runtime.store.list_project_folders(project_id)]
+    chats = [_conversation_payload(chat) for chat in runtime.store.list_project_conversations(project_id)]
+    return {"project": _project_payload(record, folders, [chat["id"] for chat in chats]), "conversations": chats}
+
+
+@app.put("/api/projects/{project_id}")
+async def update_project_api(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    fields: dict[str, Any] = {}
+    for key in ("name", "instruction", "memory"):
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str):
+                raise HTTPException(400, detail={"code": "validation", "message": f"Project {key} must be text."})
+            fields[key] = value
+    _project_or_404(project_id)
+    try:
+        record = runtime.store.update_project(project_id, **fields)
+        return {"project": _project_payload(record)}
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project_api(project_id: str) -> dict[str, Any]:
+    _project_or_404(project_id)
+    try:
+        runtime.store.delete_project(project_id)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"deleted": project_id}
+
+
+@app.post("/api/projects/{project_id}/conversations")
+async def assign_project_conversation_api(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    conversation_id = str(payload.get("conversation_id") or "")
+    folder_id = payload.get("folder_id")
+    if runtime.store.get_conversation(conversation_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    _project_or_404(project_id)
+    try:
+        runtime.store.assign_conversation(conversation_id, project_id, folder_id if isinstance(folder_id, str) else None)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"conversation": _conversation_payload(runtime.store.get_conversation(conversation_id))}
+
+
+@app.delete("/api/projects/{project_id}/conversations/{conversation_id}")
+async def remove_project_conversation_api(project_id: str, conversation_id: str) -> dict[str, Any]:
+    _project_or_404(project_id)
+    if runtime.store.get_conversation(conversation_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    try:
+        runtime.store.assign_conversation(conversation_id, None, None)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"conversation": _conversation_payload(runtime.store.get_conversation(conversation_id))}
+
+
+@app.post("/api/conversations/{conversation_id}/memory-scope")
+async def set_conversation_memory_scope_api(conversation_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    scope = str(payload.get("scope") or "")
+    if runtime.store.get_conversation(conversation_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    try:
+        runtime.store.set_memory_scope(conversation_id, scope)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"conversation": _conversation_payload(runtime.store.get_conversation(conversation_id))}
+
+
+@app.post("/api/projects/{project_id}/folders")
+async def create_project_folder_api(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(400, detail={"code": "validation", "message": "A folder name is required."})
+    parent_id = payload.get("parent_id")
+    _project_or_404(project_id)
+    try:
+        record = runtime.store.create_project_folder(
+            f"folder-{uuid4().hex}", project_id, name.strip(), parent_id if isinstance(parent_id, str) else None
+        )
+        return {"folder": _folder_payload(record)}
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+
+
+@app.put("/api/projects/{project_id}/folders/{folder_id}")
+async def rename_project_folder_api(project_id: str, folder_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(400, detail={"code": "validation", "message": "A folder name is required."})
+    _project_or_404(project_id)
+    try:
+        record = runtime.store.rename_project_folder(folder_id, name.strip())
+        return {"folder": _folder_payload(record)}
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+
+
+@app.delete("/api/projects/{project_id}/folders/{folder_id}")
+async def delete_project_folder_api(project_id: str, folder_id: str) -> dict[str, Any]:
+    _project_or_404(project_id)
+    try:
+        runtime.store.delete_project_folder(folder_id)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"deleted": folder_id}
+
+
 @app.post("/api/conversations")
 async def create_conversation_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     payload = payload or {}
     title = payload.get("title")
     if not isinstance(title, str) or not title.strip() or len(title.strip()) > 512:
         raise HTTPException(400, detail={"code": "validation", "message": "A conversation title is required."})
+    project_id = payload.get("project_id")
+    folder_id = payload.get("folder_id")
+    if project_id is not None:
+        if not isinstance(project_id, str):
+            raise HTTPException(400, detail={"code": "validation", "message": "Project must be text."})
+        _project_or_404(project_id)
+    if folder_id is not None and not isinstance(folder_id, str):
+        raise HTTPException(400, detail={"code": "validation", "message": "Folder must be text."})
     try:
         record = runtime.store.create_conversation(f"chat-{uuid4().hex}", title.strip())
         runtime.chat(record.conversation_id)
+        if isinstance(project_id, str):
+            runtime.store.assign_conversation(
+                record.conversation_id, project_id, folder_id if isinstance(folder_id, str) else None
+            )
+            record = runtime.store.get_conversation(record.conversation_id) or record
         return {"conversation": _conversation_payload(record)}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.put("/api/conversations/{conversation_id}")
@@ -2256,8 +2457,9 @@ async def delete_provider_api(provider_id: str) -> dict[str, bool]:
     try:
         runtime.providers.remove_provider(provider_id)
         return {"removed": True}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.post("/api/providers/{provider_id}/model-operations")
@@ -2289,8 +2491,9 @@ async def provider_model_operation_api(provider_id: str, payload: dict[str, Any]
         else:
             raise AiraError(ErrorCode.VALIDATION, "Choose a supported model action.", "providers", False)
         return {"profile": _provider_payload(profile), "removed_provider": False}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.delete("/api/providers/{provider_id}/models/{model_id}")
@@ -2303,8 +2506,9 @@ async def delete_provider_model_api(provider_id: str, model_id: str) -> dict[str
             response["profile"] = _provider_payload(removal.profile)
         _debug("provider_model_removed", provider_id=provider_id, removed_provider=removal.removed_provider)
         return response
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.post("/api/providers/{provider_id}/models/{model_id}/move")
@@ -2315,8 +2519,9 @@ async def move_provider_model_api(provider_id: str, model_id: str, payload: dict
         raise HTTPException(400, detail={"code": "validation", "message": "Choose whether to move the model up or down."})
     try:
         return {"profile": _provider_payload(runtime.providers.move_model(provider_id, model_id, direction))}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.put("/api/keyring/store")
@@ -3834,8 +4039,9 @@ async def get_skills_api(chat_id: str) -> dict[str, Any]:
     try:
         active = {item.skill_id for item in runtime.skills.active(chat_id)}
         return {"skills": [_skill_payload(item, active) for item in runtime.skills.discover(chat.workspace_root)]}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.post("/api/skills/{chat_id}/draft")
@@ -3846,8 +4052,9 @@ async def draft_skill_api(chat_id: str, payload: dict[str, Any]) -> dict[str, An
     try:
         skill_id, markdown = runtime.skills.draft(payload["goal"])
         return {"skill_id": skill_id, "markdown": markdown, "requires_review": True}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.post("/api/skills/{chat_id}/save")
@@ -3861,8 +4068,9 @@ async def save_skill_api(chat_id: str, payload: dict[str, Any]) -> dict[str, Any
         metadata = runtime.skills.save_user_skill(skill_id, markdown)
         active = {item.skill_id for item in runtime.skills.active(chat_id)}
         return {"skill": _skill_payload(metadata, active), "saved": True, "activated": metadata.skill_id in active}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.post("/api/skills/{chat_id}/activate")
@@ -3874,8 +4082,9 @@ async def activate_skill_api(chat_id: str, payload: dict[str, Any]) -> dict[str,
         activated = runtime.skills.activate(chat_id, payload["skill_id"], chat.workspace_root)
         metadata = runtime.skills.load(activated.skill_id, chat.workspace_root).metadata
         return {"skill": _skill_payload(metadata, {activated.skill_id})}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.delete("/api/skills/{chat_id}/{skill_id}")
@@ -3885,8 +4094,9 @@ async def deactivate_skill_api(chat_id: str, skill_id: str) -> dict[str, Any]:
     try:
         runtime.skills.deactivate(chat_id, skill_id)
         return {"deactivated": True}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.get("/api/attachments/{chat_id}")
@@ -4228,8 +4438,9 @@ async def save_settings_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail={"code": "validation", "message": "Settings payload requires a values object."})
     try:
         return {"settings": [asdict(item) for item in runtime.settings.save(values)]}
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.get("/api/security/status")
@@ -4625,8 +4836,9 @@ async def complete_onboarding_api(payload: dict[str, Any]) -> dict[str, Any]:
         if profile is not None:
             runtime._register_provider(profile)
         return await get_onboarding_api()
-    except AiraError as error:
-        raise HTTPException(400, detail=error.public_payload()) from error
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
 
 
 @app.get("/api/status")

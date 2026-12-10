@@ -29,6 +29,8 @@ from .errors import (
     StoreValidationError,
 )
 from .models import (
+    ProjectFolderRecord,
+    ProjectRecord,
     ActivityRecord,
     ApprovalRecord,
     AttachmentRecord,
@@ -52,7 +54,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 12
+_SCHEMA_VERSION = 13
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -285,6 +287,9 @@ class DesktopStore:
                 if current < 12:
                     self._migration_12(self._connection, _to_text(_now()))
                     current = 12
+                if current < 13:
+                    self._migration_13(self._connection, _to_text(_now()))
+                    current = 13
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -733,6 +738,43 @@ class DesktopStore:
             );
             CREATE INDEX IF NOT EXISTS idx_citations_conversation ON citations(conversation_id, created_at);
             INSERT INTO schema_migrations(version, applied_at) VALUES (12, '{applied_at}');
+            COMMIT;
+            """
+        )
+
+    @staticmethod
+    def _migration_13(connection: sqlite3.Connection, applied_at: str) -> None:
+        """Projects: named groups of conversations with their own instructions and memory (C42).
+
+        The web had a project store of its own, so a project created there was
+        invisible to the runtime and its instructions never reached a run. A
+        project now lives where the agent can read it.
+        """
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                instruction TEXT NOT NULL DEFAULT '',
+                memory TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS project_folders (
+                folder_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                parent_id TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_project_folders_project ON project_folders(project_id);
+            ALTER TABLE conversations ADD COLUMN project_id TEXT;
+            ALTER TABLE conversations ADD COLUMN folder_id TEXT;
+            ALTER TABLE conversations ADD COLUMN memory_scope TEXT NOT NULL DEFAULT 'none';
+            CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);
+            INSERT INTO schema_migrations(version, applied_at) VALUES (13, '{applied_at}');
             COMMIT;
             """
         )
@@ -2525,6 +2567,186 @@ class DesktopStore:
             _from_text(row["updated_at"]) or _now(),
         )
 
+    # -- projects -----------------------------------------------------------
+
+    def create_project(self, project_id: str, name: str, instruction: str = "", memory: str = "") -> ProjectRecord:
+        project_id = _ensure_identifier(project_id, "project_id")
+        _assert_no_credentials(instruction, "project.instruction")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO projects(project_id, name, instruction, memory, created_at, updated_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (project_id, _ensure_non_empty(name, "name", 200), instruction, memory, timestamp, timestamp),
+            )
+        return ProjectRecord(project_id, name, instruction, memory, _from_text(timestamp) or _now(), _from_text(timestamp) or _now(), None)
+
+    def list_projects(self, include_archived: bool = False) -> tuple[ProjectRecord, ...]:
+        query = "SELECT * FROM projects"
+        if not include_archived:
+            query += " WHERE archived_at IS NULL"
+        query += " ORDER BY updated_at DESC, project_id"
+        with self._lock:
+            rows = self._connection.execute(query).fetchall()
+        return tuple(self._project_from_row(row) for row in rows)
+
+    def get_project(self, project_id: str) -> ProjectRecord | None:
+        project_id = _ensure_identifier(project_id, "project_id")
+        with self._lock:
+            row = self._connection.execute("SELECT * FROM projects WHERE project_id = ?", (project_id,)).fetchone()
+        return self._project_from_row(row) if row is not None else None
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        name: str | None = None,
+        instruction: str | None = None,
+        memory: str | None = None,
+        archived: bool | None = None,
+    ) -> ProjectRecord:
+        existing = self.get_project(project_id)
+        if existing is None:
+            raise StoreValidationError("project does not exist")
+        if instruction is not None:
+            _assert_no_credentials(instruction, "project.instruction")
+        next_name = _ensure_non_empty(name, "name", 200) if name is not None else existing.name
+        next_instruction = instruction if instruction is not None else existing.instruction
+        next_memory = memory if memory is not None else existing.memory
+        archived_at = existing.archived_at
+        if archived is not None:
+            archived_at = _now() if archived else None
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE projects SET name = ?, instruction = ?, memory = ?, updated_at = ?, archived_at = ? WHERE project_id = ?",
+                (next_name, next_instruction, next_memory, timestamp, _to_text(archived_at) if archived_at else None, project_id),
+            )
+        return ProjectRecord(project_id, next_name, next_instruction, next_memory, existing.created_at, _from_text(timestamp) or _now(), archived_at)
+
+    def delete_project(self, project_id: str) -> None:
+        project_id = _ensure_identifier(project_id, "project_id")
+        with self.transaction() as connection:
+            if connection.execute("SELECT 1 FROM projects WHERE project_id = ?", (project_id,)).fetchone() is None:
+                raise StoreValidationError("project does not exist")
+            # The conversations survive; they simply stop belonging to a project.
+            connection.execute("UPDATE conversations SET project_id = NULL, folder_id = NULL WHERE project_id = ?", (project_id,))
+            connection.execute("DELETE FROM project_folders WHERE project_id = ?", (project_id,))
+            connection.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
+
+    def assign_conversation(self, conversation_id: str, project_id: str | None, folder_id: str | None = None) -> None:
+        conversation_id = _ensure_identifier(conversation_id, "conversation_id")
+        if project_id is not None:
+            project_id = _ensure_identifier(project_id, "project_id")
+            if self.get_project(project_id) is None:
+                raise StoreValidationError("project does not exist")
+        if folder_id is not None:
+            folder_id = _ensure_identifier(folder_id, "folder_id")
+            folder = self.get_project_folder(folder_id)
+            if folder is None or folder.project_id != project_id:
+                raise StoreValidationError("folder does not belong to that project")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            if connection.execute(_CONVERSATION_EXISTS_SQL, (conversation_id,)).fetchone() is None:
+                raise StoreValidationError("conversation does not exist")
+            connection.execute(
+                "UPDATE conversations SET project_id = ?, folder_id = ?, updated_at = ? WHERE conversation_id = ?",
+                (project_id, folder_id, timestamp, conversation_id),
+            )
+
+    def set_memory_scope(self, conversation_id: str, scope: str) -> None:
+        if scope not in {"none", "project"}:
+            raise StoreValidationError("memory scope must be none or project")
+        conversation_id = _ensure_identifier(conversation_id, "conversation_id")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            if connection.execute(_CONVERSATION_EXISTS_SQL, (conversation_id,)).fetchone() is None:
+                raise StoreValidationError("conversation does not exist")
+            connection.execute(
+                "UPDATE conversations SET memory_scope = ?, updated_at = ? WHERE conversation_id = ?",
+                (scope, timestamp, conversation_id),
+            )
+
+    def list_project_conversations(self, project_id: str) -> tuple[ConversationRecord, ...]:
+        project_id = _ensure_identifier(project_id, "project_id")
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM conversations WHERE project_id = ? AND archived_at IS NULL ORDER BY updated_at DESC, conversation_id",
+                (project_id,),
+            ).fetchall()
+        return tuple(self._conversation_from_row(row) for row in rows)
+
+    def create_project_folder(self, folder_id: str, project_id: str, name: str, parent_id: str | None = None) -> ProjectFolderRecord:
+        folder_id = _ensure_identifier(folder_id, "folder_id")
+        project_id = _ensure_identifier(project_id, "project_id")
+        if self.get_project(project_id) is None:
+            raise StoreValidationError("project does not exist")
+        if parent_id is not None:
+            parent_id = _ensure_identifier(parent_id, "parent_id")
+            parent = self.get_project_folder(parent_id)
+            if parent is None or parent.project_id != project_id:
+                raise StoreValidationError("parent folder does not belong to that project")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO project_folders(folder_id, project_id, name, parent_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                (folder_id, project_id, _ensure_non_empty(name, "name", 200), parent_id, timestamp),
+            )
+        return ProjectFolderRecord(folder_id, project_id, name, parent_id, _from_text(timestamp) or _now())
+
+    def get_project_folder(self, folder_id: str) -> ProjectFolderRecord | None:
+        folder_id = _ensure_identifier(folder_id, "folder_id")
+        with self._lock:
+            row = self._connection.execute("SELECT * FROM project_folders WHERE folder_id = ?", (folder_id,)).fetchone()
+        return self._folder_from_row(row) if row is not None else None
+
+    def list_project_folders(self, project_id: str) -> tuple[ProjectFolderRecord, ...]:
+        project_id = _ensure_identifier(project_id, "project_id")
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM project_folders WHERE project_id = ? ORDER BY created_at, folder_id", (project_id,)
+            ).fetchall()
+        return tuple(self._folder_from_row(row) for row in rows)
+
+    def rename_project_folder(self, folder_id: str, name: str) -> ProjectFolderRecord:
+        existing = self.get_project_folder(folder_id)
+        if existing is None:
+            raise StoreValidationError("folder does not exist")
+        with self.transaction() as connection:
+            connection.execute("UPDATE project_folders SET name = ? WHERE folder_id = ?", (_ensure_non_empty(name, "name", 200), folder_id))
+        return ProjectFolderRecord(existing.folder_id, existing.project_id, name, existing.parent_id, existing.created_at)
+
+    def delete_project_folder(self, folder_id: str) -> None:
+        existing = self.get_project_folder(folder_id)
+        if existing is None:
+            raise StoreValidationError("folder does not exist")
+        with self.transaction() as connection:
+            # Chats in the folder move up to the project root rather than vanishing.
+            connection.execute("UPDATE conversations SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
+            connection.execute("UPDATE project_folders SET parent_id = ? WHERE parent_id = ?", (existing.parent_id, folder_id))
+            connection.execute("DELETE FROM project_folders WHERE folder_id = ?", (folder_id,))
+
+    @staticmethod
+    def _project_from_row(row: sqlite3.Row) -> ProjectRecord:
+        return ProjectRecord(
+            row["project_id"],
+            row["name"],
+            row["instruction"],
+            row["memory"],
+            _from_text(row["created_at"]) or _now(),
+            _from_text(row["updated_at"]) or _now(),
+            _from_text(row["archived_at"]),
+        )
+
+    @staticmethod
+    def _folder_from_row(row: sqlite3.Row) -> ProjectFolderRecord:
+        return ProjectFolderRecord(
+            row["folder_id"],
+            row["project_id"],
+            row["name"],
+            row["parent_id"],
+            _from_text(row["created_at"]) or _now(),
+        )
+
     @staticmethod
     def _conversation_from_row(row: sqlite3.Row) -> ConversationRecord:
         return ConversationRecord(
@@ -2536,6 +2758,9 @@ class DesktopStore:
             _from_text(row["updated_at"]) or _now(),
             _from_text(row["archived_at"]),
             row["active_parent_message_id"],
+            row["project_id"] if "project_id" in row.keys() else None,
+            row["folder_id"] if "folder_id" in row.keys() else None,
+            row["memory_scope"] if "memory_scope" in row.keys() else "none",
         )
 
     @staticmethod

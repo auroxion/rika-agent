@@ -25,6 +25,28 @@ class WorkspaceRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectRecord:
+    """A named group of conversations with its own instructions and memory."""
+
+    project_id: str
+    name: str
+    instruction: str
+    memory: str
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectFolderRecord:
+    folder_id: str
+    project_id: str
+    name: str
+    parent_id: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationRecord:
     conversation_id: str
     title: str
@@ -34,6 +56,9 @@ class ConversationRecord:
     updated_at: datetime
     archived_at: datetime | None
     active_parent_message_id: str | None = None
+    project_id: str | None = None
+    folder_id: str | None = None
+    memory_scope: str = "none"
 
 
 @dataclass(frozen=True, slots=True)
