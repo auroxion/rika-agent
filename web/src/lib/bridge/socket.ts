@@ -7,6 +7,7 @@ export interface BridgeFrame {
 }
 
 type FrameHandler = (frame: BridgeFrame) => void
+type CloseHandler = (code: number) => void
 
 /** Close codes the bridge uses for a connection it will never accept. */
 const TERMINAL_CLOSE = new Set([4400, 4401, 4403])
@@ -19,6 +20,7 @@ const TERMINAL_CLOSE = new Set([4400, 4401, 4403])
 export class BridgeSocket {
   private socket: WebSocket | null = null
   private handlers = new Set<FrameHandler>()
+  private closers = new Set<CloseHandler>()
   private outbox: string[] = []
 
   constructor(private readonly config: BridgeConfig) {}
@@ -49,6 +51,7 @@ export class BridgeSocket {
       }
       socket.onclose = (event) => {
         if (this.socket === socket) this.socket = null
+        for (const handler of this.closers) handler(event.code)
         if (!TERMINAL_CLOSE.has(event.code)) return
         const message =
           event.code === 4401
@@ -67,6 +70,17 @@ export class BridgeSocket {
     else this.outbox.push(text)
   }
 
+  isOpen(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN
+  }
+
+  onClose(handler: CloseHandler): () => void {
+    this.closers.add(handler)
+    return () => {
+      this.closers.delete(handler)
+    }
+  }
+
   onFrame(handler: FrameHandler): () => void {
     this.handlers.add(handler)
     return () => {
@@ -78,6 +92,7 @@ export class BridgeSocket {
     const socket = this.socket
     this.socket = null
     this.handlers.clear()
+    this.closers.clear()
     this.outbox = []
     socket?.close(1000, 'client closed')
   }

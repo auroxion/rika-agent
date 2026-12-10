@@ -1,26 +1,37 @@
-import { BridgeSocket } from './socket'
+import type { BridgeSocket } from './socket'
+
+type Kind = 'run' | 'channel'
+
+interface Entry {
+  socket: BridgeSocket
+  kind: Kind
+}
 
 /**
- * Sockets currently carrying a run, per chat. A block is answered on the same
- * socket that received it, because that is the connection the bridge is waiting
- * on: a fresh socket has no pending block of its own.
+ * Sockets open for a chat, by chat. A block is answered on the socket that
+ * received it, or on any socket for that chat: the bridge keeps pending blocks
+ * per chat, so an idle channel can still answer a run that outlived a reload.
  */
-const live = new Map<string, BridgeSocket>()
+const live = new Map<string, Entry[]>()
 
-export function registerRunSocket(chatId: string, socket: BridgeSocket): () => void {
-  live.set(chatId, socket)
+export function registerSocket(chatId: string, socket: BridgeSocket, kind: Kind): () => void {
+  const entries = live.get(chatId) ?? []
+  live.set(chatId, [...entries, { socket, kind }])
   return () => {
-    if (live.get(chatId) === socket) live.delete(chatId)
+    const next = (live.get(chatId) ?? []).filter((entry) => entry.socket !== socket)
+    if (next.length === 0) live.delete(chatId)
+    else live.set(chatId, next)
   }
 }
 
 export function answerBlock(chatId: string, blockId: string, answer: unknown): boolean {
-  const socket = live.get(chatId)
-  if (!socket) return false
-  socket.send({ type: 'block_answer', chat_id: chatId, block_id: blockId, answer })
+  const entries = live.get(chatId)
+  if (!entries || entries.length === 0) return false
+  const target = entries.find((entry) => entry.kind === 'run') ?? entries[0]
+  target.socket.send({ type: 'block_answer', chat_id: chatId, block_id: blockId, answer })
   return true
 }
 
-export function hasRunSocket(chatId: string): boolean {
-  return live.has(chatId)
+export function hasSocket(chatId: string): boolean {
+  return (live.get(chatId)?.length ?? 0) > 0
 }

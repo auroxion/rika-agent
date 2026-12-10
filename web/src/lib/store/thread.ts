@@ -4,6 +4,7 @@ import type { AgentEvent, Attachment, Chat, Message, Mode, RuntimeOptions, SubAg
 import { emptyRun, reduceRun, runFromMessage, type RunView } from '../agent/reduce'
 import { useChats } from './chats'
 import { useBlocks } from './blocks'
+import { openChatChannel } from '../bridge/channel'
 import { settingsSnapshot } from './settings'
 import { demoSimulation } from './demo'
 import { reportError, useUi } from './ui'
@@ -116,6 +117,9 @@ async function ensureIdle(chatId: string): Promise<boolean> {
 function notifyBusy(): void {
   useUi.getState().toast('A reply is still running. Stop it or wait for it to finish first.')
 }
+
+/** The idle bridge socket for the open thread, when a bridge is in use. */
+let closeChannel: (() => void) | null = null
 
 /** Locks held for ghost chats that are open in this tab. */
 const ghostHolds = new Map<string, () => void>()
@@ -247,6 +251,8 @@ export const useThread = create<ThreadState>((set, get) => {
       try {
         const data = await loadThread(chatId)
         if (token !== openSeq) return
+        closeChannel?.()
+        closeChannel = openChatChannel(chatId)
         if (data.chat?.ghost) holdGhost(chatId)
         set((s) => (s.chatId === chatId ? { ...data, status: data.chat ? 'ready' : 'notfound', busy: live.has(chatId) } : s))
       } catch (error) {
@@ -257,6 +263,8 @@ export const useThread = create<ThreadState>((set, get) => {
 
     reset: () => {
       openSeq++
+      closeChannel?.()
+      closeChannel = null
       const { chatId, chat } = get()
       set({ chatId: null, chat: null, messages: [], runs: {}, status: 'idle', busy: false, error: undefined })
       if (chatId && chat?.ghost) scheduleGhostDelete(chatId, () => useThread.getState().chatId === chatId)

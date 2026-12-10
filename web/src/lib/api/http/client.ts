@@ -2,7 +2,7 @@ import { ApiError, type ApiClient } from '../client'
 import type { AgentEvent, Chat, Message, Mode, NewChatInput, StreamOptions } from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
-import { registerRunSocket } from '../../bridge/blocks'
+import { registerSocket } from '../../bridge/blocks'
 import type { Block } from '../types'
 import type { BridgeConfig } from '../../bridge/config'
 
@@ -154,7 +154,7 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
 
         const bridge = new BridgeSocket(config)
         socket = bridge
-        release = registerRunSocket(chatId, bridge)
+        release = registerSocket(chatId, bridge, 'run')
         detach = bridge.onFrame((frame) => {
           switch (frame.type) {
             case 'message_started':

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Block } from '../../lib/api/types'
-import { answerBlock, hasRunSocket } from '../../lib/bridge/blocks'
+import { answerBlock, hasSocket } from '../../lib/bridge/blocks'
 import { useBlocks } from '../../lib/store/blocks'
 import { Icon } from '../common/Icon'
 
@@ -49,7 +49,7 @@ function BlockCard({ chatId, block }: { chatId: string; block: Block }) {
   const options = optionsOf(block.payload)
   const fields = fieldsOf(block.payload)
   const isProgress = block.type === 'progress'
-  const live = hasRunSocket(chatId)
+  const live = hasSocket(chatId)
 
   const answer = (value: unknown) => {
     if (!answerBlock(chatId, block.id, value)) return
