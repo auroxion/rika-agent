@@ -141,12 +141,25 @@ carries. Binary only for frames and files.
 | `screenshot` | QMP `screendump` + VNC frame grab |
 | `click` / `move` / `type` / `key` / `scroll` | QMP `input-send-event` |
 | `windows` | guest window enumeration |
+| `cdp_targets` / `cdp` | the DevTools plane below: list pages, run one CDP command |
 | `open_terminal` / `read_terminal` / `write_terminal` / `resize_terminal` | guest PTY sessions |
 | `launch` | guest process spawn |
 
 Chromium's DevTools endpoint is a second plane for browsing, so ordinary web work never touches
 pixels: navigate, click, read DOM and take element screenshots over CDP. The channel proxies to
 `127.0.0.1:9222` inside the container, so CDP is not published either.
+
+`cdp` speaks the protocol over a websocket the container opens to itself, because no websocket
+client ships in the image and a protocol this small is not worth a dependency an agent cannot
+see: handshake, one text frame out, frames in until the reply with our id arrives. The bridge's
+`browser` tool is the caller: `targets`, `navigate`, `url`, `text`, `eval`. This is the difference
+between an agent that reads a page and one that guesses from a screenshot.
+
+A restart replaces that socket inside the container, so a cached connection is dead while the
+machine is healthy. `ContainerMachine.client()` pings before it hands the channel out and
+reconnects once if the ping fails, and a channel error closes the connection so the next call
+makes a new one. Verified live: files written before a restart are still there after it, the
+display and DevTools both answer, and CDP still drives the page (`tests/live_agent_ready.py`).
 
 ## Lifecycle
 

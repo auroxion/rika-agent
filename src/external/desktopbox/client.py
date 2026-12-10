@@ -77,10 +77,20 @@ class DesktopClient:
         request = {"id": self._counter, "method": method, "params": params or {}}
         if payload is not None:
             request["params"] = dict(request["params"], payload_bytes=len(payload))
-        self._socket.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        try:
+            self._socket.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        except (BrokenPipeError, ConnectionResetError, OSError) as error:
+            self.close()
+            raise DesktopChannelError(f"control channel closed: {error}") from error
         if payload:
             self._socket.sendall(payload)
-        header = json.loads(self._readline().decode("utf-8"))
+        try:
+            header = json.loads(self._readline().decode("utf-8"))
+        except (BrokenPipeError, ConnectionResetError, OSError) as error:
+            # The container was restarted under us; the connection is dead and
+            # the next call has to make a new one.
+            self.close()
+            raise DesktopChannelError(f"control channel closed: {error}") from error
         if header.get("id") != self._counter:
             raise DesktopChannelError(f"reply id mismatch: {header.get('id')} != {self._counter}")
         if not header.get("ok"):
@@ -116,6 +126,21 @@ class DesktopClient:
 
     def windows(self) -> list[dict[str, Any]]:
         return self.call("windows")[0].get("windows", [])
+
+    def cdp_targets(self) -> list[dict[str, Any]]:
+        """The pages Chromium is serving to the debugger, inside the sandbox."""
+        return self.call("cdp_targets")[0].get("targets", [])
+
+    def cdp(self, method: str, params: dict[str, Any] | None = None, *,
+            target: str = "", timeout_seconds: float = 20.0) -> dict[str, Any]:
+        """Run one Chrome DevTools Protocol command against a page in the sandbox."""
+        header, _ = self.call("cdp", {
+            "method": method,
+            "params": params or {},
+            "target": target,
+            "timeout_seconds": timeout_seconds,
+        })
+        return header.get("result") or {}
 
     def exec(self, argv: list[str], *, timeout_seconds: float = 120.0,
              cwd: str | None = None) -> dict[str, Any]:

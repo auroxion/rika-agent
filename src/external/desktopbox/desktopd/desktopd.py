@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import io
+import base64
 import json
 import os
 import pty
@@ -348,6 +349,16 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             return {"scrolled": int(params.get("amount", 3))}, None
         if method == "windows":
             return {"windows": desktop.windows()}, None
+        if method == "cdp_targets":
+            return {"targets": cdp_targets()}, None
+        if method == "cdp":
+            result = cdp_call(
+                str(params["method"]),
+                params.get("params") or {},
+                target=str(params.get("target") or ""),
+                timeout=float(params.get("timeout_seconds", 20)),
+            )
+            return {"result": result}, None
         if method == "launch":
             argv = [str(part) for part in params["argv"]]
             process = subprocess.Popen(
@@ -436,6 +447,158 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             }
 
 
+def _chromium_port() -> int:
+    try:
+        return int(os.environ.get("AIRA_CHROMIUM_PORT", "9222"))
+    except ValueError:
+        return 9222
+
+
+class _CdpSocket:
+    """A minimal RFC 6455 client, enough to speak Chrome DevTools Protocol.
+
+    The container ships no websocket library, and adding one to the image for a
+    single protocol would be a dependency an agent cannot see. DevTools' HTTP
+    endpoints only list targets; every useful command (navigate, read the DOM,
+    evaluate script) needs a websocket, so this is the smallest honest client:
+    one text frame out, frames in until the reply with our id arrives.
+    """
+
+    def __init__(self, host: str, port: int, path: str, *, timeout: float = 20.0) -> None:
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.sock.sendall(request.encode())
+        header = b""
+        while b"\r\n\r\n" not in header:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("devtools closed the connection during the handshake")
+            header += chunk
+        status = header.split(b"\r\n", 1)[0]
+        if b"101" not in status:
+            raise RuntimeError(f"devtools refused the websocket: {status.decode(errors='replace')}")
+
+    def send_text(self, text: str) -> None:
+        payload = text.encode()
+        header = bytearray([0x81])
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < (1 << 16):
+            header.append(0x80 | 126)
+            header += length.to_bytes(2, "big")
+        else:
+            header.append(0x80 | 127)
+            header += length.to_bytes(8, "big")
+        mask = os.urandom(4)
+        header += mask
+        self.sock.sendall(bytes(header) + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+    def _read_frame(self) -> tuple[int, bytes]:
+        def read_exactly(count: int) -> bytes:
+            data = b""
+            while len(data) < count:
+                chunk = self.sock.recv(count - len(data))
+                if not chunk:
+                    raise RuntimeError("devtools closed the connection")
+                data += chunk
+            return data
+
+        first, second = read_exactly(2)
+        opcode = first & 0x0F
+        length = second & 0x7F
+        if length == 126:
+            length = int.from_bytes(read_exactly(2), "big")
+        elif length == 127:
+            length = int.from_bytes(read_exactly(8), "big")
+        if second & 0x80:
+            mask = read_exactly(4)
+            data = bytes(byte ^ mask[index % 4] for index, byte in enumerate(read_exactly(length)))
+        else:
+            data = read_exactly(length)
+        return opcode, data
+
+    def command(self, method: str, params: dict[str, Any] | None = None, *,
+                message_id: int = 1, timeout: float = 20.0) -> dict[str, Any]:
+        self.send_text(json.dumps({"id": message_id, "method": method, "params": params or {}}))
+        deadline = time.time() + timeout
+        buffer = b""
+        while time.time() < deadline:
+            opcode, data = self._read_frame()
+            if opcode == 0x8:
+                raise RuntimeError("devtools closed the websocket")
+            if opcode == 0x9:  # ping
+                continue
+            if opcode in (0x1, 0x0):
+                buffer += data
+                try:
+                    message = json.loads(buffer.decode())
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if message.get("id") == message_id:
+                    if "error" in message:
+                        raise RuntimeError(f"devtools error: {message['error']}")
+                    return message.get("result", {})
+                buffer = b""
+        raise TimeoutError(f"no reply from devtools for {method}")
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def cdp_targets(port: int | None = None) -> list[dict[str, Any]]:
+    """The debuggable pages Chromium is serving, from its HTTP endpoint."""
+    import urllib.request
+    target_port = port or _chromium_port()
+    with urllib.request.urlopen(f"http://127.0.0.1:{target_port}/json/list", timeout=5) as response:
+        return json.loads(response.read().decode())
+
+
+def cdp_call(method: str, params: dict[str, Any] | None = None, *,
+             target: str = "", port: int | None = None, timeout: float = 20.0) -> dict[str, Any]:
+    """Run one DevTools command against a page, and return its result.
+
+    ``target`` is a substring of a target's url or title; the first page matches.
+    Everything the agent needs to work a browser with a document rather than a
+    screenshot goes through here.
+    """
+    port = port or _chromium_port()
+    pages = [entry for entry in cdp_targets(port) if entry.get("type") == "page"]
+    if not pages:
+        raise RuntimeError("chromium is not exposing a debuggable page")
+    chosen = pages[0]
+    if target:
+        needle = target.lower()
+        chosen = next(
+            (entry for entry in pages
+             if needle in str(entry.get("url", "")).lower() or needle in str(entry.get("title", "")).lower()),
+            pages[0],
+        )
+    websocket_url = str(chosen.get("webSocketDebuggerUrl") or "")
+    if not websocket_url.startswith("ws://"):
+        raise RuntimeError("the page has no debugger websocket")
+    path = websocket_url.split("ws://", 1)[1]
+    host_and_port, _, route = path.partition("/")
+    host, _, port_text = host_and_port.partition(":")
+    client = _CdpSocket(host or "127.0.0.1", int(port_text or port), "/" + route, timeout=timeout)
+    try:
+        return client.command(method, params, timeout=timeout)
+    finally:
+        client.close()
+
+
 def chromium_devtools(port: int | None = None) -> dict[str, Any]:
     """Report whether Chromium's DevTools endpoint is answering.
 
@@ -443,10 +606,7 @@ def chromium_devtools(port: int | None = None) -> dict[str, Any]:
     shares the host's network stack gets one of its own rather than the default.
     """
     if port is None:
-        try:
-            port = int(os.environ.get("AIRA_CHROMIUM_PORT", "9222"))
-        except ValueError:
-            port = 9222
+        port = _chromium_port()
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as response:

@@ -247,8 +247,20 @@ class ContainerMachine:
 
     # -- control channel ------------------------------------------------
     def client(self) -> DesktopClient:
-        if self._client is None:
-            self._client = DesktopClient(self.spec.socket_path, timeout=120.0).connect()
+        """The control channel, reconnected if the desktop was restarted under it.
+
+        A restart replaces the socket inside the container, so a cached
+        connection is dead even though the machine is healthy. One cheap ping
+        costs less than a caller discovering this halfway through a task.
+        """
+        if self._client is not None:
+            try:
+                self._client.ping()
+                return self._client
+            except Exception:
+                self._client.close()
+                self._client = None
+        self._client = DesktopClient(self.spec.socket_path, timeout=120.0).connect()
         return self._client
 
     # -- commands -------------------------------------------------------

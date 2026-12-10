@@ -7140,6 +7140,33 @@ _AGENT_TOOLS = (
             "Returns resolution and makes image available in GUI tab."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
+    ),    ToolSpec(
+        name="browser",
+        description=(
+            "Drive the browser in the sandbox through the Chrome DevTools Protocol, so a page "
+            "can be read and controlled by its document instead of by pixel coordinates. "
+            "Actions: targets (list open pages), navigate (open a url), url (current address), "
+            "text (visible page text), eval (run javascript in the page and return its value). "
+            "Use this before gui_click/gui_type whenever the target is a web page."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["targets", "navigate", "url", "text", "eval"],
+                    "description": "What to do with the browser.",
+                },
+                "url": {"type": "string", "description": "Address for action=navigate."},
+                "expression": {"type": "string", "description": "JavaScript for action=eval."},
+                "await_promise": {"type": "boolean", "description": "Wait for a promise returned by action=eval."},
+                "target": {
+                    "type": "string",
+                    "description": "Optional substring of a page's url or title, to pick among several open pages.",
+                },
+            },
+            "required": ["action"],
+        },
     ),
 )
 
@@ -7194,6 +7221,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_type", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
+        AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
     )
 }
 
@@ -8249,6 +8277,63 @@ def _agent_tool_executor(
             return f"export artifact store failed: {exc}"
         return f"exported {path} size {size} at {guest_tar} (artifact pending)"
 
+    def handler_browser(name: str, args: dict[str, Any]) -> str:
+        action = str(args.get("action") or "targets")
+        if chat_id is not None:
+            runtime.begin_gui_activity(chat_id)
+        if machine_id is None:
+            return "browser: this chat has no sandbox machine"
+        try:
+            client = manager.get(machine_id).machine.client()
+        except Exception as error:
+            return f"browser: sandbox control channel is not reachable: {error}"
+        target = str(args.get("target") or "")
+        try:
+            if action == "targets":
+                pages = [entry for entry in client.cdp_targets() if entry.get("type") == "page"]
+                if not pages:
+                    return "browser: chromium has no debuggable page open"
+                return "\n".join(
+                    f"{index}. {entry.get('title') or '(untitled)'} - {entry.get('url')}"
+                    for index, entry in enumerate(pages, 1)
+                )
+            if action == "navigate":
+                url = str(args.get("url") or "").strip()
+                if not url:
+                    return "browser: navigate needs a url"
+                if not url.startswith(("http://", "https://", "about:", "file://")):
+                    url = "https://" + url
+                client.cdp("Page.navigate", {"url": url}, target=target, timeout_seconds=30.0)
+                return f"navigating to {url}"
+            if action == "url":
+                result = client.cdp("Runtime.evaluate",
+                                    {"expression": "location.href", "returnByValue": True},
+                                    target=target)
+                return str(result.get("result", {}).get("value") or "")
+            if action == "text":
+                result = client.cdp(
+                    "Runtime.evaluate",
+                    {"expression": "document.body ? document.body.innerText : ''", "returnByValue": True},
+                    target=target,
+                )
+                return str(result.get("result", {}).get("value") or "")[:20000]
+            if action == "eval":
+                expression = str(args.get("expression") or "").strip()
+                if not expression:
+                    return "browser: eval needs an expression"
+                params: dict[str, Any] = {"expression": expression, "returnByValue": True}
+                if args.get("await_promise"):
+                    params["awaitPromise"] = True
+                result = client.cdp("Runtime.evaluate", params, target=target, timeout_seconds=30.0)
+                if result.get("exceptionDetails"):
+                    details = result["exceptionDetails"]
+                    return f"browser: javascript error: {details.get('text') or details}"
+                value = result.get("result", {})
+                return str(value.get("value", value.get("description") or ""))[:20000]
+            return f"browser: unknown action {action!r}"
+        except Exception as error:
+            return f"browser: {error}"
+
     def handler_gui_click_gui_type_gui_scroll_gui_observe(name: str, args: dict[str, Any]) -> str:
         if chat_id is not None:
             runtime.begin_gui_activity(chat_id)
@@ -8353,6 +8438,7 @@ def _agent_tool_executor(
         "gui_type": handler_gui_click_gui_type_gui_scroll_gui_observe,
         "gui_scroll": handler_gui_click_gui_type_gui_scroll_gui_observe,
         "gui_observe": handler_gui_click_gui_type_gui_scroll_gui_observe,
+        "browser": handler_browser,
     }
 
     _policy_cards: set[str] = set()
