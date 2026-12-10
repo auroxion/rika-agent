@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .engine import DockerEngine, EngineError
-from .machine import ContainerMachine, create_kwargs
+from .machine import ContainerMachine, MachineStateError, create_kwargs
 from .models import CommandResult, GuestFileInfo, MachineSpec, MachineState
 
 
@@ -237,14 +237,25 @@ class ContainerMachineManager:
             raise RuntimeError(result.stderr.strip() or "mkdir failed")
         return GuestFileInfo(path=guest_path, size=0)
 
-    def events(self, machine_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
-        return []
-
-    def artifacts(self, machine_id: str) -> list[str]:
-        return []
-
     def provenance(self, machine_id: str) -> dict[str, Any]:
-        return {"runtime": self.runtime(), "socket": self.socket_path, "label": self.runtime_label}
+        """What this sandbox actually is, for a report or a support bundle."""
+        record = self.get(machine_id)
+        info = self.engine.inspect(record.container_id) or {}
+        state = info.get("State") or {}
+        return {
+            "runtime": self.runtime(),
+            "socket": self.socket_path,
+            "label": self.runtime_label,
+            "machine_id": record.machine_id,
+            "container_id": record.container_id,
+            "image": info.get("Config", {}).get("Image") or record.spec.image,
+            "image_id": info.get("Image", ""),
+            "created": info.get("Created"),
+            "started_at": state.get("StartedAt"),
+            "finished_at": state.get("FinishedAt"),
+            "exit_code": state.get("ExitCode"),
+            "restore_note": record.machine.restore_note,
+        }
 
 
 def _with_machine_id(spec: MachineSpec, machine_id: str) -> MachineSpec:
@@ -254,19 +265,24 @@ def _with_machine_id(spec: MachineSpec, machine_id: str) -> MachineSpec:
     return replace(spec, machine_id=machine_id)
 
 
-def _resolve_image(spec: MachineSpec) -> str:
-    """Pick the OCI image for this sandbox.
+_DISK_IMAGE_SUFFIXES = (".qcow2", ".img", ".raw", ".iso", ".vmdk")
 
-    The VM-era setting points at a qcow2 disk. A container has no disk image, so
-    a disk path falls back to the sandbox image instead of failing the start; the
-    setting itself should migrate to an OCI reference.
+
+def _resolve_image(spec: MachineSpec) -> str:
+    """The OCI image this sandbox starts from.
+
+    A disk path is refused rather than swapped for something else: silently
+    booting a different image than the one asked for is how a user ends up with a
+    desktop they cannot explain.
     """
-    import os
-    candidate = spec.image
-    if spec.disk_image is not None and spec.image == "aira/desktop:latest":
-        candidate = str(spec.disk_image)
-    if candidate.endswith((".qcow2", ".img", ".raw", ".iso", ".vmdk")):
-        return os.environ.get("AIRA_SANDBOX_IMAGE", "aira/desktop:latest")
+    candidate = (spec.image or "").strip()
+    if not candidate:
+        raise MachineStateError("the sandbox has no image reference")
+    if candidate.endswith(_DISK_IMAGE_SUFFIXES):
+        raise MachineStateError(
+            f"{candidate!r} is a disk image path; the container sandbox starts from an OCI image "
+            "reference such as aira/desktop:latest"
+        )
     return candidate
 
 
