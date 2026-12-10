@@ -272,7 +272,7 @@ class OpenAICompatibleClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": True})
+        _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": True}), request)
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
@@ -325,7 +325,7 @@ class OpenAICompatibleClient(_HTTPClient):
                     yield ProviderChunk(content, finished=finished, usage=usage)
 
     def _non_streaming_round(self, profile: ProviderProfile, model_id: str, request: ProviderRequest, credential: str) -> Iterator[ProviderChunk]:
-        payload = self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": False})
+        _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": False}), request)
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "application/json", "Idempotency-Key": request.idempotency_key})
@@ -366,9 +366,12 @@ class OpenAIResponsesClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(
-            profile,
-            {"model": model_id, "messages": _openai_history(request, include_system=False), "stream": True},
+        payload = _responses_sampling(
+            self._body(
+                profile,
+                {"model": model_id, "messages": _openai_history(request, include_system=False), "stream": True},
+            ),
+            request,
         )
         if request.system:
             payload["instructions"] = request.system
@@ -405,7 +408,7 @@ class AnthropicClient(_HTTPClient):
         if not isinstance(max_tokens, int) or max_tokens < 1:
             raise AiraError(ErrorCode.VALIDATION, "Anthropic max_tokens must be positive.", "provider", False)
         tools, messages = _anthropic_tools_and_messages(request)
-        payload = self._body(profile, {"model": model_id, "max_tokens": max_tokens, "messages": messages, "stream": True})
+        _anthropic_sampling(self._body(profile, {"model": model_id, "max_tokens": max_tokens, "messages": messages, "stream": True}), request)
         if request.system:
             payload["system"] = request.system
         if tools:
@@ -463,7 +466,7 @@ class GoogleGeminiClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(profile, {"contents": _gemini_history(request)})
+        _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"x-goog-api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream"})
@@ -503,7 +506,7 @@ class VertexAIClient(GoogleGeminiClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(profile, {"contents": _gemini_history(request)})
+        _gemini_sampling(self._body(profile, {"contents": _gemini_history(request)}), request)
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
@@ -550,7 +553,7 @@ class AzureOpenAIClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(profile, {"messages": _openai_history(request), "stream": True})
+        _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
         url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         with self._open(url_request, profile, model_id) as response:
@@ -584,7 +587,7 @@ class OllamaClient(_HTTPClient):
         headers = {"Content-Type": "application/json", "Accept": "application/x-ndjson"}
         if credential:
             headers["Authorization"] = f"Bearer {credential}"
-        payload = self._body(profile, {"model": model_id, "messages": _openai_history(request), "stream": True})
+        _ollama_sampling(self._body(profile, {"model": model_id, "messages": _openai_history(request), "stream": True}), request)
         url_request = Request(f"{self._base_url(profile)}/api/chat", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=self._headers(profile, headers), method="POST")
         with self._open(url_request, profile, model_id) as response:
             for raw_line in response:
@@ -620,7 +623,7 @@ class CloudflareWorkersAIClient(_HTTPClient):
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
         credential = self._credential(profile)
-        payload = self._body(profile, {"messages": _openai_history(request), "stream": True})
+        _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
         url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         with self._open(url_request, profile, model_id) as response:
@@ -673,7 +676,7 @@ class AWSBedrockClient(_HTTPClient):
         return _sigv4_headers(method, url, body, access_key, secret_key, region, session_token)
 
     def stream(self, profile: ProviderProfile, model_id: str, request: ProviderRequest) -> Iterator[ProviderChunk]:
-        payload = self._body(profile, {"messages": _bedrock_history(request)})
+        _bedrock_sampling(self._body(profile, {"messages": _bedrock_history(request)}), request)
         if request.system:
             payload["system"] = [{"text": request.system}]
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -694,6 +697,149 @@ class AWSBedrockClient(_HTTPClient):
             return error.code in {400, 401, 403, 404, 405}
         except (URLError, AiraError):
             return False
+
+
+def _sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """Attach the user's sampling choices in the OpenAI chat-completions shape."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    if settings.temperature is not None:
+        payload["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        payload["top_p"] = settings.top_p
+    if settings.max_output_tokens is not None:
+        payload["max_tokens"] = settings.max_output_tokens
+    if settings.frequency_penalty is not None:
+        payload["frequency_penalty"] = settings.frequency_penalty
+    if settings.presence_penalty is not None:
+        payload["presence_penalty"] = settings.presence_penalty
+    if settings.seed is not None:
+        payload["seed"] = settings.seed
+    if settings.stop:
+        payload["stop"] = list(settings.stop)
+    if settings.service_tier is not None:
+        payload["service_tier"] = settings.service_tier
+    return payload
+
+
+def _responses_sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """The Responses protocol names the reply cap ``max_output_tokens``."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    if settings.temperature is not None:
+        payload["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        payload["top_p"] = settings.top_p
+    if settings.max_output_tokens is not None:
+        payload["max_output_tokens"] = settings.max_output_tokens
+    if settings.service_tier is not None:
+        payload["service_tier"] = settings.service_tier
+    return payload
+
+
+def _anthropic_sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """Anthropic takes stop_sequences and an extended-thinking budget block."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    if settings.thinking_budget is not None:
+        # Extended thinking pins temperature and forbids top_p, so the budget
+        # wins over the sliders rather than the request being rejected.
+        # Anthropic counts reasoning inside max_tokens and rejects a cap at or
+        # below the budget, so the reply cap is raised to leave room to answer.
+        budget = settings.thinking_budget
+        cap = settings.max_output_tokens if settings.max_output_tokens is not None else payload.get("max_tokens")
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap <= budget:
+            cap = budget + 4096
+        payload["max_tokens"] = cap
+        payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        payload["temperature"] = 1
+        if settings.stop:
+            payload["stop_sequences"] = list(settings.stop)
+        return payload
+    if settings.temperature is not None:
+        payload["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        payload["top_p"] = settings.top_p
+    if settings.stop:
+        payload["stop_sequences"] = list(settings.stop)
+    if settings.max_output_tokens is not None:
+        payload["max_tokens"] = settings.max_output_tokens
+    return payload
+
+
+def _gemini_sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """Gemini nests sampling under ``generationConfig``."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    config = payload.get("generationConfig")
+    config = dict(config) if isinstance(config, Mapping) else {}
+    if settings.temperature is not None:
+        config["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        config["topP"] = settings.top_p
+    if settings.top_k is not None:
+        config["topK"] = settings.top_k
+    if settings.max_output_tokens is not None:
+        config["maxOutputTokens"] = settings.max_output_tokens
+    if settings.stop:
+        config["stopSequences"] = list(settings.stop)
+    if config:
+        payload["generationConfig"] = config
+    if settings.thinking_budget is not None:
+        payload["generationConfig"] = {**config, "thinkingConfig": {"thinkingBudget": settings.thinking_budget}}
+    return payload
+
+
+def _ollama_sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """Ollama keeps sampling under ``options`` and calls the cap ``num_predict``."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    options = payload.get("options")
+    options = dict(options) if isinstance(options, Mapping) else {}
+    if settings.temperature is not None:
+        options["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        options["top_p"] = settings.top_p
+    if settings.top_k is not None:
+        options["top_k"] = settings.top_k
+    if settings.max_output_tokens is not None:
+        options["num_predict"] = settings.max_output_tokens
+    if settings.frequency_penalty is not None:
+        options["frequency_penalty"] = settings.frequency_penalty
+    if settings.presence_penalty is not None:
+        options["presence_penalty"] = settings.presence_penalty
+    if settings.seed is not None:
+        options["seed"] = settings.seed
+    if settings.stop:
+        options["stop"] = list(settings.stop)
+    if options:
+        payload["options"] = options
+    return payload
+
+
+def _bedrock_sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
+    """Bedrock Converse keeps sampling under ``inferenceConfig``."""
+    settings = request.generation
+    if settings is None or settings.is_empty():
+        return payload
+    config = payload.get("inferenceConfig")
+    config = dict(config) if isinstance(config, Mapping) else {}
+    if settings.temperature is not None:
+        config["temperature"] = settings.temperature
+    if settings.top_p is not None:
+        config["topP"] = settings.top_p
+    if settings.max_output_tokens is not None:
+        config["maxTokens"] = settings.max_output_tokens
+    if settings.stop:
+        config["stopSequences"] = list(settings.stop)
+    if config:
+        payload["inferenceConfig"] = config
+    return payload
 
 
 def _sigv4_headers(method: str, url: str, body: bytes, access_key: str, secret_key: str, region: str, session_token: str = "") -> dict[str, str]:

@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from desktop_store import DesktopStore
-from provider_orchestrator import Capability, ProviderOrchestrator, ProviderRequest
+from provider_orchestrator import Capability, GenerationSettings, ProviderOrchestrator, ProviderRequest
 from resilience_kit import AiraError, BackoffPolicy, ErrorCode
 
 from .models import AgentTask, ConversationEvent, ConversationEventType, TaskBudget, TaskState
@@ -54,6 +54,7 @@ class ConversationRuntime:
         metadata: Mapping[str, Any] | None = None,
         history: tuple[Mapping[str, Any], ...] | None = None,
         system: str | None = None,
+        generation: GenerationSettings | None = None,
     ) -> Iterator[ConversationEvent]:
         """Persist and stream a single assistant response through the router."""
         run = self._store.create_or_get_run(run_id, conversation_id, idempotency_key, status="queued")
@@ -119,6 +120,7 @@ class ConversationRuntime:
             dict(metadata or {}),
             history=tuple(dict(message) for message in (history or ())),
             system=system,
+            generation=generation,
         )
         try:
             if max_preoutput_retries is not None and (isinstance(max_preoutput_retries, bool) or not isinstance(max_preoutput_retries, int) or not 0 <= max_preoutput_retries <= 100_000):

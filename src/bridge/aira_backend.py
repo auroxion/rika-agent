@@ -71,7 +71,7 @@ from desktop_store import BotRegistrationRecord, ConversationStateRecord, Deskto
 from desktop_store.errors import CredentialBoundaryError, DesktopStoreError, StoreValidationError
 from local_vault import LocalVaultError, VaultSession
 from provider_orchestrator import (
-    CATALOG, Capability, ModelSpec, ProviderKind, ProviderOrchestrator, ProviderProfile, ProviderRequest, ToolSpec, UsageCertainty,
+    CATALOG, Capability, GenerationSettings, ModelSpec, ProviderKind, ProviderOrchestrator, ProviderProfile, ProviderRequest, ToolSpec, UsageCertainty,
     client_for_profile,
 )
 from agent_loop import AgentLoop, StreamRetryPolicy, ToolErrorCode, ToolExecutionError, retained_preview
@@ -5642,6 +5642,33 @@ def _resilience_setting(key: str, default: Any) -> Any:
     return default if record is None else record.value
 
 
+def _generation_settings() -> GenerationSettings | None:
+    """Read the sampling choices the user saved, or ``None`` when they saved none.
+
+    ``None`` means "let the provider decide", which is not the same as a zero
+    temperature, so an empty set is passed through as nothing at all rather than
+    as a payload of nulls.
+    """
+    raw_stop = _resilience_setting("generation.stop_sequences", "")
+    stop = tuple(line.strip() for line in str(raw_stop or "").splitlines() if line.strip())[:4]
+    try:
+        settings = GenerationSettings(
+            temperature=_resilience_setting("generation.temperature", None),
+            top_p=_resilience_setting("generation.top_p", None),
+            top_k=_resilience_setting("generation.top_k", None),
+            max_output_tokens=_resilience_setting("generation.max_output_tokens", None),
+            frequency_penalty=_resilience_setting("generation.frequency_penalty", None),
+            presence_penalty=_resilience_setting("generation.presence_penalty", None),
+            seed=_resilience_setting("generation.seed", None),
+            stop=stop,
+            service_tier=_resilience_setting("generation.service_tier", None),
+            thinking_budget=_resilience_setting("generation.thinking_budget", None),
+        )
+    except ValueError as error:
+        raise AiraError(ErrorCode.VALIDATION, f"A saved generation setting is invalid: {error}", "provider", False) from error
+    return None if settings.is_empty() else settings
+
+
 #: Default agent-run budgets; all four are overridable from settings (finding W26).
 _AGENT_RUN_BUDGET_DEFAULTS: dict[str, Any] = {
     "agent.max_steps": 24,
@@ -6148,6 +6175,7 @@ async def _stream_provider_message_locked(
                 pinned_provider_id=selected_model["provider_id"] if selected_model is not None else None,
                 pinned_model_id=selected_model["model_id"] if selected_model is not None else None,
                 metadata={"attachments": [_attachment_payload(item) for item in chat.pending_attachments]},
+                generation=_generation_settings(),
             ):
                 loop.call_soon_threadsafe(event_queue.put_nowait, produced_event)
         except BaseException as error:
@@ -7977,6 +8005,7 @@ async def _stream_agent_message_locked(
                 system=agent_system,
                 max_total_tokens=agent_budgets["agent.max_total_tokens"],
                 deadline_seconds=agent_budgets["agent.deadline_seconds"],
+                generation=_generation_settings(),
             ).run(
                 conversation_id=chat.chat_id,
                 goal=goal,

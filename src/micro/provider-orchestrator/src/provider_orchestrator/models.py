@@ -219,6 +219,67 @@ class ToolCall:
 
 
 @dataclass(frozen=True, slots=True)
+class GenerationSettings:
+    """Sampling controls the user chose for this request.
+
+    ``None`` means "leave it to the provider", which is different from a
+    deliberate zero (temperature 0 is a real, common choice), so every field
+    stays optional and an empty settings object adds nothing to the payload.
+    """
+
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    max_output_tokens: int | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+    seed: int | None = None
+    stop: tuple[str, ...] = ()
+    service_tier: str | None = None
+    thinking_budget: int | None = None
+
+    def __post_init__(self) -> None:
+        def number(name: str, value: Any, low: float, high: float) -> None:
+            if value is None:
+                return
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a number when provided")
+            if not low <= float(value) <= high:
+                raise ValueError(f"{name} must be between {low} and {high}")
+
+        def whole(name: str, value: Any, low: int, high: int | None = None) -> None:
+            if value is None:
+                return
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be a whole number when provided")
+            if value < low:
+                raise ValueError(f"{name} must be at least {low}")
+            if high is not None and value > high:
+                raise ValueError(f"{name} must be at most {high}")
+
+        number("temperature", self.temperature, 0.0, 2.0)
+        number("top_p", self.top_p, 0.0, 1.0)
+        whole("top_k", self.top_k, 1, 1000)
+        whole("max_output_tokens", self.max_output_tokens, 1)
+        number("frequency_penalty", self.frequency_penalty, -2.0, 2.0)
+        number("presence_penalty", self.presence_penalty, -2.0, 2.0)
+        whole("seed", self.seed, 0, 2_147_483_647)
+        whole("thinking_budget", self.thinking_budget, 1024)
+        if self.stop:
+            if not isinstance(self.stop, tuple) or len(self.stop) > 4:
+                raise ValueError("at most four stop sequences are supported")
+            for item in self.stop:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("stop sequences must be non-empty strings")
+        if self.service_tier is not None and self.service_tier not in {"standard", "flex", "priority"}:
+            raise ValueError("service_tier must be standard, flex or priority")
+
+    def is_empty(self) -> bool:
+        """True when the user asked for nothing, so the provider decides."""
+        return self == GenerationSettings()
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderRequest:
     conversation_id: str
     prompt: str
@@ -230,6 +291,7 @@ class ProviderRequest:
     tools: tuple[ToolSpec, ...] = ()
     history: tuple[Mapping[str, Any], ...] = ()
     system: str | None = None
+    generation: GenerationSettings | None = None
 
     def __post_init__(self) -> None:
         if not self.conversation_id or not self.idempotency_key:

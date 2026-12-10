@@ -183,6 +183,123 @@ _DEFINITIONS = (
         minimum=2,
         maximum=40,
     ),
+    # Generation: sampling the provider is asked to use for every chat call.
+    SettingDefinition(
+        "generation.temperature",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="float",
+        label="Temperature",
+        description="Lower is more predictable, higher is more varied. Empty leaves the provider default.",
+        nullable=True,
+        minimum=0,
+        maximum=2,
+    ),
+    SettingDefinition(
+        "generation.top_p",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="float",
+        label="Top P",
+        description="Limit choices to the most likely words that add up to this share. Empty leaves the provider default.",
+        nullable=True,
+        minimum=0,
+        maximum=1,
+    ),
+    SettingDefinition(
+        "generation.top_k",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="int",
+        label="Top K",
+        description="Only consider the K most likely words. Used by models that support it; empty means off.",
+        nullable=True,
+        minimum=1,
+        maximum=1000,
+    ),
+    SettingDefinition(
+        "generation.max_output_tokens",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="int",
+        label="Maximum reply length",
+        description="Largest number of tokens in one reply. Empty uses the model default.",
+        nullable=True,
+        minimum=1,
+        maximum=1_000_000,
+    ),
+    SettingDefinition(
+        "generation.frequency_penalty",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="float",
+        label="Frequency penalty",
+        description="Discourages repeating the same words. Providers that do not support it ignore it.",
+        nullable=True,
+        minimum=-2,
+        maximum=2,
+    ),
+    SettingDefinition(
+        "generation.presence_penalty",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="float",
+        label="Presence penalty",
+        description="Encourages new topics. Providers that do not support it ignore it.",
+        nullable=True,
+        minimum=-2,
+        maximum=2,
+    ),
+    SettingDefinition(
+        "generation.seed",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="int",
+        label="Seed",
+        description="A fixed number makes repeated requests more consistent where the provider supports it.",
+        nullable=True,
+        minimum=0,
+        maximum=2_147_483_647,
+    ),
+    SettingDefinition(
+        "generation.stop_sequences",
+        SettingsSection.GENERATION,
+        "",
+        "next_provider_call",
+        kind="multiline_text",
+        label="Stop sequences",
+        description="One per line, up to four. Generation ends when one of them appears.",
+    ),
+    SettingDefinition(
+        "generation.service_tier",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="enum",
+        label="Service tier",
+        description="Where a provider offers tiers, this chooses between price and speed.",
+        choices=(("standard", "Standard"), ("flex", "Flex (cheaper, slower)"), ("priority", "Priority (faster, costs more)")),
+        nullable=True,
+    ),
+    SettingDefinition(
+        "generation.thinking_budget",
+        SettingsSection.GENERATION,
+        None,
+        "next_provider_call",
+        kind="int",
+        label="Thinking token budget",
+        description="Caps reasoning tokens for providers that take a number. Empty leaves the provider default.",
+        nullable=True,
+        minimum=1024,
+        maximum=128_000,
+    ),
     SettingDefinition(
         "tools.web_search",
         SettingsSection.GENERAL,
@@ -662,6 +779,46 @@ class SettingsConsole:
             raise AiraError(
                 ErrorCode.VALIDATION, "Between 2 and 40 recent messages can be kept word for word.", "settings", False
             )
+        if key in {"generation.temperature"} and value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= 2
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Temperature must be between 0 and 2, or empty.", "settings", False)
+        if key in {"generation.top_p"} and value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= 1
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Top P must be between 0 and 1, or empty.", "settings", False)
+        if key in {"generation.frequency_penalty", "generation.presence_penalty"} and value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not -2 <= float(value) <= 2
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "A penalty must be between -2 and 2, or empty.", "settings", False)
+        if key == "generation.top_k" and value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 1000
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Top K must be between 1 and 1000, or empty.", "settings", False)
+        if key == "generation.max_output_tokens" and value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 1_000_000
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "Maximum reply length must be a positive number of tokens, or empty.", "settings", False
+            )
+        if key == "generation.seed" and value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 2_147_483_647
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "A seed must be a whole number, or empty.", "settings", False)
+        if key == "generation.thinking_budget" and value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1024 <= value <= 128_000
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "A thinking budget must be between 1024 and 128000 tokens, or empty.", "settings", False
+            )
+        if key == "generation.stop_sequences" and (
+            not isinstance(value, str) or len(value) > 400 or len([line for line in value.splitlines() if line.strip()]) > 4
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "Stop sequences must be at most four short lines of text.", "settings", False
+            )
+        if key == "generation.service_tier" and value is not None and value not in {"standard", "flex", "priority"}:
+            raise AiraError(ErrorCode.VALIDATION, "That service tier is not supported.", "settings", False)
         if key == "tools.web_search" and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "Web search needs a boolean value.", "settings", False)
         if key == "tools.web_search_provider" and value not in {

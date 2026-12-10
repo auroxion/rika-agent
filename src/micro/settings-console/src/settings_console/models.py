@@ -17,6 +17,7 @@ class SettingsSection(StrEnum):
     MCP_SKILLS = "mcp_skills"
     COMPUTER_TERMINAL = "computer_terminal"
     PRIVACY_DIAGNOSTICS = "privacy_diagnostics"
+    GENERATION = "generation"
     RESILIENCE = "resilience"
     AGENT = "agent"
     NETWORK = "network"

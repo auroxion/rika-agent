@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from provider_orchestrator import Capability, ProviderChunk, ProviderRequest, ToolSpec
+from provider_orchestrator import Capability, GenerationSettings, ProviderChunk, ProviderRequest, ToolSpec
 
 Executor = Callable[[str, dict[str, Any]], str]
 StreamFn = Callable[[ProviderRequest], Iterator[ProviderChunk]]
@@ -172,6 +172,7 @@ class AgentLoop:
         system: str | None = None,
         max_total_tokens: int | None = None,
         deadline_seconds: float | None = None,
+        generation: GenerationSettings | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -198,6 +199,7 @@ class AgentLoop:
         self._retry_policy = retry_policy if retry_policy is not None else StreamRetryPolicy()
         self._spill_handler = spill_handler
         self._system = system
+        self._generation = generation
         self._max_total_tokens = max_total_tokens
         self._deadline_seconds = float(deadline_seconds) if deadline_seconds is not None else None
 
@@ -355,6 +357,7 @@ class AgentLoop:
                 tools=tools,
                 history=tuple(messages),
                 system=self._system,
+                generation=self._generation,
             )
             if self._request_guard is not None:
                 request = self._request_guard(request)

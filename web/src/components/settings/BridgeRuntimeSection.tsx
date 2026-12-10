@@ -44,6 +44,7 @@ const SECTION_LABELS: Record<string, string> = {
   mcp_skills: 'MCP and skills',
   computer_terminal: 'Computer and terminal',
   privacy_diagnostics: 'Privacy and diagnostics',
+  generation: 'Generation',
   resilience: 'Resilience',
   agent: 'Agent',
   network: 'Network',
