@@ -721,7 +721,8 @@ class DesktopRuntime:
         self.data_dir = data_dir
         self.bridge_token_path = data_dir / "bridge.token"
         self.bridge_token = self._load_or_create_bridge_token(self.bridge_token_path)
-        self.machine_manager = ManagedMachineManager(data_dir / "machinebox")
+        self.machine_manager = ManagedMachineManager(
+            data_dir / "machinebox", network_fallback=self._network_fallback())
         self.artifacts_dir = data_dir / "artifacts"
         self.artifacts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.artifacts_dir.chmod(0o700)
@@ -1301,6 +1302,22 @@ class DesktopRuntime:
         record = self.store.get_setting(key)
         return default if record is None else record.value
 
+    def _network_fallback(self) -> str:
+        """What a sandbox does when the engine cannot build the network it wants.
+
+        "none" keeps the sandbox isolated with no internet; "host" keeps the
+        internet by sharing the host's stack, which costs the isolation. Read
+        once, when the manager is built, because it is a property of the host's
+        engine rather than of one sandbox.
+        """
+        # The module-level runtime is built before its store exists, and the
+        # manager is created in __init__; every later sandbox start re-reads
+        # this, so the constructor only needs a sane default.
+        if getattr(self, "store", None) is None:
+            return "none"
+        value = self._setting_value("computer.sandbox_network_fallback", "none")
+        return value if value in {"none", "host"} else "none"
+
     def _vm_configuration(self) -> dict[str, Any]:
         memory_mb = self._setting_value("computer.vm_memory_mb", 2048)
         cpu_cores = self._setting_value("computer.vm_cpu_cores", 2)
@@ -1384,6 +1401,8 @@ class DesktopRuntime:
             "legacy_base_image_ignored": self._legacy_base_image_ignored(),
             "restore_note": getattr(getattr(managed, "vm", None), "restore_note", None) if managed else None,
             "limits": getattr(getattr(managed, "vm", None), "limits", None) if managed else None,
+            "network": getattr(getattr(managed, "vm", None), "network_report", None) if managed else None,
+            "network_fallback": self._network_fallback(),
             "ignored_settings": self._ignored_settings(),
             "machine_running": running,
             "machine_id": managed.machine_id if running and managed is not None else None,
@@ -1405,6 +1424,9 @@ class DesktopRuntime:
             self.shutdown_chat_machine(chat_id)
         sandbox_image = self._configured_sandbox_image()
         configuration = self._vm_configuration()
+        # Re-read the fallback for each new sandbox: it is a host-engine
+        # property the user may have just changed, not a startup constant.
+        self.machine_manager.network_fallback = self._network_fallback()
         machine_id = self._machine_id_for_chat(chat_id)
         work_dir = self.data_dir / "machines" / f"machine-{machine_id}"
         # The sandbox is the agent's own disposable machine. It gets the image

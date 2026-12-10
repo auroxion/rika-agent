@@ -616,6 +616,19 @@ _DEFINITIONS = (
         description="Allow the sandbox to reach the network. Applies the next time one starts.",
     ),
     SettingDefinition(
+        "computer.sandbox_network_fallback",
+        SettingsSection.COMPUTER_TERMINAL,
+        "none",
+        "next_machine",
+        kind="enum",
+        label="When the sandbox network cannot be created",
+        description="Some engines cannot build a private network (a host without netavark or pasta)."
+        " \"No internet\" still starts the sandbox and keeps it isolated. \"Share the host network\""
+        " keeps the internet, but the sandbox can then reach services on this machine and is not"
+        " separated from other sandboxes.",
+        choices=(("none", "No internet"), ("host", "Share the host network")),
+    ),
+    SettingDefinition(
         "computer.preview_refresh_ms",
         SettingsSection.COMPUTER_TERMINAL,
         200,
@@ -1029,6 +1042,8 @@ class SettingsConsole:
             raise AiraError(ErrorCode.VALIDATION, "VM KVM mode must be auto or disabled.", "settings", False)
         if key == "computer.vm_internet" and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "VM internet access must be a boolean.", "settings", False)
+        if key == "computer.sandbox_network_fallback" and value not in {"none", "host"}:
+            raise AiraError(ErrorCode.VALIDATION, "Sandbox network fallback must be none or host.", "settings", False)
         if key == "computer.preview_refresh_ms" and (not isinstance(value, int) or isinstance(value, bool) or not 100 <= value <= 5_000):
             raise AiraError(ErrorCode.VALIDATION, "VM preview refresh must be between 100 and 5000 milliseconds.", "settings", False)
         if key == "artifacts.max_file_bytes" and value is not None and (not isinstance(value, int) or isinstance(value, bool) or not 1_024 <= value <= 256 * 1024 * 1024):

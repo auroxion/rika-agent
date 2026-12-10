@@ -14,11 +14,12 @@ neither problem.
 
 usage: live_bridge_e2e.py [--socket PATH] [--image REF] [--no-internet]
 
-  --no-internet  set computer.vm_internet=false first. Needed on a host whose
-                 container networking cannot start (no netavark, no pasta):
-                 with internet on the bridge asks for a bridge network and the
-                 engine refuses, which is the host's limitation, not the
-                 bridge's. The failure message names the reason either way.
+  --internet     set computer.vm_internet=true first (the stock setting)
+  --no-internet  set computer.vm_internet=false first
+
+With internet on, a host whose engine cannot build a private network lands on
+the sandbox network fallback: the sandbox still starts, and machine_status says
+which network it got and what that costs.
 """
 
 from __future__ import annotations
@@ -69,6 +70,8 @@ runtime = ab.DesktopRuntime()
 chat = "e2e-chat"
 if "--no-internet" in sys.argv:
     runtime.store.set_setting("computer.vm_internet", False)
+elif "--internet" in sys.argv:
+    runtime.store.set_setting("computer.vm_internet", True)
 
 try:
     managed = runtime.ensure_chat_machine(chat)
@@ -94,6 +97,9 @@ check("machine_status reports the running machine", status["machine_running"] is
 check("machine_status names the image", status["sandbox_image"] == IMAGE, str(status["sandbox_image"]))
 check("machine_status carries the limits report", isinstance(status.get("limits"), dict),
       str(status.get("limits"))[:120])
+check("machine_status says which network is in use",
+      isinstance(status.get("network"), dict) and status["network"].get("in_use"),
+      str(status.get("network"))[:160])
 check("machine_status lists the ignored setting",
       any(entry["key"] == "computer.vm_kvm_mode" for entry in status.get("ignored_settings", [])))
 

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+import logging
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator
 
 from .engine import DockerEngine, EngineError
+
+_LOG = logging.getLogger("aira.desktopbox")
 from .machine import ContainerMachine, MachineStateError, create_kwargs
-from .models import CommandResult, GuestFileInfo, MachineSpec, MachineState
+from .models import CommandResult, GuestFileInfo, MachineSpec, MachineState, NetworkMode
 
 
 class BootTimeoutError(RuntimeError):
@@ -51,12 +54,21 @@ class ContainerMachineManager:
     """Owns every sandbox container on one engine socket."""
 
     def __init__(self, data_dir: Path | str, *, socket_path: str | None = None,
-                 engine: DockerEngine | None = None, runtime_label: str = "") -> None:
+                 engine: DockerEngine | None = None, runtime_label: str = "",
+                 network_fallback: str = "none") -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.socket_path = socket_path or _default_socket()
         self.engine = engine or DockerEngine(self.socket_path)
         self.runtime_label = runtime_label or self.socket_path
+        # What to do when the engine cannot set up the network the sandbox
+        # asked for. "none" keeps the sandbox isolated without internet;
+        # "host" keeps the internet by sharing the host's network stack, which
+        # costs the isolation. Never silently: the machine records which one it
+        # got and machine_status reports it.
+        # An empty value means "do not fall back": the sandbox gets the network
+        # it asked for or the start fails.
+        self.network_fallback = network_fallback if network_fallback in {"none", "host"} else ""
         self._machines: dict[str, ContainerMachine] = {}
         self._specs: dict[str, MachineSpec] = {}
 
@@ -82,7 +94,7 @@ class ContainerMachineManager:
         for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
             self.engine.remove(container["Id"], force=True)
 
-        container_id, machine = self._create_and_start(spec, image)
+        container_id, machine = self._start_with_network(spec, image)
         self._machines[machine_id] = machine
         self._specs[machine_id] = spec
         try:
@@ -92,6 +104,40 @@ class ContainerMachineManager:
             self._machines.pop(machine_id, None)
             raise
         return ManagedMachineRecord(machine_id, spec, container_id, machine)
+
+    def _start_with_network(self, spec: MachineSpec, image: str) -> tuple[str, ContainerMachine]:
+        """Start the sandbox, stepping down the network modes if the engine refuses.
+
+        A host whose engine has no working network driver (no netavark, no
+        pasta, a podman built without slirp4netns) cannot create the bridge
+        network every sandbox asks for by default. The sandbox still starts:
+        the fallback keeps it isolated without internet, or, if the user chose
+        that, shares the host's stack to keep the internet. Either way the
+        machine says which happened.
+        """
+        requested = str(spec.network.value)
+        attempts = [requested]
+        fallback = self.network_fallback
+        if requested in {"bridge", "user"} and fallback and fallback != requested:
+            attempts.append(fallback)
+        last_error: EngineError | None = None
+        for index, mode in enumerate(attempts):
+            attempt = replace(spec, network=NetworkMode(mode)) if index else spec
+            try:
+                container_id, machine = self._create_and_start(attempt, image)
+            except EngineError as error:
+                if not _is_network_setup_error(error):
+                    raise
+                last_error = error
+                _LOG.warning("sandbox network %s unavailable: %s", mode, error)
+                continue
+            machine.network_report = _network_report(requested, mode, error=last_error)
+            if last_error is not None:
+                note = machine.network_report["note"]
+                machine.restore_note = f"{machine.restore_note}; {note}" if machine.restore_note else note
+            return container_id, machine
+        raise last_error if last_error is not None else EngineError(
+            500, "the sandbox could not start on any network mode")
 
     def _create_and_start(self, spec: MachineSpec, image: str) -> tuple[str, ContainerMachine]:
         """Create and start the container, preferring the sandbox's own user.
@@ -120,12 +166,14 @@ class ContainerMachineManager:
             self.engine.start(container_id)
             return container_id, machine
         except EngineError as error:
-            if "user" not in kwargs or "user" not in str(error).lower():
-                raise
+            # Whatever happens next, this container must not linger: its name is
+            # taken, and a network fallback would collide with it on retry.
             try:
                 self.engine.remove(container_id, force=True)
             except EngineError:
                 pass
+            if "user" not in kwargs or "user" not in str(error).lower():
+                raise
             note = (
                 f"engine could not map user {kwargs['user']!r}; the desktop runs as root "
                 "with the browser sandbox disabled"
@@ -342,3 +390,49 @@ def _default_socket() -> str:
         if candidate and Path(candidate).exists():
             return candidate
     return os.environ.get("AIRA_SANDBOX_SOCKET", "/var/run/docker.sock")
+
+
+#: Engine messages that mean "this host cannot set up the network", not "this
+#: sandbox is broken". Only these step down to the fallback; anything else is a
+#: real failure and is raised as it is.
+_NETWORK_SETUP_MARKERS = (
+    "netavark",
+    "pasta failed",
+    "slirp4netns",
+    "failed to set up network",
+    "network namespace",
+    "cni",
+)
+
+
+def _is_network_setup_error(error: BaseException) -> bool:
+    text = str(error).lower()
+    return any(marker in text for marker in _NETWORK_SETUP_MARKERS)
+
+
+def _network_report(requested: str, in_use: str, *, error: EngineError | None) -> dict[str, Any]:
+    internet = in_use == "host" or in_use == "bridge"
+    report: dict[str, Any] = {
+        "requested": requested,
+        "in_use": in_use,
+        "internet": internet,
+        "isolated": in_use != "host",
+    }
+    if in_use == requested:
+        report["note"] = ""
+        return report
+    if in_use == "host":
+        report["note"] = (
+            "the engine could not create a private network, so this sandbox shares the host's "
+            "network stack: it has internet, but it can reach services on this machine's "
+            "loopback and other sandboxes are not separated from it"
+        )
+    else:
+        report["note"] = (
+            "the engine could not create a private network, so this sandbox runs with no "
+            "network at all: it starts and stays isolated, but nothing in it can reach the "
+            "internet until the engine's network driver works (netavark or pasta for podman)"
+        )
+    if error is not None:
+        report["engine_error"] = str(error)[:300]
+    return report

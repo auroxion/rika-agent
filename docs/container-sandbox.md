@@ -70,6 +70,36 @@ Three things the first run proved are mandatory, not optional:
    GPU process dies on ANGLE/Vulkan (no `/dev/dri` in a container) and the content area stays white.
 3. **CJK fonts.** `ttf-dejavu` alone renders non-Latin pages as boxes.
 
+## When the engine cannot build a network
+
+Every sandbox asks for a private network: internet without touching the host's stack.
+An engine with no working network driver cannot create one. Measured on the development
+host (podman 6.2.1 with a stubbed netavark):
+
+| mode | result |
+| --- | --- |
+| `bridge` (what the sandbox asks for) | start fails: `netavark: : EOF` |
+| `host` | starts, `curl https://example.com` gives 200 |
+| `none` | starts, nothing reaches the network |
+| `slirp4netns` | not supported by this build: `make cli opts(): slirp4netns support...` |
+| `pasta` | start fails: `pasta failed with exit code 1` (`/dev/net/tun` permission) |
+
+So there is exactly one mode that keeps the internet here, and it costs the isolation:
+on the host's stack the sandbox can reach services on the machine's loopback and is not
+separated from the other sandboxes. The manager therefore steps down on its own, and the
+machine records what happened:
+
+- `computer.sandbox_network_fallback = "none"` (default): the sandbox starts, stays
+  isolated, and has no internet. Nothing dies because the default setting cannot work.
+- `computer.sandbox_network_fallback = "host"`: the sandbox starts on the host's network
+  and keeps the internet. Each sandbox gets its own DevTools port in this mode, because
+  loopback is shared.
+
+`machine_status.network` reports `requested`, `in_use`, `internet`, `isolated`, the note
+above, and the engine's own refusal under `engine_error`. A restore reuses the mode the
+machine actually ran on. `tests/live_network_fallback.py` covers all three paths on a host
+where the default genuinely fails.
+
 ## Limits, and whether anything enforces them
 
 The panel offers a memory size and a CPU count for each new sandbox. Both reach the

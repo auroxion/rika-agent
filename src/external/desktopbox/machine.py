@@ -32,21 +32,34 @@ class DisplayError(RuntimeError):
     """No frame could be captured."""
 
 
+def chromium_port(spec: MachineSpec) -> int:
+    """The DevTools port this sandbox's Chromium listens on.
+
+    Only matters when the sandbox shares the host's network stack, where the
+    default 9222 would be taken by whichever sandbox started first.
+    """
+    import zlib
+    seed = f"{spec.machine_id or spec.name}".encode()
+    return 9222 + zlib.crc32(seed) % 400
+
+
 def create_kwargs(spec: MachineSpec, image: str | None = None, *,
-                  allow_root_browser: bool = False) -> dict[str, Any]:
+                  allow_root_browser: bool = False,
+                  network_override: str | None = None) -> dict[str, Any]:
     """Map a MachineSpec onto engine create arguments.
 
     The socket directory is the only host path that enters the sandbox. Nothing
     else is mounted: no workspace, no engine socket, no home directory.
     """
     spec.socket_dir.mkdir(parents=True, exist_ok=True)
+    requested = network_override or str(spec.network.value)
     network = {
         "none": "none",
         "host": "host",
         # QEMU user networking was NAT; a container's bridge network is the
         # same idea, so the old name maps onto it rather than being rejected.
         "user": "bridge",
-    }.get(str(spec.network.value), "bridge")
+    }.get(requested, "bridge")
     # A snapshot is a filesystem only, so a container created from one carries
     # none of the image's own config. Everything the desktop needs is stated
     # here instead of being inherited from the image.
@@ -61,6 +74,11 @@ def create_kwargs(spec: MachineSpec, image: str | None = None, *,
     if allow_root_browser:
         # The entrypoint refuses to disable Chromium's own sandbox otherwise.
         env["AIRA_ALLOW_ROOT_BROWSER"] = "1"
+    if network == "host":
+        # On the host's network stack every sandbox shares loopback, so a fixed
+        # DevTools port would collide with the second one. Derive one per
+        # machine instead; inside a private namespace 9222 is already unique.
+        env["AIRA_CHROMIUM_PORT"] = str(chromium_port(spec))
     env.update({str(key): str(value) for key, value in spec.env.items()})
     return {
         "name": spec.name,
@@ -95,6 +113,8 @@ class ContainerMachine:
         # Filled in by limits_report() once the desktop answers: which of the
         # requested limits this host can actually enforce.
         self.limits: dict[str, Any] | None = None
+        # Which network the sandbox actually runs on, and what that costs.
+        self.network_report: dict[str, Any] | None = None
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -363,7 +383,11 @@ class ContainerMachine:
         # image declares is re-applied here. No user means root, and root costs
         # Chromium its sandbox, which the entrypoint only accepts on request.
         user = self._sandbox_user()
-        kwargs = create_kwargs(self.spec, image, allow_root_browser=not user)
+        # A restore keeps the network the machine actually ran on: a host that
+        # could not create a private network for the first boot cannot for this
+        # one either, and stepping down again would be a second guess.
+        kwargs = create_kwargs(self.spec, image, allow_root_browser=not user,
+                               network_override=self.resolved_network())
         if user:
             kwargs["user"] = user
         try:
@@ -386,6 +410,11 @@ class ContainerMachine:
                 **create_kwargs(self.spec, image, allow_root_browser=True))
             self.engine.start(self.container_id)
         self.wait_until_ready()
+
+    def resolved_network(self) -> str | None:
+        """The network mode this machine actually runs on, once known."""
+        report = self.network_report or {}
+        return str(report.get("in_use") or "") or None
 
     def _sandbox_user(self) -> str | None:
         try:

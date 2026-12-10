@@ -436,8 +436,17 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             }
 
 
-def chromium_devtools(port: int = 9222) -> dict[str, Any]:
-    """Report whether Chromium's DevTools endpoint is answering."""
+def chromium_devtools(port: int | None = None) -> dict[str, Any]:
+    """Report whether Chromium's DevTools endpoint is answering.
+
+    The port comes from the entrypoint's environment, because a sandbox that
+    shares the host's network stack gets one of its own rather than the default.
+    """
+    if port is None:
+        try:
+            port = int(os.environ.get("AIRA_CHROMIUM_PORT", "9222"))
+        except ValueError:
+            port = 9222
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as response:
