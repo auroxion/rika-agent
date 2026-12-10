@@ -219,15 +219,24 @@ class WorkBubble:
         return f"<blockquote expandable>{log}</blockquote>\n\n{answer}"
 
 
-def render_help(bot_name: str, agent_name: str, commands: list[tuple[str, str, str]]) -> str:
+def render_help(
+    bot_name: str,
+    agent_name: str,
+    commands: list[tuple[str, str, str]],
+    bot_commands: list[tuple[str, str, str]] | None = None,
+) -> str:
     """A rika-shaped help message built from the released command catalog."""
+    if bot_commands is None:
+        # Imported here: the command table lives in commands.py, which renders
+        # its own text through this module.
+        from .commands import command_specs
+
+        bot_commands = command_specs()
     lines = [f"<b>{escape_html(bot_name)}</b> — {escape_html(agent_name)} on Telegram", ""]
     lines.append("<b>Bot</b>")
-    lines.append("/start — Say hello and show this list")
-    lines.append("/help — Show this list")
-    lines.append("/status — Bot, model and run status")
-    lines.append("/stop — Stop the running task")
-    lines.append("/new — Start a fresh conversation")
+    for name, arguments, description in bot_commands:
+        spelled = f"/{name} {arguments}".rstrip()
+        lines.append(f"{escape_html(spelled)} — {escape_html(description)}")
     lines.append("")
     lines.append("<b>Chat commands</b>")
     for name, arguments, description in commands:

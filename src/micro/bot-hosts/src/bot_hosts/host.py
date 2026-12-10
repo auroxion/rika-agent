@@ -16,7 +16,17 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
 from .models import BotLogEntry, BotRecord, BotStatus, redact_for_log
-from .render import WorkBubble, clamp_plain, render_help, render_status
+from .commands import (
+    CONFIRM_PREFIX,
+    RETIRED_COMMANDS,
+    command_specs,
+    confirm_keyboard,
+    render_history,
+    render_list,
+    render_memory,
+    render_retired,
+)
+from .render import WorkBubble, clamp_plain, escape_html, render_help, render_status
 from .sink import MessageSink, RecordingSink, TelegramSink, stop_keyboard
 from .telegram import TelegramBotApi, TelegramError
 
@@ -42,6 +52,24 @@ class BotRunner(Protocol):
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool: ...
 
+    # The command layer below reads the runtime through these. A runner that
+    # cannot answer one of them raises, and the bot says so in one line instead
+    # of dropping the command.
+
+    async def providers(self, *, chat_id: str) -> list[str]: ...
+
+    async def memory(self, *, chat_id: str) -> dict[str, Any]: ...
+
+    async def remember(self, *, chat_id: str, text: str) -> str: ...
+
+    async def forget(self, *, chat_id: str, node_id: str) -> bool: ...
+
+    async def files(self, *, chat_id: str) -> list[str]: ...
+
+    async def clear_workspace(self, *, chat_id: str) -> int: ...
+
+    async def delete_conversation(self, chat_id: str) -> bool: ...
+
 
 class BotLogWriter(Protocol):
     def append_bot_log(self, entry: BotLogEntry) -> BotLogEntry: ...
@@ -66,6 +94,8 @@ class BotHost:
     _sinks: dict[str, TelegramSink] = field(default_factory=dict, init=False)
     _locks: dict[str, asyncio.Semaphore] = field(default_factory=dict, init=False)
     _stopping: bool = field(default=False, init=False)
+    _pending: dict[str, tuple[int, str]] = field(default_factory=dict, init=False)
+    _counter: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         self.status_state = BotStatus(bot_id=self.record.bot_id, state="stopped")
@@ -168,14 +198,7 @@ class BotHost:
             return
 
         command = _command_name(text)
-        if command in {"start", "help"}:
-            await self._reply(telegram_chat_id, render_help(self.record.name, self.record.agent_name, self.runner.commands()))
-            return
-        if command == "status":
-            await self._reply(telegram_chat_id, render_status(await self._status_payload(telegram_chat_id)))
-            return
-        if command == "whoami":
-            await self._reply(telegram_chat_id, f"Your Telegram user id is <code>{sender_id}</code>.")
+        if command and await self._dispatch_command(command, text, telegram_chat_id, sender_id):
             return
 
         attachment = await self._attachment_for(message, telegram_chat_id)
@@ -188,6 +211,213 @@ class BotHost:
 
         await self._run(telegram_chat_id, text)
 
+    # -- commands -----------------------------------------------------------
+    async def _dispatch_command(self, command: str, text: str, telegram_chat_id: int, sender_id: int) -> bool:
+        """Answer the commands that belong to the chat-app side.
+
+        Returns False for anything else, so Aira's own command router handles it
+        exactly as it does in the desktop window.
+        """
+        argument = text.strip().partition(" ")[2].strip()
+        chat_id = self._chat_id(telegram_chat_id)
+        if command in {"start", "help"}:
+            await self._reply(
+                telegram_chat_id,
+                render_help(
+                    self.record.name,
+                    self.record.agent_name,
+                    self.runner.commands(),
+                    command_specs(),
+                ),
+            )
+            return True
+        if command == "status":
+            await self._reply(telegram_chat_id, render_status(await self._status_payload(telegram_chat_id)))
+            return True
+        if command == "whoami":
+            await self._reply(telegram_chat_id, f"Your Telegram user id is <code>{sender_id}</code>.")
+            return True
+        if command == "stop":
+            if chat_id in self._sinks:
+                await self.runner.cancel(chat_id)
+                await self._reply(telegram_chat_id, "Stopping.")
+            else:
+                await self._reply(telegram_chat_id, "Nothing is running.")
+            return True
+        if command == "providers":
+            try:
+                models = await self.runner.providers(chat_id=chat_id)
+            except Exception as error:  # noqa: BLE001 - report, never drop the command
+                await self._reply(telegram_chat_id, _command_failed("providers", error))
+                return True
+            await self._reply(
+                telegram_chat_id,
+                render_list("Models", models, "No provider is configured yet. Add one in Aira under Providers."),
+            )
+            return True
+        if command == "memory":
+            summary = await self._memory_summary(telegram_chat_id, chat_id)
+            if summary is None:
+                return True
+            await self._reply(telegram_chat_id, render_memory(summary["entries"], summary["total"]))
+            return True
+        if command == "remember":
+            if not argument:
+                await self._reply(telegram_chat_id, "Send /remember followed by what to keep.")
+                return True
+            try:
+                path = await self.runner.remember(chat_id=chat_id, text=argument)
+            except Exception as error:  # noqa: BLE001
+                await self._reply(telegram_chat_id, _command_failed("remember", error))
+                return True
+            await self._reply(telegram_chat_id, f"Saved to memory as <code>{escape_html(path)}</code>.")
+            return True
+        if command == "forget":
+            summary = await self._memory_summary(telegram_chat_id, chat_id)
+            if summary is None:
+                return True
+            if not argument:
+                await self._reply(
+                    telegram_chat_id,
+                    render_memory(summary["entries"], summary["total"]),
+                )
+                return True
+            entries = summary["entries"]
+            try:
+                index = int(argument.split()[0])
+            except ValueError:
+                await self._reply(telegram_chat_id, "Send /forget followed by the number of the entry.")
+                return True
+            if index < 1 or index > len(entries):
+                await self._reply(telegram_chat_id, f"Use a number between 1 and {len(entries)}.")
+                return True
+            node_id = entries[index - 1].get("node_id", "")
+            try:
+                archived = await self.runner.forget(chat_id=chat_id, node_id=node_id)
+            except Exception as error:  # noqa: BLE001
+                await self._reply(telegram_chat_id, _command_failed("forget", error))
+                return True
+            path = escape_html(entries[index - 1].get("path", ""))
+            await self._reply(
+                telegram_chat_id,
+                f"Archived <code>{path}</code>." if archived else "That entry was already archived.",
+            )
+            return True
+        if command == "files":
+            try:
+                files = await self.runner.files(chat_id=chat_id)
+            except Exception as error:  # noqa: BLE001
+                await self._reply(telegram_chat_id, _command_failed("files", error))
+                return True
+            await self._reply(
+                telegram_chat_id,
+                render_list("Workspace files", files, "This chat's workspace is empty."),
+            )
+            return True
+        if command == "cleanworkspace":
+            await self._ask_confirm(
+                telegram_chat_id,
+                "cleanworkspace",
+                "Delete every file in this chat's workspace?",
+                yes="Delete files",
+            )
+            return True
+        if command == "history":
+            await self._reply(telegram_chat_id, render_history(self._history(telegram_chat_id, argument)))
+            return True
+        if command == "delete":
+            await self._ask_confirm(
+                telegram_chat_id,
+                "delete",
+                "Delete this conversation and its whole history?",
+                yes="Delete chat",
+            )
+            return True
+        if command in RETIRED_COMMANDS:
+            await self._reply(telegram_chat_id, render_retired(command))
+            return True
+        return False
+
+    async def _memory_summary(self, telegram_chat_id: int, chat_id: str) -> dict[str, Any] | None:
+        try:
+            summary = await self.runner.memory(chat_id=chat_id)
+        except Exception as error:  # noqa: BLE001
+            await self._reply(telegram_chat_id, _command_failed("memory", error))
+            return None
+        entries = list(summary.get("entries") or [])
+        return {"entries": entries, "total": int(summary.get("total") or len(entries))}
+
+    def _history(self, telegram_chat_id: int, argument: str) -> list[str]:
+        try:
+            count = max(1, min(int(argument.split()[0]), 20)) if argument else 6
+        except ValueError:
+            count = 6
+        try:
+            entries = self.store.list_bot_logs(self.record.bot_id, limit=200)
+        except Exception:  # noqa: BLE001 - history is a convenience, not the turn
+            return []
+        lines: list[str] = []
+        for entry in reversed(entries):
+            payload = entry.payload if isinstance(entry.payload, dict) else {}
+            if int(payload.get("chat_id") or 0) != telegram_chat_id:
+                continue
+            text = " ".join(str(payload.get("text") or payload.get("error") or "").split())[:160]
+            stamp = entry.at.strftime("%H:%M")
+            direction = "→" if entry.direction == "in" else "←"
+            lines.append(f"{stamp} {direction} {text}".rstrip())
+            if len(lines) >= count:
+                break
+        return list(reversed(lines))
+
+    async def _ask_confirm(self, telegram_chat_id: int, action: str, question: str, *, yes: str) -> None:
+        self._counter += 1
+        token = f"{self._counter:x}"
+        self._pending[token] = (telegram_chat_id, action)
+        try:
+            await self.api.send_message(
+                telegram_chat_id,
+                f"<b>Confirm</b>\n{escape_html(question)}",
+                reply_markup=confirm_keyboard(token, yes=yes),
+            )
+        except TelegramError as error:
+            self._log("out", "sendMessage", {"error": redact_for_log(str(error), limit=300)})
+
+    async def _resolve_confirm(self, data: str, telegram_chat_id: int) -> bool:
+        parts = data.split(":")
+        if len(parts) != 3 or parts[0] != CONFIRM_PREFIX:
+            return False
+        pending = self._pending.pop(parts[1], None)
+        if pending is None or pending[0] != telegram_chat_id:
+            return True
+        action = pending[1]
+        if parts[2] != "yes":
+            await self._reply(telegram_chat_id, "Cancelled.")
+            return True
+        chat_id = self._chat_id(telegram_chat_id)
+        if action == "cleanworkspace":
+            try:
+                removed = await self.runner.clear_workspace(chat_id=chat_id)
+            except Exception as error:  # noqa: BLE001
+                await self._reply(telegram_chat_id, _command_failed("cleanworkspace", error))
+                return True
+            noun = "file" if removed == 1 else "files"
+            await self._reply(telegram_chat_id, f"Deleted {removed} {noun} from this chat's workspace.")
+            return True
+        if action == "delete":
+            try:
+                removed = await self.runner.delete_conversation(chat_id)
+            except Exception as error:  # noqa: BLE001
+                await self._reply(telegram_chat_id, _command_failed("delete", error))
+                return True
+            self._sinks.pop(chat_id, None)
+            self._locks.pop(chat_id, None)
+            await self._reply(
+                telegram_chat_id,
+                "Deleted. Send a message to start a new conversation." if removed else "There was no conversation to delete.",
+            )
+            return True
+        return True
+
     async def _on_callback(self, query: dict[str, Any]) -> None:
         data = str(query.get("data") or "")
         message = query.get("message") if isinstance(query.get("message"), dict) else {}
@@ -197,6 +427,9 @@ class BotHost:
         sender_id = int(sender.get("id") or 0)
         await self.api.answer_callback_query(str(query.get("id") or ""))
         if self.record.owner_ids and sender_id not in self.record.owner_ids:
+            return
+        if data.startswith(f"{CONFIRM_PREFIX}:"):
+            await self._resolve_confirm(data, telegram_chat_id)
             return
         chat_id = self._chat_id(telegram_chat_id)
         sink = self._sinks.get(chat_id)
@@ -382,6 +615,11 @@ def _with(status: BotStatus, **changes: Any) -> BotStatus:
         messages_in=changes.get("messages_in", status.messages_in),
         messages_out=changes.get("messages_out", status.messages_out),
     )
+
+
+def _command_failed(name: str, error: Exception) -> str:
+    """One line for a command the runtime could not answer, never a traceback."""
+    return f"/{escape_html(name)} is not available right now ({escape_html(type(error).__name__)})."
 
 
 def _command_name(text: str) -> str:

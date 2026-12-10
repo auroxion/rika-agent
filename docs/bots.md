@@ -48,11 +48,33 @@ about the bot.
 
 | Command | Handled by | What it does |
 | --- | --- | --- |
-| `/start`, `/help` | the host | Bot name, agent name and the command list |
+| `/start`, `/help` | the host | Bot name, agent name, the bot's commands and Aira's |
 | `/status` | the host | Host state, owner ids, runs, message counts, last error, current model |
 | `/whoami` | the host | Your Telegram user id |
-| `/stop` | the host | Cancels the running turn |
-| every other `/command` | Aira's command router | Exactly what the desktop composer does: `/agent`, `/plan`, `/model`, `/skills`, `/shell` and the rest |
+| `/stop` | the host | Cancels the running turn, or says nothing is running |
+| `/providers` | the host | Every model this bot can use |
+| `/memory` | the host | What Aira remembers, numbered |
+| `/remember <text>` | the host | Saves an approved memory entry |
+| `/forget <number>` | the host | Archives one entry from `/memory` |
+| `/files` | the host | Files in this chat's workspace |
+| `/cleanworkspace` | the host | Deletes them, after an inline confirmation |
+| `/history [count]` | the host | Recent traffic for this chat |
+| `/delete` | the host | Deletes the conversation and its history, after an inline confirmation |
+| every other `/command` | Aira's command router | Exactly what the desktop composer does: `/agent`, `/plan`, `/model`, `/skills`, `/compact`, `/clear`, `/new`, `/export`, `/search` |
+
+Destructive commands never run from the text alone: `/cleanworkspace` and
+`/delete` send an inline keyboard and only act when the owner taps it.
+
+### Commands rika had that Aira answers differently
+
+| rika | Aira |
+| --- | --- |
+| `/addkey` | Refused: keys belong in the operating-system keyring from the app, not in a Telegram thread and this bot's log |
+| `/reload` | Not needed: Aira reads its settings on every run |
+| `/pinmemory` | `/remember` |
+| `/unpinmemory`, `/deletememory` | `/forget`: memory entries are archived, not pinned |
+| `/broadcast` | Refused: a bot answers its owners only, so a broadcast would just message the owner |
+| `/watch`, `/autowatch`, `/watchers`, `/stopwatch`, `/wakelog` | Aira's scheduler owns recurring work; `/status` shows what is running |
 
 ## Transports
 

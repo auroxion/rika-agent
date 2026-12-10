@@ -8658,6 +8658,95 @@ class _BotBridgeRunner:
         return True
 
 
+    # -- command surface ----------------------------------------------------
+    #
+    # The bot's own commands read the runtime through these. They are plain
+    # reads except remember, forget, clean workspace and delete, which the host
+    # only reaches after an inline confirmation.
+
+    async def providers(self, *, chat_id: str) -> list[str]:
+        return [f"{item['provider_id']}/{item['model_id']}" for item in _configured_model_options(chat_id)]
+
+    async def memory(self, *, chat_id: str) -> dict[str, Any]:
+        entries: list[dict[str, str]] = []
+
+        def walk(nodes: Any) -> None:
+            for node in nodes:
+                if node.kind != "directory":
+                    entries.append({"node_id": node.node_id, "path": node.path, "excerpt": ""})
+                walk(node.children)
+
+        walk(runtime.memory.tree())
+        return {"entries": entries, "total": len(entries)}
+
+    async def remember(self, *, chat_id: str, text: str) -> str:
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        slug = "".join(character if character.isalnum() else "-" for character in text.strip().lower())[:40].strip("-")
+        path = f"/profile/bot-notes/{stamp}-{slug or 'note'}"
+        capture = runtime.memory.capture(
+            path,
+            "profile",
+            "note",
+            text.strip()[:65_536],
+            consent_state="approved",
+            author="user",
+        )
+        return capture.path
+
+    async def forget(self, *, chat_id: str, node_id: str) -> bool:
+        if not node_id:
+            return False
+        runtime.memory.archive(node_id)
+        return True
+
+    async def files(self, *, chat_id: str) -> list[str]:
+        chat = runtime.chat(chat_id)
+        if chat.workspace_root is None:
+            return []
+        root = Path(chat.workspace_root)
+        if not root.is_dir():
+            return []
+        found: list[str] = []
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                found.append(str(path.relative_to(root)))
+            if len(found) >= 50:
+                break
+        return found
+
+    async def clear_workspace(self, *, chat_id: str) -> int:
+        chat = runtime.chat(chat_id)
+        if chat.workspace_root is None:
+            return 0
+        root = Path(chat.workspace_root)
+        if not root.is_dir():
+            return 0
+        removed = 0
+        for path in sorted(root.rglob("*"), reverse=True):
+            try:
+                if path.is_file() or path.is_symlink():
+                    path.unlink()
+                    removed += 1
+                elif path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
+            except OSError as error:
+                _LOG.debug("bot_clear_workspace_skip path=%s error=%s", path.name, type(error).__name__)
+        return removed
+
+    async def delete_conversation(self, chat_id: str) -> bool:
+        if runtime.store.get_conversation(chat_id) is None:
+            return False
+        with runtime.store.transaction() as connection:
+            deleted = connection.execute("DELETE FROM conversations WHERE conversation_id = ?", (chat_id,)).rowcount
+        if not deleted:
+            return False
+        runtime.shutdown_chat_machine(chat_id)
+        runtime.chats.pop(chat_id, None)
+        runtime.machine_coordinator.clear(chat_id)
+        _BOT_INSTRUCTIONS.pop(chat_id, None)
+        return True
+
+
 def _bot_api_factory(token: str) -> TelegramBotApi:
     """Build a Bot API client, honouring a self-hosted Bot API server when configured."""
     base = os.environ.get("AIRA_TELEGRAM_API_BASE", "").strip()

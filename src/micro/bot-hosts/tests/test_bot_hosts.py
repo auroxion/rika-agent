@@ -98,6 +98,10 @@ class FakeRunner:
         self.attachments: list[tuple[str, str]] = []
         self.reply = "Here is the answer."
         self.frames: list[dict[str, Any]] = []
+        self.remembered: list[str] = []
+        self.forgotten: list[str] = []
+        self.cleared: list[str] = []
+        self.deleted: list[str] = []
 
     def commands(self) -> list[tuple[str, str, str]]:
         return [("model", "[model-id]", "Show or switch this chat's provider model.")]
@@ -116,6 +120,37 @@ class FakeRunner:
 
     async def status(self, *, bot: BotRecord, chat_id: str) -> dict[str, Any]:
         return {"model": "groq/llama-3.3-70b", "workspace": "/tmp/ws"}
+
+    async def providers(self, *, chat_id: str) -> list[str]:
+        return ["groq/llama-3.3-70b", "openai/gpt-4.1-mini"]
+
+    async def memory(self, *, chat_id: str) -> dict[str, Any]:
+        return {
+            "entries": [
+                {"node_id": "node-1", "path": "/profile/notes/one", "excerpt": ""},
+                {"node_id": "node-2", "path": "/profile/notes/two", "excerpt": ""},
+            ],
+            "total": 2,
+        }
+
+    async def remember(self, *, chat_id: str, text: str) -> str:
+        self.remembered.append(text)
+        return "/profile/bot-notes/saved"
+
+    async def forget(self, *, chat_id: str, node_id: str) -> bool:
+        self.forgotten.append(node_id)
+        return True
+
+    async def files(self, *, chat_id: str) -> list[str]:
+        return ["notes.md", "report.csv"]
+
+    async def clear_workspace(self, *, chat_id: str) -> int:
+        self.cleared.append(chat_id)
+        return 3
+
+    async def delete_conversation(self, chat_id: str) -> bool:
+        self.deleted.append(chat_id)
+        return True
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
         self.attachments.append((chat_id, label))
@@ -495,3 +530,103 @@ def test_recording_sink_keeps_the_final_text() -> None:
 
 async def _noop(_block_id: str, _answer: Any) -> None:
     return None
+
+
+# ---------------------------------------------------------------------------
+# The bot's own command layer
+# ---------------------------------------------------------------------------
+
+
+def _host_with(api: FakeApi, runner: FakeRunner, store: InMemoryBotStore | None = None) -> BotHost:
+    return BotHost(
+        record=make_record(),
+        api=api,  # type: ignore[arg-type]
+        runner=runner,  # type: ignore[arg-type]
+        store=store or InMemoryBotStore(),
+        clock=lambda: datetime(2026, 12, 10, 23, 0, tzinfo=UTC),
+    )
+
+
+def _send(host: BotHost, text: str, *, sender: int = 42) -> list[str]:
+    async def scenario() -> None:
+        await host._on_message(message_update(text, sender=sender)["message"])  # noqa: SLF001 - the handler under test
+
+    asyncio.run(scenario())
+    return host.api.messages  # type: ignore[attr-defined]
+
+
+def test_help_lists_the_bot_commands_and_airas() -> None:
+    host = _host_with(FakeApi(), FakeRunner())
+    messages = _send(host, "/help")
+    assert "/remember &lt;text&gt;" in messages[-1]
+    assert "/model" in messages[-1]
+
+
+def test_status_and_whoami_answer_locally() -> None:
+    host = _host_with(FakeApi(), FakeRunner())
+    assert "Connection" in _send(host, "/status")[-1]
+    assert "42" in _send(host, "/whoami")[-1]
+
+
+def test_remember_writes_through_to_memory() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    reply = _send(host, "/remember the deploy key rotates on fridays")[-1]
+    assert runner.remembered == ["the deploy key rotates on fridays"]
+    assert "/profile/bot-notes/saved" in reply
+
+
+def test_forget_archives_the_numbered_entry() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    reply = _send(host, "/forget 2")[-1]
+    assert runner.forgotten == ["node-2"]
+    assert "Archived" in reply
+
+
+def test_clean_workspace_needs_a_confirmation_callback() -> None:
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    _send(host, "/cleanworkspace")
+    keyboard = api.calls[-1][1]["reply_markup"]["inline_keyboard"][0]
+    assert runner.cleared == []
+    token = keyboard[0]["callback_data"].split(":")[1]
+    asyncio.run(host._on_callback({  # noqa: SLF001 - the handler under test
+        "id": "cb1",
+        "data": f"cmd:{token}:yes",
+        "from": {"id": 42},
+        "message": {"message_id": 9, "chat": {"id": 9001}},
+    }))
+    assert runner.cleared == ["bot-bot-test-9001"]
+    assert "Deleted 3 files" in api.messages[-1]
+
+
+def test_deleting_a_conversation_also_happens_on_confirmation() -> None:
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    _send(host, "/delete")
+    token = api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+    asyncio.run(host._on_callback({  # noqa: SLF001
+        "id": "cb2",
+        "data": f"cmd:{token}:no",
+        "from": {"id": 42},
+        "message": {"message_id": 9, "chat": {"id": 9001}},
+    }))
+    assert runner.deleted == []
+    assert api.messages[-1] == "Cancelled."
+
+
+def test_retired_commands_explain_the_aira_equivalent() -> None:
+    host = _host_with(FakeApi(), FakeRunner())
+    reply = _send(host, "/addkey sk-123")[-1]
+    assert "keyring" in reply
+    assert "sk-123" not in reply
+
+
+def test_unknown_commands_fall_through_to_airas_router() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    _send(host, "/model")
+    assert runner.turns == [("bot-bot-test-9001", "/model")]
