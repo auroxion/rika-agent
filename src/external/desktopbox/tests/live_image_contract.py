@@ -130,9 +130,12 @@ check("fallback records why", "runs as root" in machine.restore_note)
 
 engine = FakeEngine(None)
 manager = manager_with(engine)
-manager._create_and_start(spec, spec.image)
-check("image without a user is not given one",
-      "user" not in engine.creates[0] and "AIRA_ALLOW_ROOT_BROWSER" not in engine.creates[0]["env"])
+_, machine = manager._create_and_start(spec, spec.image)
+check("an image with no user runs as root only with the flag",
+      "user" not in engine.creates[0]
+      and engine.creates[0]["env"].get("AIRA_ALLOW_ROOT_BROWSER") == "1")
+check("an image with no user is recorded", "declares no user" in (machine.restore_note or ""),
+      str(machine.restore_note))
 
 
 # -- 3. live -----------------------------------------------------------------

@@ -654,6 +654,18 @@ def _owned_workspace_change(chat_id: str, change_id: str) -> WorkspaceChangeReco
     return record
 
 
+def _start_failure_reason(error: BaseException) -> str:
+    """The engine's own words, short enough for a settings error.
+
+    A sandbox that will not start is the one place the user needs the real
+    reason ("netavark: not implemented", "no such image"), not a summary.
+    """
+    text = str(error).strip() or type(error).__name__
+    for marker in ("\n",):
+        text = text.split(marker)[0]
+    return text[:300]
+
+
 class DesktopRuntime:
     """One local desktop user with isolated run state for every chat identifier."""
 
@@ -1380,7 +1392,12 @@ class DesktopRuntime:
                 self.machine_manager.remove(machine_id)
             except Exception as cleanup_error:
                 _LOG.debug("machine start cleanup failed for %s: %s", machine_id, cleanup_error)
-            raise AiraError(ErrorCode.INTERNAL, f"The sandbox container could not start from {sandbox_image}.", "computer", False) from error
+            raise AiraError(
+                ErrorCode.INTERNAL,
+                f"The sandbox container could not start from {sandbox_image}: {_start_failure_reason(error)}",
+                "computer",
+                False,
+            ) from error
         self.machines[chat_id] = managed
         _debug("machine_started", machine_id=machine_id, state=managed.vm.state.value)
         return managed

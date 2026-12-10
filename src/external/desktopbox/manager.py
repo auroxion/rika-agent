@@ -102,12 +102,20 @@ class ContainerMachineManager:
         explicitly: the entrypoint refuses to disable the browser sandbox
         otherwise, and the machine records why.
         """
-        kwargs = create_kwargs(spec, image)
         user = self._image_user(image)
         if user:
+            kwargs = create_kwargs(spec, image)
             kwargs["user"] = user
+            note = ""
+        else:
+            # An image that declares no user runs as root, and Chromium then has
+            # to give up its sandbox. Say so rather than leaving it implicit.
+            kwargs = create_kwargs(spec, image, allow_root_browser=True)
+            note = ("the image declares no user, so the desktop runs as root "
+                    "with the browser sandbox disabled")
         container_id = self.engine.create_container(**kwargs)
         machine = ContainerMachine(spec, self.engine, container_id)
+        machine.restore_note = note or None
         try:
             self.engine.start(container_id)
             return container_id, machine

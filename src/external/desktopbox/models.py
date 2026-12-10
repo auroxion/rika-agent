@@ -30,6 +30,10 @@ class NetworkMode(StrEnum):
     NONE = "none"
     BRIDGE = "bridge"
     HOST = "host"
+    # The QEMU-era name the bridge still builds for "internet on": QEMU's user
+    # networking was NAT, and a container's bridge network is the same thing.
+    # It exists so the default settings path does not raise AttributeError.
+    USER = "user"
 
 
 class DisplayKind(StrEnum):

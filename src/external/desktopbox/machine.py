@@ -43,6 +43,9 @@ def create_kwargs(spec: MachineSpec, image: str | None = None, *,
     network = {
         "none": "none",
         "host": "host",
+        # QEMU user networking was NAT; a container's bridge network is the
+        # same idea, so the old name maps onto it rather than being rejected.
+        "user": "bridge",
     }.get(str(spec.network.value), "bridge")
     # A snapshot is a filesystem only, so a container created from one carries
     # none of the image's own config. Everything the desktop needs is stated
@@ -356,10 +359,11 @@ class ContainerMachine:
         image = known[name] or f"{self._snapshot_repo()}:{name}"
         self.stop(timeout_seconds=10.0)
         self.engine.remove(self.container_id, force=True)
-        kwargs = create_kwargs(self.spec, image)
         # An imported snapshot image carries no config, so the user the base
-        # image declares is re-applied here.
+        # image declares is re-applied here. No user means root, and root costs
+        # Chromium its sandbox, which the entrypoint only accepts on request.
         user = self._sandbox_user()
+        kwargs = create_kwargs(self.spec, image, allow_root_browser=not user)
         if user:
             kwargs["user"] = user
         try:
