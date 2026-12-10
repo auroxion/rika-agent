@@ -59,6 +59,18 @@ class ConversationRecord:
     project_id: str | None = None
     folder_id: str | None = None
     memory_scope: str = "none"
+    prompt_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PromptPresetRecord:
+    """A saved system prompt the user can pin to a chat."""
+
+    prompt_id: str
+    name: str
+    body: str
+    created_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

@@ -31,6 +31,7 @@ from .errors import (
 from .models import (
     ProjectFolderRecord,
     ProjectRecord,
+    PromptPresetRecord,
     ActivityRecord,
     ApprovalRecord,
     AttachmentRecord,
@@ -56,7 +57,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 13
+_SCHEMA_VERSION = 14
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -295,6 +296,9 @@ class DesktopStore:
                 if current < 13:
                     self._migration_13(self._connection, _to_text(_now()))
                     current = 13
+                if current < 14:
+                    self._migration_14(self._connection, _to_text(_now()))
+                    current = 14
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -726,6 +730,29 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_14(connection: sqlite3.Connection, applied_at: str) -> None:
+        """Saved system prompts, and the one a chat pins.
+
+        The web kept a prompt library in the tab, so a prompt chosen there never
+        reached a run: the bridge assembled its system prompt without knowing the
+        user had one. A preset lives in the store now and a conversation can point
+        at one, which is what makes the choice mean something.
+        """
+        connection.executescript(
+            f"""
+            CREATE TABLE IF NOT EXISTS prompt_presets (
+                prompt_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            ALTER TABLE conversations ADD COLUMN prompt_id TEXT;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (14, '{applied_at}');
+            """
+        )
 
     @staticmethod
     def _migration_12(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -2612,6 +2639,88 @@ class DesktopStore:
             )
         return ProjectRecord(project_id, name, instruction, memory, _from_text(timestamp) or _now(), _from_text(timestamp) or _now(), None)
 
+    def create_prompt(self, prompt_id: str, name: str, body: str) -> PromptPresetRecord:
+        prompt_id = _ensure_identifier(prompt_id, "prompt_id")
+        _assert_no_credentials(body, "prompt.body")
+        if len(body) > 20_000:
+            raise DesktopStoreError("A saved prompt must be at most 20000 characters.")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO prompt_presets(prompt_id, name, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (prompt_id, _ensure_non_empty(name, "name", 200), body, timestamp, timestamp),
+            )
+        return PromptPresetRecord(
+            prompt_id, name, body, _from_text(timestamp) or _now(), _from_text(timestamp) or _now()
+        )
+
+    def list_prompts(self) -> tuple[PromptPresetRecord, ...]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM prompt_presets ORDER BY updated_at DESC, prompt_id"
+            ).fetchall()
+        return tuple(self._prompt_from_row(row) for row in rows)
+
+    def get_prompt(self, prompt_id: str) -> PromptPresetRecord | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM prompt_presets WHERE prompt_id = ?", (prompt_id,)
+            ).fetchone()
+        return self._prompt_from_row(row) if row is not None else None
+
+    def update_prompt(self, prompt_id: str, *, name: str | None = None, body: str | None = None) -> PromptPresetRecord:
+        current = self.get_prompt(prompt_id)
+        if current is None:
+            raise DesktopStoreError("That saved prompt does not exist.")
+        next_name = current.name if name is None else _ensure_non_empty(name, "name", 200)
+        next_body = current.body if body is None else body
+        _assert_no_credentials(next_body, "prompt.body")
+        if len(next_body) > 20_000:
+            raise DesktopStoreError("A saved prompt must be at most 20000 characters.")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE prompt_presets SET name = ?, body = ?, updated_at = ? WHERE prompt_id = ?",
+                (next_name, next_body, timestamp, prompt_id),
+            )
+        return PromptPresetRecord(
+            prompt_id, next_name, next_body, current.created_at, _from_text(timestamp) or _now()
+        )
+
+    def delete_prompt(self, prompt_id: str) -> None:
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            connection.execute("DELETE FROM prompt_presets WHERE prompt_id = ?", (prompt_id,))
+            # A chat that pointed at the prompt falls back to the default rather than
+            # keeping a reference to something that no longer exists.
+            connection.execute(
+                "UPDATE conversations SET prompt_id = NULL, updated_at = ? WHERE prompt_id = ?",
+                (timestamp, prompt_id),
+            )
+
+    def set_conversation_prompt(self, conversation_id: str, prompt_id: str | None) -> None:
+        conversation_id = _ensure_identifier(conversation_id, "conversation_id")
+        if prompt_id is not None and self.get_prompt(prompt_id) is None:
+            raise DesktopStoreError("That saved prompt does not exist.")
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            updated = connection.execute(
+                "UPDATE conversations SET prompt_id = ?, updated_at = ? WHERE conversation_id = ?",
+                (prompt_id, timestamp, conversation_id),
+            ).rowcount
+        if not updated:
+            raise DesktopStoreError("That conversation does not exist.")
+
+    @staticmethod
+    def _prompt_from_row(row: sqlite3.Row) -> PromptPresetRecord:
+        return PromptPresetRecord(
+            row["prompt_id"],
+            row["name"],
+            row["body"],
+            _from_text(row["created_at"]) or _now(),
+            _from_text(row["updated_at"]) or _now(),
+        )
+
     def list_projects(self, include_archived: bool = False) -> tuple[ProjectRecord, ...]:
         query = "SELECT * FROM projects"
         if not include_archived:
@@ -2953,6 +3062,7 @@ class DesktopStore:
             row["project_id"] if "project_id" in row.keys() else None,
             row["folder_id"] if "folder_id" in row.keys() else None,
             row["memory_scope"] if "memory_scope" in row.keys() else "none",
+            row["prompt_id"] if "prompt_id" in row.keys() else None,
         )
 
     @staticmethod

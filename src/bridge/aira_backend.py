@@ -81,6 +81,7 @@ from prompt_kit import (
     PRIORITY_PERSONA,
     PRIORITY_PLAN,
     PRIORITY_SKILLS,
+    PRIORITY_WORKSPACE,
     PromptProfile,
     PromptSection,
     assemble_system_prompt,
@@ -1753,6 +1754,7 @@ def _conversation_payload(record: Any) -> dict[str, Any]:
         "project_id": getattr(record, "project_id", None),
         "folder_id": getattr(record, "folder_id", None),
         "memory_scope": getattr(record, "memory_scope", "none"),
+        "prompt_id": getattr(record, "prompt_id", None),
     }
 
 
@@ -1954,6 +1956,106 @@ def _project_or_404(project_id: str) -> Any:
     if record is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "Project was not found."})
     return record
+
+
+def _prompt_payload(record: Any) -> dict[str, Any]:
+    return {
+        "id": record.prompt_id,
+        "name": record.name,
+        "body": record.body,
+        "created_at": record.created_at.isoformat(),
+        "updated_at": record.updated_at.isoformat(),
+    }
+
+
+@app.get("/api/prompts")
+async def list_prompts_api() -> dict[str, Any]:
+    return {"prompts": [_prompt_payload(item) for item in runtime.store.list_prompts()]}
+
+
+@app.post("/api/prompts")
+async def create_prompt_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    name = payload.get("name")
+    body = payload.get("body")
+    if not isinstance(name, str) or not 2 <= len(name.strip()) <= 60:
+        raise HTTPException(
+            400,
+            detail={"code": "validation", "message": "Some fields need attention.", "fields": {"name": "Use 2 to 60 characters."}},
+        )
+    if not isinstance(body, str) or len(body.strip()) < 10:
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": "Some fields need attention.",
+                "fields": {"body": "Describe the instructions in at least 10 characters."},
+            },
+        )
+    try:
+        record = runtime.store.create_prompt(f"prompt-{uuid4().hex}", name.strip(), body.strip())
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"prompt": _prompt_payload(record)}
+
+
+@app.put("/api/prompts/{prompt_id}")
+async def update_prompt_api(prompt_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    name = payload.get("name")
+    body = payload.get("body")
+    if name is not None and (not isinstance(name, str) or not 2 <= len(name.strip()) <= 60):
+        raise HTTPException(
+            400,
+            detail={"code": "validation", "message": "Some fields need attention.", "fields": {"name": "Use 2 to 60 characters."}},
+        )
+    if body is not None and (not isinstance(body, str) or len(body.strip()) < 10):
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": "Some fields need attention.",
+                "fields": {"body": "Describe the instructions in at least 10 characters."},
+            },
+        )
+    try:
+        record = runtime.store.update_prompt(
+            prompt_id,
+            name=name.strip() if isinstance(name, str) else None,
+            body=body.strip() if isinstance(body, str) else None,
+        )
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"prompt": _prompt_payload(record)}
+
+
+@app.delete("/api/prompts/{prompt_id}")
+async def delete_prompt_api(prompt_id: str) -> dict[str, Any]:
+    try:
+        runtime.store.delete_prompt(prompt_id)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"deleted": prompt_id}
+
+
+@app.post("/api/conversations/{conversation_id}/prompt")
+async def set_conversation_prompt_api(conversation_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    prompt_id = payload.get("prompt_id")
+    if prompt_id is not None and not isinstance(prompt_id, str):
+        raise HTTPException(400, detail={"code": "validation", "message": "The prompt identifier is invalid."})
+    if runtime.store.get_conversation(conversation_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    try:
+        runtime.store.set_conversation_prompt(conversation_id, prompt_id)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    record = runtime.store.get_conversation(conversation_id)
+    return {"conversation": _conversation_payload(record)}
 
 
 @app.get("/api/projects")
@@ -5795,6 +5897,26 @@ def _chat_system_prompt(
                 PRIORITY_MEMORY,
             )
         )
+    try:
+        pinned = runtime.store.get_conversation(chat.chat_id)
+    except (AiraError, DesktopStoreError):
+        pinned = None
+    pinned_prompt_id = getattr(pinned, "prompt_id", None) if pinned is not None else None
+    if isinstance(pinned_prompt_id, str) and pinned_prompt_id:
+        try:
+            preset = runtime.store.get_prompt(pinned_prompt_id)
+        except (AiraError, DesktopStoreError):
+            preset = None
+        if preset is not None:
+            # The user pinned this prompt to the chat, so it goes in as their own
+            # standing instruction, above the derived context sections.
+            sections.append(
+                PromptSection(
+                    "user_prompt",
+                    f"Standing instructions the user saved for this chat ({preset.name}):\n{preset.body}",
+                    PRIORITY_WORKSPACE,
+                )
+            )
     sections.extend(extra_sections)
     try:
         catalog = runtime.skills.catalog(chat.workspace_root or None)
