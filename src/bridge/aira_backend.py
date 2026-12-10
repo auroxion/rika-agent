@@ -5870,8 +5870,17 @@ def _chat_history(
     history = history_messages(records, exclude_message_id=exclude_message_id)
     if not history:
         return (), None, {"history_messages": 0}
-    budget_chars = max(2_000, int(context_window * _CONTEXT_WINDOW_FRACTION) * 4)
-    compactor = ContextCompactor(CompactionPolicy(max_context_tokens=context_window))
+    if _resilience_setting("context.auto_compact", True) is not True:
+        # Compaction off means the history goes as it is; a chat that outgrows the
+        # window then fails at the provider, which is what the user asked for.
+        return history, None, {"history_messages": len(history), "compaction": "off"}
+    percent = _resilience_setting("context.threshold_percent", 60)
+    fraction = percent / 100 if isinstance(percent, int) and not isinstance(percent, bool) and 50 <= percent <= 95 else _CONTEXT_WINDOW_FRACTION
+    keep_recent = _resilience_setting("context.keep_recent_messages", 8)
+    if not isinstance(keep_recent, int) or isinstance(keep_recent, bool) or not 2 <= keep_recent <= 40:
+        keep_recent = 8
+    budget_chars = max(2_000, int(context_window * fraction) * 4)
+    compactor = ContextCompactor(CompactionPolicy(max_context_tokens=context_window, recent_suffix_messages=keep_recent))
     result = compactor.compact(
         [
             {"message_id": f"history-{index}", "role": item["role"], "content": item["content"]}

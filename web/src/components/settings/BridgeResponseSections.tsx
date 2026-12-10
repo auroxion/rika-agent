@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
 import { useBridgeSettings } from '../../lib/bridge/settings'
-import { Group, Notice, NumberField, Panel, Row, Segmented, Select, Switch } from './controls'
+import { Group, Notice, NumberField, Panel, Row, Segmented, Select, Slider, Switch } from './controls'
 
 /**
  * The response panels below write the bridge's own settings instead of this tab's
@@ -174,6 +174,64 @@ export function BridgeConversationSearchSection() {
             onChange={(v) => void save({ 'tools.conversation_search_max_results': v ?? 10 })}
           />
         </Row>
+      </Group>
+    </Panel>
+  )
+}
+
+export function BridgeContextSection() {
+  const { values, status, error, save } = useBridgeSettings([
+    'context.auto_compact',
+    'context.threshold_percent',
+    'context.keep_recent_messages',
+  ])
+  const compacting = values['context.auto_compact'] !== false
+  const threshold =
+    typeof values['context.threshold_percent'] === 'number' ? (values['context.threshold_percent'] as number) : 60
+  const keepRecent =
+    typeof values['context.keep_recent_messages'] === 'number'
+      ? (values['context.keep_recent_messages'] as number)
+      : 8
+
+  return (
+    <Panel
+      title="Context"
+      intro="What the bridge sends with each request, and what it does when a conversation gets long."
+    >
+      {status === 'error' && <Notice tone="warn">{error ?? 'The bridge settings could not be read.'}</Notice>}
+      <Group title="Window">
+        <Row title="Recent messages kept word for word" hint="Compaction never touches the latest messages.">
+          <NumberField
+            label="Recent messages kept"
+            min={2}
+            max={40}
+            value={keepRecent}
+            onChange={(v) => void save({ 'context.keep_recent_messages': v ?? 8 })}
+          />
+        </Row>
+        <p className="muted">
+          The window itself comes from the model the bridge routes to, so the smaller of the two wins.
+        </p>
+      </Group>
+      <Group title="Automatic compaction">
+        <Row title="Compact long conversations" hint="Older messages are replaced by a summary so the chat can keep going.">
+          <Switch label="Compact long conversations" checked={compacting} onChange={(v) => void save({ 'context.auto_compact': v })} />
+        </Row>
+        <Row title="Start at" hint={`Compaction begins once the request is about ${threshold}% of the window.`} disabled={!compacting}>
+          <Slider
+            label="Compaction threshold"
+            min={50}
+            max={95}
+            step={5}
+            disabled={!compacting}
+            value={threshold}
+            format={(v) => `${v}%`}
+            onChange={(v) => void save({ 'context.threshold_percent': v })}
+          />
+        </Row>
+        {!compacting && (
+          <Notice tone="warn">With compaction off, a conversation that outgrows the window fails with an error.</Notice>
+        )}
       </Group>
     </Panel>
   )

@@ -153,6 +153,37 @@ _DEFINITIONS = (
     ),
     # The model-facing conversation search tool is opt-in (C27).
     SettingDefinition(
+        "context.auto_compact",
+        SettingsSection.GENERAL,
+        True,
+        "next_provider_call",
+        kind="bool",
+        label="Compact long conversations",
+        description="Replace older messages with a summary so a long chat keeps working.",
+    ),
+    SettingDefinition(
+        "context.threshold_percent",
+        SettingsSection.GENERAL,
+        60,
+        "next_provider_call",
+        kind="int",
+        label="Compact when the window is this full",
+        description="How full the context window gets before older messages are summarised.",
+        minimum=50,
+        maximum=95,
+    ),
+    SettingDefinition(
+        "context.keep_recent_messages",
+        SettingsSection.GENERAL,
+        8,
+        "next_provider_call",
+        kind="int",
+        label="Recent messages kept word for word",
+        description="The newest messages compaction never touches.",
+        minimum=2,
+        maximum=40,
+    ),
+    SettingDefinition(
         "tools.web_search",
         SettingsSection.GENERAL,
         True,
@@ -616,6 +647,20 @@ class SettingsConsole:
                 "Title provider and model identifiers must be short text or empty.",
                 "settings",
                 False,
+            )
+        if key == "context.auto_compact" and not isinstance(value, bool):
+            raise AiraError(ErrorCode.VALIDATION, "Compaction needs a boolean value.", "settings", False)
+        if key == "context.threshold_percent" and (
+            not isinstance(value, int) or isinstance(value, bool) or not 50 <= value <= 95
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "The compaction threshold must be between 50 and 95 percent.", "settings", False
+            )
+        if key == "context.keep_recent_messages" and (
+            not isinstance(value, int) or isinstance(value, bool) or not 2 <= value <= 40
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "Between 2 and 40 recent messages can be kept word for word.", "settings", False
             )
         if key == "tools.web_search" and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "Web search needs a boolean value.", "settings", False)

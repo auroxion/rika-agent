@@ -19,7 +19,7 @@ import { BridgeDataSection } from '../components/settings/BridgeDataSection'
 import { BridgeMcpSection } from '../components/settings/BridgeMcpSection'
 import { BridgeMemorySection } from '../components/settings/BridgeMemorySection'
 import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
-import { BridgeConversationSearchSection, BridgeTitlesSection } from '../components/settings/BridgeResponseSections'
+import { BridgeContextSection, BridgeConversationSearchSection, BridgeTitlesSection } from '../components/settings/BridgeResponseSections'
 import { BridgeWebSearchSection } from '../components/settings/BridgeWebSearchSection'
 import { bridgeConfig } from '../lib/bridge/config'
 import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
@@ -63,7 +63,7 @@ const GROUPS: Group[] = [
     entries: [
       { id: 'system-prompts', label: 'System prompts', icon: 'file', element: PromptsSection },
       { id: 'generation', label: 'Generation', icon: 'sliders', element: GenerationSection },
-      { id: 'context', label: 'Context', icon: 'memory', element: ContextSection },
+      { id: 'context', label: 'Context', icon: 'memory', element: bridgeConfig() ? BridgeContextSection : ContextSection },
       { id: 'titles', label: 'Title generation', icon: 'edit', element: bridgeConfig() ? BridgeTitlesSection : TitlesSection },
     ],
   },
