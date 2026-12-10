@@ -32,7 +32,8 @@ class DisplayError(RuntimeError):
     """No frame could be captured."""
 
 
-def create_kwargs(spec: MachineSpec, image: str | None = None) -> dict[str, Any]:
+def create_kwargs(spec: MachineSpec, image: str | None = None, *,
+                  allow_root_browser: bool = False) -> dict[str, Any]:
     """Map a MachineSpec onto engine create arguments.
 
     The socket directory is the only host path that enters the sandbox. Nothing
@@ -54,6 +55,9 @@ def create_kwargs(spec: MachineSpec, image: str | None = None) -> dict[str, Any]
         "AIRA_DISPLAY_HEIGHT": str(spec.display.height),
         "AIRA_START_URL": spec.start_url,
     }
+    if allow_root_browser:
+        # The entrypoint refuses to disable Chromium's own sandbox otherwise.
+        env["AIRA_ALLOW_ROOT_BROWSER"] = "1"
     env.update({str(key): str(value) for key, value in spec.env.items()})
     return {
         "name": spec.name,
@@ -322,8 +326,8 @@ class ContainerMachine:
                 self.engine.remove(self.container_id, force=True)
             except EngineError:
                 pass
-            kwargs.pop("user")
-            self.container_id = self.engine.create_container(**kwargs)
+            self.container_id = self.engine.create_container(
+                **create_kwargs(self.spec, image, allow_root_browser=True))
             self.engine.start(self.container_id)
         self.wait_until_ready()
 

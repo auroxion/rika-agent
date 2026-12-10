@@ -46,13 +46,21 @@ What keeps the container contained:
 
 ## The image
 
-`src/external/desktopbox/Containerfile` (Alpine variant in `Containerfile.alpine`):
+`src/external/desktopbox/Containerfile`, one image, Debian `bookworm-slim`:
 
-- Alpine 3.20 base, no glibc
+- Debian bookworm-slim; the earlier Alpine variant is gone, because an image nobody
+  built or tested drifts from the one that ships
 - Xvfb at 1280x800x24, openbox as window manager
 - Chromium with DevTools on 127.0.0.1:9222
 - `desktopd`, the in-container control agent (Python + python-xlib + Pillow)
 - unprivileged `agent` user (uid 1000); Chromium keeps its own sandbox
+
+The image declares `USER agent` and the manager asks the engine for that user rather
+than assuming it, so the desktop runs unprivileged whenever the host can map uid 1000.
+A host that cannot (a single-uid userns, for example) still gets a sandbox, but only by
+asking for it: the entrypoint exits with status 78 if it finds itself as root without
+`AIRA_ALLOW_ROOT_BROWSER=1`, and the manager sets that flag and records the reason on the
+machine when it falls back. Chromium's sandbox is never dropped silently.
 
 Three things the first run proved are mandatory, not optional:
 

@@ -38,10 +38,20 @@ echo "[aira-desktop] starting openbox"
 openbox --sm-disable >/tmp/openbox.log 2>&1 &
 
 echo "[aira-desktop] starting chromium (devtools on ${CHROMIUM_PORT})"
-# Chromium refuses its own sandbox as root. The shipped image runs as the
-# unprivileged agent user; this branch only covers hosts that force root.
+# Chromium refuses to run as root with its own sandbox on. Dropping that sandbox
+# is a real reduction in what protects the desktop, so it only happens when the
+# caller says so: the sandbox manager sets AIRA_ALLOW_ROOT_BROWSER=1 when the
+# host could not map the image's unprivileged user.
 SANDBOX_FLAG=""
-if [ "$(id -u)" = "0" ]; then SANDBOX_FLAG="--no-sandbox"; fi
+if [ "$(id -u)" = "0" ]; then
+    if [ "${AIRA_ALLOW_ROOT_BROWSER:-0}" != "1" ]; then
+        echo "[aira-desktop] refusing to run as root: Chromium would have to drop its own sandbox." >&2
+        echo "[aira-desktop] run the desktop as an unprivileged user, or set AIRA_ALLOW_ROOT_BROWSER=1 to accept that inside the container." >&2
+        exit 78
+    fi
+    echo "[aira-desktop] running as root; Chromium's sandbox is off because AIRA_ALLOW_ROOT_BROWSER=1" >&2
+    SANDBOX_FLAG="--no-sandbox"
+fi
 chromium \
     $SANDBOX_FLAG \
     --disable-gpu \

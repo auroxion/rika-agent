@@ -81,11 +81,9 @@ class ContainerMachineManager:
         for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
             self.engine.remove(container["Id"], force=True)
 
-        container_id = self.engine.create_container(**create_kwargs(spec, image))
-        machine = ContainerMachine(spec, self.engine, container_id)
+        container_id, machine = self._create_and_start(spec, image)
         self._machines[machine_id] = machine
         self._specs[machine_id] = spec
-        self.engine.start(container_id)
         try:
             machine.wait_until_ready(timeout_seconds=180.0)
         except Exception:
@@ -93,6 +91,48 @@ class ContainerMachineManager:
             self._machines.pop(machine_id, None)
             raise
         return ManagedMachineRecord(machine_id, spec, container_id, machine)
+
+    def _create_and_start(self, spec: MachineSpec, image: str) -> tuple[str, ContainerMachine]:
+        """Create and start the container, preferring the sandbox's own user.
+
+        The desktop is meant to run as the unprivileged user its image declares,
+        because Chromium refuses its own sandbox as root. A host that cannot map
+        that user still gets a sandbox, as root, but only by asking for it
+        explicitly: the entrypoint refuses to disable the browser sandbox
+        otherwise, and the machine records why.
+        """
+        kwargs = create_kwargs(spec, image)
+        user = self._image_user(image)
+        if user:
+            kwargs["user"] = user
+        container_id = self.engine.create_container(**kwargs)
+        machine = ContainerMachine(spec, self.engine, container_id)
+        try:
+            self.engine.start(container_id)
+            return container_id, machine
+        except EngineError as error:
+            if "user" not in kwargs or "user" not in str(error).lower():
+                raise
+            try:
+                self.engine.remove(container_id, force=True)
+            except EngineError:
+                pass
+            note = (
+                f"engine could not map user {kwargs['user']!r}; the desktop runs as root "
+                "with the browser sandbox disabled"
+            )
+            container_id = self.engine.create_container(
+                **create_kwargs(spec, image, allow_root_browser=True))
+            machine = ContainerMachine(spec, self.engine, container_id)
+            machine.restore_note = note
+            self.engine.start(container_id)
+            return container_id, machine
+
+    def _image_user(self, image: str) -> str | None:
+        try:
+            return self.engine.image_config(image).get("User") or None
+        except EngineError:
+            return None
 
     def create(self, spec: MachineSpec, *, machine_id: str | None = None) -> ManagedMachineRecord:
         return self.start(spec, machine_id=machine_id)
