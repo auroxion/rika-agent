@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
@@ -46,12 +46,17 @@ function delta(change: WorkspaceChange): string {
  * see what the agent touched or undo one change.
  */
 export function ChatFiles({ chatId }: { chatId: string }) {
-  const config = bridgeConfig()
+  // Memoised: a fresh object every render would rebuild every callback below
+  // and re-run its effect, which turned these panels into a request loop.
+  const config = useMemo(() => bridgeConfig(), [])
   const [changes, setChanges] = useState<WorkspaceChange[] | null>(null)
   const [artifacts, setArtifacts] = useState<Artifact[] | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [error, setError] = useState<string | undefined>()
   const [busy, setBusy] = useState(false)
+  // Image artifacts get a thumbnail: a generated picture is the one artifact a
+  // file name and a size cannot describe.
+  const [previews, setPreviews] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
     if (!config) return
@@ -73,6 +78,31 @@ export function ChatFiles({ chatId }: { chatId: string }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (!config) return
+    const pictures = (artifacts ?? []).filter((item) => item.media_type.startsWith('image/'))
+    const missing = pictures.filter((item) => !previews[item.id])
+    if (missing.length === 0) return
+    let live = true
+    void (async () => {
+      for (const artifact of missing) {
+        try {
+          const body = await bridgeFetch<{ artifact: Artifact; data_base64: string }>(
+            config,
+            `/api/artifacts/${encodeURIComponent(chatId)}/${encodeURIComponent(artifact.id)}`,
+          )
+          if (!live) return
+          setPreviews((current) => ({ ...current, [artifact.id]: `data:${body.artifact.media_type};base64,${body.data_base64}` }))
+        } catch {
+          // A thumbnail is a convenience; the download button still works.
+        }
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [artifacts, chatId, config, previews])
 
   if (!config) return null
 
@@ -159,6 +189,9 @@ export function ChatFiles({ chatId }: { chatId: string }) {
           <ul className="chat-files">
             {artifacts?.map((artifact) => (
               <li key={artifact.id}>
+                {previews[artifact.id] && (
+                  <img className="chat-file-preview" src={previews[artifact.id]} alt={artifact.label} />
+                )}
                 <div className="chat-file-row">
                   <span className="mono chat-file-name">{artifact.label}</span>
                   <span className="chat-file-meta muted">{formatBytes(artifact.size_bytes)}</span>

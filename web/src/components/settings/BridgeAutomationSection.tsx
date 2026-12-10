@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
@@ -64,7 +64,9 @@ function when(value: string): string {
  * bridge scheduler has no concept of, so it is replaced here.
  */
 export function BridgeAutomationSection() {
-  const config = bridgeConfig()
+  // Memoised: a fresh object every render would rebuild every callback below
+  // and re-run its effect, which turned these panels into a request loop.
+  const config = useMemo(() => bridgeConfig(), [])
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null)
   const [chats, setChats] = useState<ChatSummary[]>([])
   const [jobs, setJobs] = useState<JobsBody | null>(null)

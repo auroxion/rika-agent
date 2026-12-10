@@ -32,6 +32,7 @@ from .models import (
     ToolSpec,
     UsageCertainty,
 )
+from .media import describe_image, generate_image, supports_image_generation, supports_vision
 from .orchestrator import ProviderOrchestrator
 from .protocols import ProviderClient
 
@@ -67,6 +68,10 @@ __all__ = [
     "UsageCertainty",
     "VertexAIClient",
     "client_for_profile",
+    "describe_image",
+    "generate_image",
+    "supports_image_generation",
+    "supports_vision",
     "entry_for",
     "protocol_for",
 ]

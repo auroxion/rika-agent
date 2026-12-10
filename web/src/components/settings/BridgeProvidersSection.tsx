@@ -58,7 +58,9 @@ function modelLines(value: string): ProfileModel[] {
  * IndexedDB can never reach the process that calls the model.
  */
 export function BridgeProvidersSection() {
-  const config = bridgeConfig()
+  // Memoised: a fresh object every render would rebuild every callback below
+  // and re-run its effect, which turned these panels into a request loop.
+  const config = useMemo(() => bridgeConfig(), [])
   const [body, setBody] = useState<ProvidersBody | null>(null)
   const [error, setError] = useState<string | undefined>()
   const [busy, setBusy] = useState(false)

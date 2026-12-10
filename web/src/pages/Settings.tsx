@@ -23,6 +23,7 @@ import { BridgeContextSection, BridgeConversationSearchSection, BridgeTitlesSect
 import { BridgeWebSearchSection } from '../components/settings/BridgeWebSearchSection'
 import { BridgePromptsSection } from '../components/settings/BridgePromptsSection'
 import { BridgeGenerationSection } from '../components/settings/BridgeGenerationSection'
+import { BridgeImageGenerationSection, BridgeTranscriptionSection } from '../components/settings/BridgeMultimodalSections'
 import { bridgeConfig } from '../lib/bridge/config'
 import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
 import { useMedia } from '../lib/hooks/useMedia'
@@ -72,8 +73,8 @@ const GROUPS: Group[] = [
   {
     label: 'Multimodal',
     entries: [
-      { id: 'image-transcription', label: 'Image transcription', icon: 'image', element: TranscriptionSection },
-      { id: 'image-generation', label: 'Image generation', icon: 'palette', element: ImageGenerationSection },
+      { id: 'image-transcription', label: 'Image transcription', icon: 'image', element: bridgeConfig() ? BridgeTranscriptionSection : TranscriptionSection },
+      { id: 'image-generation', label: 'Image generation', icon: 'palette', element: bridgeConfig() ? BridgeImageGenerationSection : ImageGenerationSection },
     ],
   },
   {
