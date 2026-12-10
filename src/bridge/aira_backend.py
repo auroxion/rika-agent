@@ -8795,6 +8795,10 @@ def _resolve_bot_token(reference: str) -> str:
 class _BotBridgeRunner:
     """The Aira side of a bot: one real conversation per Telegram chat."""
 
+    def __init__(self) -> None:
+        #: The model each bot conversation last asked, for /status.
+        self.last_models: dict[str, str] = {}
+
     def commands(self) -> list[tuple[str, str, str]]:
         return [(item.name, item.arguments, item.description) for item in command_definitions()]
 
@@ -8810,6 +8814,16 @@ class _BotBridgeRunner:
             record = runtime.store.get_bot(bot.bot_id)
             title = _bot_conversation_title(record, text) if record is not None else f"Bot: {text[:48]}"
             runtime.store.create_conversation(chat_id, title)
+        # The model this request is built for, so /status can answer the question
+        # people actually ask a bot: which model replied. Bookkeeping for /status
+        # must never be the reason a turn fails.
+        try:
+            selected = _selected_model_option(chat_id)
+        except Exception as error:  # noqa: BLE001
+            _LOG.debug("bot_status_model_unavailable error=%s", type(error).__name__)
+            selected = None
+        if selected is not None:
+            self.last_models[chat_id] = f"{selected['provider_id']}/{selected['model_id']}"
         await handle_message(sink, chat, text, None)
         # rika answered a turn with the files it made (its __SEND_FILE__ marker).
         # Aira knows the chat workspace, so the files a turn wrote are the answer.
@@ -8847,12 +8861,19 @@ class _BotBridgeRunner:
     async def status(self, *, bot: BotRecord, chat_id: str) -> dict[str, Any]:
         chat = runtime.chat(chat_id)
         selected = _selected_model_option(chat_id)
+        record = runtime.store.get_conversation(chat_id)
+        pinned = bool(record is not None and record.pinned_model_id)
         model = f"{selected['provider_id']}/{selected['model_id']}" if selected is not None else "(automatic)"
-        return {
+        payload: dict[str, Any] = {
             "model": model,
+            "model_source": "pinned to this chat" if pinned else "the automatic default",
             "workspace": str(chat.workspace_root) if chat.workspace_root is not None else "(sandbox workspace)",
             "skills": ", ".join(bot.skill_ids) or "none",
         }
+        last = self.last_models.get(chat_id)
+        if last:
+            payload["last_answer"] = last
+        return payload
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
         """Attach a downloaded Telegram file to the conversation's next request."""

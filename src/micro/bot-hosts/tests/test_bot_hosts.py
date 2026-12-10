@@ -666,7 +666,7 @@ def test_retry_now_ends_the_wait_immediately() -> None:
     host = _host_with(api, runner)
 
     async def scenario() -> None:
-        task = asyncio.create_task(host._countdown_retry(9001, 100, "rate limit"))  # noqa: SLF001
+        task = asyncio.create_task(host._countdown_retry(9001, "bot-bot-test-9001", 100, "rate limit"))  # noqa: SLF001
         await asyncio.sleep(0)
         await host._on_callback({  # noqa: SLF001
             "id": "cb3",
@@ -677,3 +677,34 @@ def test_retry_now_ends_the_wait_immediately() -> None:
         assert await asyncio.wait_for(task, timeout=5) is True
 
     asyncio.run(scenario())
+
+
+def _group_message(text: str, *, sender: int) -> dict[str, Any]:
+    message = message_update(text, sender=sender, chat=555)["message"]
+    message["chat"] = {"id": 555, "type": "supergroup", "title": "Team"}
+    return message
+
+
+def test_two_people_in_a_group_get_their_own_conversation() -> None:
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    host.record = make_record(owner_ids=(42, 43))
+
+    async def scenario() -> None:
+        await host._on_message(_group_message("hi from 42", sender=42))  # noqa: SLF001
+        await host._on_message(_group_message("hi from 43", sender=43))  # noqa: SLF001
+
+    asyncio.run(scenario())
+    chats = [chat_id for chat_id, _ in runner.turns]
+    assert chats == ["bot-bot-test-555-42", "bot-bot-test-555-43"]
+    # replies still land in the group, never in a private chat
+    assert {call[1]["chat_id"] for call in api.calls if call[0] == "sendMessage"} == {555}
+
+
+def test_a_private_chat_keeps_one_conversation_per_chat() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    _send(host, "hello")
+    _send(host, "again")
+    assert {chat_id for chat_id, _ in runner.turns} == {"bot-bot-test-9001"}

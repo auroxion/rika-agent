@@ -195,6 +195,8 @@ class BotHost:
         sender_id = int(sender.get("id") or 0)
         if not telegram_chat_id:
             return
+        is_group = str(chat.get("type") or "private") in {"group", "supergroup"}
+        chat_id = self._chat_id(telegram_chat_id, sender_id, group=is_group)
         text = str(message.get("text") or message.get("caption") or "").strip()
         self.status_state = _with(self.status_state, last_update_at=self.clock(), messages_in=self.status_state.messages_in + 1)
         self._log("in", "update", {"chat_id": telegram_chat_id, "from": sender_id, "text": redact_for_log(text, limit=500)})
@@ -212,10 +214,10 @@ class BotHost:
             return
 
         command = _command_name(text)
-        if command and await self._dispatch_command(command, text, telegram_chat_id, sender_id):
+        if command and await self._dispatch_command(command, text, telegram_chat_id, sender_id, chat_id):
             return
 
-        attachment = await self._attachment_for(message, telegram_chat_id)
+        attachment = await self._attachment_for(message, telegram_chat_id, chat_id)
         if attachment is not None and not text:
             text = "Analyse the file I just sent."
         if not text and attachment is None:
@@ -223,17 +225,18 @@ class BotHost:
                 await self._reply(telegram_chat_id, "Voice notes are not supported yet. Send text, a photo, or a text file.")
             return
 
-        await self._run(telegram_chat_id, text)
+        await self._run(telegram_chat_id, chat_id, text)
 
     # -- commands -----------------------------------------------------------
-    async def _dispatch_command(self, command: str, text: str, telegram_chat_id: int, sender_id: int) -> bool:
+    async def _dispatch_command(
+        self, command: str, text: str, telegram_chat_id: int, sender_id: int, chat_id: str
+    ) -> bool:
         """Answer the commands that belong to the chat-app side.
 
         Returns False for anything else, so Aira's own command router handles it
         exactly as it does in the desktop window.
         """
         argument = text.strip().partition(" ")[2].strip()
-        chat_id = self._chat_id(telegram_chat_id)
         if command in {"start", "help"}:
             await self._reply(
                 telegram_chat_id,
@@ -246,7 +249,7 @@ class BotHost:
             )
             return True
         if command == "status":
-            await self._reply(telegram_chat_id, render_status(await self._status_payload(telegram_chat_id)))
+            await self._reply(telegram_chat_id, render_status(await self._status_payload(telegram_chat_id, chat_id)))
             return True
         if command == "whoami":
             await self._reply(telegram_chat_id, f"Your Telegram user id is <code>{sender_id}</code>.")
@@ -396,7 +399,7 @@ class BotHost:
         except TelegramError as error:
             self._log("out", "sendMessage", {"error": redact_for_log(str(error), limit=300)})
 
-    async def _resolve_confirm(self, data: str, telegram_chat_id: int) -> bool:
+    async def _resolve_confirm(self, data: str, telegram_chat_id: int, chat_id: str) -> bool:
         parts = data.split(":")
         if len(parts) != 3 or parts[0] != CONFIRM_PREFIX:
             return False
@@ -407,7 +410,6 @@ class BotHost:
         if parts[2] != "yes":
             await self._reply(telegram_chat_id, "Cancelled.")
             return True
-        chat_id = self._chat_id(telegram_chat_id)
         if action == "cleanworkspace":
             try:
                 removed = await self.runner.clear_workspace(chat_id=chat_id)
@@ -442,16 +444,17 @@ class BotHost:
         await self.api.answer_callback_query(str(query.get("id") or ""))
         if self.record.owner_ids and sender_id not in self.record.owner_ids:
             return
+        is_group = str(chat.get("type") or "private") in {"group", "supergroup"}
+        chat_id = self._chat_id(telegram_chat_id, sender_id, group=is_group)
         if data.startswith(f"{CONFIRM_PREFIX}:"):
-            await self._resolve_confirm(data, telegram_chat_id)
+            await self._resolve_confirm(data, telegram_chat_id, chat_id)
             return
         if data == RETRY_CALLBACK:
             # A rate-limit countdown outlives the sink that started it.
-            event = self._retry_events.get(self._chat_id(telegram_chat_id))
+            event = self._retry_events.get(chat_id)
             if event is not None:
                 event.set()
             return
-        chat_id = self._chat_id(telegram_chat_id)
         sink = self._sinks.get(chat_id)
         resolved = sink.resolve_callback(data) if sink is not None else None
         if resolved is None:
@@ -471,8 +474,7 @@ class BotHost:
         block_id, answer = payload
         await sink.on_block_answer(block_id, answer)  # type: ignore[union-attr]
     # -- one turn -----------------------------------------------------------
-    async def _run(self, telegram_chat_id: int, text: str, attempt: int = 0) -> None:
-        chat_id = self._chat_id(telegram_chat_id)
+    async def _run(self, telegram_chat_id: int, chat_id: str, text: str, attempt: int = 0) -> None:
         lock = self._locks.setdefault(chat_id, asyncio.Semaphore(self.max_concurrent))
         if lock.locked() and lock._value == 0:  # type: ignore[attr-defined]
             await self._reply(telegram_chat_id, "Another task is already running. Please wait.")
@@ -522,16 +524,15 @@ class BotHost:
                     {"chat_id": telegram_chat_id, "text": redact_for_log(sink.final_text, limit=500)},
                 )
             if attempt == 0 and sink.failure and is_rate_limited(sink.failure):
-                if await self._countdown_retry(telegram_chat_id, message_id, sink.failure):
-                    await self._run(telegram_chat_id, text, attempt=attempt + 1)
+                if await self._countdown_retry(telegram_chat_id, chat_id, message_id, sink.failure):
+                    await self._run(telegram_chat_id, chat_id, text, attempt=attempt + 1)
 
-    async def _countdown_retry(self, telegram_chat_id: int, message_id: int, reason: str) -> bool:
+    async def _countdown_retry(self, telegram_chat_id: int, chat_id: str, message_id: int, reason: str) -> bool:
         """rika's rate-limit countdown: say what happened, count down, then retry.
 
         Returns True when the turn should be retried, False when the owner stopped
         it. "Retry now" ends the wait early; the same button rika offered.
         """
-        chat_id = self._chat_id(telegram_chat_id)
         event = asyncio.Event()
         self._retry_events[chat_id] = event
         self.logger.info("bot_rate_limited", extra={"bot_id": self.record.bot_id})
@@ -574,8 +575,7 @@ class BotHost:
         return _answer
 
     # -- attachments --------------------------------------------------------
-    async def _attachment_for(self, message: dict[str, Any], telegram_chat_id: int) -> Path | None:
-        chat_id = self._chat_id(telegram_chat_id)
+    async def _attachment_for(self, message: dict[str, Any], telegram_chat_id: int, chat_id: str) -> Path | None:
         document = message.get("document") if isinstance(message.get("document"), dict) else None
         photos = message.get("photo") if isinstance(message.get("photo"), list) else None
         if document is not None:
@@ -634,11 +634,18 @@ class BotHost:
         return target
 
     # -- helpers ------------------------------------------------------------
-    def _chat_id(self, telegram_chat_id: int) -> str:
-        return f"bot-{self.record.bot_id}-{telegram_chat_id}"
+    def _chat_id(self, telegram_chat_id: int, sender_id: int = 0, *, group: bool = False) -> str:
+        """The Aira conversation a Telegram message belongs to.
 
-    async def _status_payload(self, telegram_chat_id: int) -> dict[str, Any]:
-        chat_id = self._chat_id(telegram_chat_id)
+        In a private chat the conversation is the chat. In a group it is the
+        sender's conversation *inside* that chat, so two people in one group
+        never share history and the agent never mixes them up. Replies still go
+        to the group; only the history is per person.
+        """
+        base = f"bot-{self.record.bot_id}-{telegram_chat_id}"
+        return f"{base}-{sender_id}" if group and sender_id else base
+
+    async def _status_payload(self, telegram_chat_id: int, chat_id: str) -> dict[str, Any]:
         runtime_status = await self.runner.status(bot=self.record, chat_id=chat_id)
         payload: dict[str, Any] = {
             "bot": f"@{self.record.username}",

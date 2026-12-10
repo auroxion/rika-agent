@@ -254,6 +254,8 @@ def render_status(payload: dict[str, object]) -> str:
         ("state", "Connection"),
         ("agent", "Agent"),
         ("model", "Model"),
+        ("model_source", "Model choice"),
+        ("last_answer", "Last answer"),
         ("workspace", "Workspace"),
         ("owners", "Owners"),
         ("runs", "Active runs"),

@@ -14,10 +14,15 @@ Telegram  ──long poll──▶  bot_hosts.BotHost  ──sink.send_json─�
 
 ## What a conversation looks like
 
-Each Telegram chat maps to one Aira conversation with the id
-`bot-<bot id>-<telegram chat id>`, titled `@<bot>: <first line of the message>`.
-It shows up in the desktop chat list like any other chat, with the full
-transcript, artifacts and approvals.
+Each Telegram chat maps to one Aira conversation, titled
+`@<bot>: <first line of the message>`. It shows up in the desktop chat list like
+any other chat, with the full transcript, artifacts and approvals.
+
+The conversation id is `bot-<bot id>-<chat id>` in a private chat and
+`bot-<bot id>-<chat id>-<sender id>` in a group. Two people in one group
+therefore have separate histories: the agent never mixes them up and neither
+person reads the other's transcript. Replies always go to the group, never to a
+private chat. The owner gate still decides who the bot answers at all.
 
 One message per turn is sent and then edited in place:
 
@@ -54,7 +59,7 @@ about the bot.
 | Command | Handled by | What it does |
 | --- | --- | --- |
 | `/start`, `/help` | the host | Bot name, agent name, the bot's commands and Aira's |
-| `/status` | the host | Host state, owner ids, runs, message counts, last error, current model |
+| `/status` | the host | Host state, owner ids, runs, message counts, last error, the model and where that choice came from, and the model that answered the last turn |
 | `/whoami` | the host | Your Telegram user id |
 | `/stop` | the host | Cancels the running turn, or says nothing is running |
 | `/providers` | the host | Every model this bot can use |
@@ -152,9 +157,9 @@ same memory, skills, approvals and tool access as a desktop chat.
 
 ## Not in this release
 
-- Voice notes (the bot says so instead of staying silent).
-- Group chats: a bot answers its owner in a group, but the conversation is keyed
-  per chat, not per sender.
+- Voice notes: Aira has no transcription path to route them through, so the bot
+  says so in one line instead of half-wiring a second provider surface. This is
+  the one item on rika's list left out on purpose.
 - A second transport. Records carry a `transport` field validated against
   `SUPPORTED_TRANSPORTS` in `bot_hosts.models`, so a webhook or Slack host would
   be a new module plus one entry there, not a change to the runtime path.
