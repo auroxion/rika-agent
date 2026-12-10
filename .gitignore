@@ -22,3 +22,7 @@ resources/wheels/*
 
 # Local-only working notes, test helpers, and scratch documentation
 .work/
+
+# Web build output
+web/dist/
+*.tsbuildinfo

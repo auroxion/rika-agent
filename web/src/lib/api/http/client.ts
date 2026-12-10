@@ -1,0 +1,326 @@
+import { ApiError, type ApiClient } from '../client'
+import type { AgentEvent, Chat, Message, Mode, NewChatInput, StreamOptions } from '../types'
+import { bridgeFetch } from '../../bridge/rest'
+import { BridgeSocket } from '../../bridge/socket'
+import { registerRunSocket } from '../../bridge/blocks'
+import type { Block } from '../types'
+import type { BridgeConfig } from '../../bridge/config'
+
+interface BridgeConversation {
+  id: string
+  title: string
+  pinned_model_id?: string | null
+  created_at: string
+  updated_at: string
+  archived_at?: string | null
+}
+
+interface BridgeMessage {
+  id: string
+  role: string
+  content: string
+  sequence: number
+  status: string
+  failure_code?: string | null
+  created_at: string
+}
+
+interface ConversationList {
+  conversations: BridgeConversation[]
+}
+
+interface MessagePage {
+  messages: BridgeMessage[]
+  page: { after_sequence: number; next_sequence: number; has_more: boolean }
+}
+
+function time(value: string | undefined): number {
+  const parsed = value ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : Date.now()
+}
+
+function toChat(record: BridgeConversation): Chat {
+  return {
+    id: record.id,
+    title: record.title,
+    mode: 'agent',
+    memoryScope: 'none',
+    createdAt: time(record.created_at),
+    updatedAt: time(record.updated_at),
+  }
+}
+
+/** Same rule the bridge uses when it creates a conversation from a first message. */
+function titleFromFirstMessage(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 96)
+}
+
+function statusOf(record: BridgeMessage): Message['status'] {
+  if (record.status === 'completed' || record.status === 'complete') return 'done'
+  if (record.status === 'cancelled') return 'cancelled'
+  if (record.status === 'failed' || record.failure_code) return 'error'
+  // A row left at "streaming" is history, not a live run: the socket owns the
+  // live state and the store refreshes from the bridge when a run ends.
+  return 'done'
+}
+
+function toMessage(record: BridgeMessage, chatId: string): Message {
+  return {
+    id: record.id,
+    chatId,
+    role: record.role === 'user' ? 'user' : 'assistant',
+    content: record.content,
+    mode: 'agent',
+    status: statusOf(record),
+    createdAt: time(record.created_at),
+    error: record.failure_code ?? undefined,
+  }
+}
+
+/** Chat turns only: tool and system rows are not part of the conversation view. */
+function isChatRole(role: string): boolean {
+  return role === 'user' || role === 'assistant'
+}
+
+/**
+ * The bridge-backed client. Chat history, streaming and forks come from the
+ * local Aira bridge; everything the bridge has no endpoint for yet (projects,
+ * skills, bots, secrets, local data export) stays on the demo client so those
+ * pages keep working instead of turning into errors.
+ */
+export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): ApiClient {
+  async function conversations(): Promise<BridgeConversation[]> {
+    const body = await bridgeFetch<ConversationList>(config, '/api/conversations')
+    return body.conversations
+  }
+
+  async function find(id: string): Promise<BridgeConversation | null> {
+    const records = await conversations()
+    return records.find((item) => item.id === id) ?? null
+  }
+
+  async function history(chatId: string): Promise<Message[]> {
+    const collected: BridgeMessage[] = []
+    let after = 0
+    for (let guard = 0; guard < 40; guard += 1) {
+      const page = await bridgeFetch<MessagePage>(
+        config,
+        `/api/conversations/${encodeURIComponent(chatId)}/messages?after_sequence=${after}&limit=250`,
+      )
+      collected.push(...page.messages)
+      if (!page.page.has_more) break
+      after = page.page.next_sequence
+    }
+    return collected.filter((item) => isChatRole(item.role)).map((item) => toMessage(item, chatId))
+  }
+
+  function stream(chatId: string, prompt: string, mode: Mode, options?: StreamOptions): ReadableStream<AgentEvent> {
+    let socket: BridgeSocket | null = null
+    let detach: () => void = () => {}
+    let closed = false
+    let assistantId = ''
+
+    return new ReadableStream<AgentEvent>({
+      start(controller) {
+        const push = (event: AgentEvent) => {
+          if (closed) return
+          try {
+            controller.enqueue(event)
+          } catch {
+            closed = true
+          }
+        }
+        let release: () => void = () => {}
+        const finish = () => {
+          if (closed) return
+          closed = true
+          detach()
+          release()
+          socket?.close()
+          try {
+            controller.close()
+          } catch {
+            /* already closed */
+          }
+        }
+
+        if (options?.attachments?.length) {
+          // The bridge stores attachments through its own endpoints; posting file
+          // text into the prompt would be a quiet lie about what the model saw.
+          push({ type: 'error', message: 'Attachments are not connected to the bridge yet. Remove the file and send again.' })
+          finish()
+          return
+        }
+
+        const bridge = new BridgeSocket(config)
+        socket = bridge
+        release = registerRunSocket(chatId, bridge)
+        detach = bridge.onFrame((frame) => {
+          switch (frame.type) {
+            case 'message_started':
+              assistantId = `pending-assistant-${Date.now()}`
+              push({ type: 'start', userMessageId: String(frame.user_message_id ?? ''), assistantMessageId: assistantId })
+              break
+            case 'message_delta':
+              push({ type: 'token', text: String(frame.content ?? '') })
+              break
+            case 'message_complete':
+              push({ type: 'done', durationMs: 0 })
+              finish()
+              void maybeTitle(chatId, prompt)
+              break
+            case 'message_failed':
+              push({ type: 'error', message: failureText(frame) })
+              finish()
+              break
+            case 'message_cancelled':
+              push({ type: 'cancelled' })
+              finish()
+              break
+            case 'block':
+              push({ type: 'block', block: frame.block as Block })
+              break
+            case 'message':
+              // Slash-command replies arrive as one informational frame.
+              if (frame.final) {
+                push({ type: 'token', text: String(frame.content ?? '') })
+                push({ type: 'done', durationMs: 0 })
+                finish()
+              } else {
+                push({ type: 'token', text: String(frame.content ?? '') })
+              }
+              break
+            case 'error':
+              push({ type: 'error', message: String(frame.message ?? 'The bridge reported an error.') })
+              finish()
+              break
+            default:
+              // Activity, terminal, lens and plan frames carry the work trace the
+              // UI does not render yet; they must not end the run.
+              break
+          }
+        })
+
+        options?.signal?.addEventListener(
+          'abort',
+          () => {
+            socket?.send({ type: 'cancel', chat_id: chatId })
+            push({ type: 'cancelled' })
+            finish()
+          },
+          { once: true },
+        )
+
+        void bridge
+          .connect()
+          .then(() => {
+            if (closed) return
+            bridge.send({ type: 'message', chat_id: chatId, text: prompt, mode })
+          })
+          .catch((error: unknown) => {
+            push({ type: 'error', message: error instanceof Error ? error.message : 'The bridge is not reachable.' })
+            finish()
+          })
+      },
+      cancel() {
+        closed = true
+        detach()
+        socket?.close()
+      },
+    })
+  }
+
+  /**
+   * A chat created before its first message is titled "New chat" by the client,
+   * because the prompt does not exist yet. Once the first reply lands, adopt the
+   * bridge's own naming rule so both creation paths look the same in the sidebar.
+   */
+  async function maybeTitle(chatId: string, prompt: string): Promise<void> {
+    try {
+      const record = await find(chatId)
+      if (!record || record.title !== 'New chat') return
+      const title = titleFromFirstMessage(prompt)
+      if (!title) return
+      await bridgeFetch<unknown>(config, `/api/conversations/${encodeURIComponent(chatId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title }),
+      })
+    } catch {
+      /* naming is cosmetic: never surface a failure here */
+    }
+  }
+
+  return {
+    chats: {
+      list: async () => (await conversations()).map(toChat),
+      create: async (input?: NewChatInput) => {
+        const title = input?.title?.trim() || 'New chat'
+        const body = await bridgeFetch<{ conversation: BridgeConversation }>(config, '/api/conversations', {
+          method: 'POST',
+          body: JSON.stringify({ title }),
+        })
+        return toChat(body.conversation)
+      },
+      get: async (id: string) => {
+        const record = await find(id)
+        return record ? toChat(record) : null
+      },
+      // Ghost chats are a local-only idea; the bridge has no equivalent, so the
+      // chat simply behaves like a normal one.
+      keepAlive: () => () => {},
+      update: async (id: string, patch: Partial<Pick<Chat, 'title' | 'mode' | 'memoryScope'>>) => {
+        const record = await find(id)
+        if (!record) throw new ApiError('not_found', 'That chat is no longer in the bridge.')
+        const title = patch.title ?? record.title
+        const body = await bridgeFetch<{ conversation: BridgeConversation }>(config, `/api/conversations/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ title }),
+        })
+        return { ...toChat(body.conversation), mode: patch.mode ?? 'agent', memoryScope: patch.memoryScope ?? 'none' }
+      },
+      delete: async (id: string) => {
+        await bridgeFetch<unknown>(config, `/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      },
+      fork: async (id: string, uptoMessageId: string) => {
+        const body = await bridgeFetch<{ conversation: BridgeConversation }>(
+          config,
+          `/api/conversations/${encodeURIComponent(id)}/fork`,
+          { method: 'POST', body: JSON.stringify({ message_id: uptoMessageId }) },
+        )
+        return toChat(body.conversation)
+      },
+    },
+    messages: {
+      list: history,
+      stream,
+      truncateFrom: async () => {
+        // Editing an earlier message needs a bridge endpoint that does not exist
+        // yet (the bridge can retry the last user message, not cut history).
+        throw new ApiError('unsupported', 'Editing earlier messages is not wired to the bridge yet.')
+      },
+    },
+    agents: {
+      run: () => {
+        throw new ApiError('unsupported', 'Sub-agents are not exposed by the bridge yet.')
+      },
+      listForChat: async () => [],
+      cancel: () => {},
+      retry: () => {
+        throw new ApiError('unsupported', 'Sub-agent retry is not exposed by the bridge yet.')
+      },
+    },
+    projects: fallback.projects,
+    skills: fallback.skills,
+    bots: fallback.bots,
+    search: fallback.search,
+    secrets: fallback.secrets,
+    data: fallback.data,
+  }
+}
+
+function failureText(frame: Record<string, unknown>): string {
+  const error = frame.error
+  if (error && typeof error === 'object' && 'message' in error) return String((error as { message?: unknown }).message ?? 'The reply failed.')
+  if (typeof frame.message === 'string') return frame.message
+  return 'The reply failed.'
+}

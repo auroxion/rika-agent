@@ -78,7 +78,7 @@ export interface ApiClient {
   }
 }
 
-export type ApiErrorCode = 'validation' | 'not_found' | 'conflict' | 'network'
+export type ApiErrorCode = 'validation' | 'not_found' | 'conflict' | 'network' | 'auth' | 'locked' | 'unsupported'
 
 export class ApiError extends Error {
   readonly code: ApiErrorCode
