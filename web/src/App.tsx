@@ -46,8 +46,16 @@ export function App() {
         navigate('/')
         return
       }
-      // `?` is Shift+/ on most layouts, so read the character rather than the key.
-      if (event.key === '?' && !typing && !event.metaKey && !event.ctrlKey) {
+      if ((event.ctrlKey || event.metaKey) && event.key === '/') {
+        event.preventDefault()
+        useUi.getState().setShortcutsOpen(!useUi.getState().shortcutsOpen)
+        return
+      }
+      // `?` is Shift+/ on most layouts, so read the character rather than the key. The
+      // composer holds focus almost all the time, so an empty one still counts as
+      // "not typing": a question mark there opens this list instead of starting a message.
+      const emptyField = typing && (event.target as HTMLInputElement | HTMLTextAreaElement).value === ''
+      if (event.key === '?' && (!typing || emptyField) && !event.metaKey && !event.ctrlKey) {
         event.preventDefault()
         useUi.getState().setShortcutsOpen(!useUi.getState().shortcutsOpen)
         return

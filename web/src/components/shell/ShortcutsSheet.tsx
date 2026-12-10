@@ -11,7 +11,8 @@ const GROUPS: { title: string; rows: [string, string][] }[] = [
     title: 'Everywhere',
     rows: [
       ['⌘K / Ctrl K', 'Command palette'],
-      ['?', 'This list'],
+      ['?', 'This list (or an empty composer)'],
+      ['⌘/ / Ctrl /', 'This list, from anywhere'],
       ['⌘N / Ctrl N', 'New chat'],
       ['Esc', 'Close a menu or dialog'],
     ],
