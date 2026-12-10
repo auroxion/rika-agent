@@ -15,7 +15,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from .machine import ContainerMachine, DisplayError, GuestNotReadyError, MachineStateError
+from .machine import (
+    ContainerMachine,
+    DisplayError,
+    DisplayPreview,
+    GuestNotReadyError,
+    MachineStateError,
+)
 from .manager import ContainerMachineManager, MachineReadiness, ManagedMachineRecord
 from .models import (
     CommandResult,
@@ -79,19 +85,6 @@ class QemuRuntime:
     command: tuple[str, ...] = ()
 
 
-class DisplayPreview:
-    """Preview handle matching the VM-era shape: capture on demand."""
-
-    def __init__(self, machine: ContainerMachine, *, minimum_interval_seconds: float = 0.2) -> None:
-        self._machine = machine
-        self._interval = minimum_interval_seconds
-
-    def capture(self, *, include_unchanged: bool = True) -> PreviewFrame | None:
-        shot = self._machine.capture_screen()
-        return PreviewFrame(png_bytes=shot.png_bytes, width=shot.width, height=shot.height,
-                            captured_at=shot.captured_at, changed=True, sequence=0)
-
-
 class VirtualMachine(ContainerMachine):
     """Alias so `VirtualMachine.attach` call sites keep a target."""
 
@@ -101,6 +94,12 @@ class VirtualMachine(ContainerMachine):
         raise MachineStateError(
             "VirtualMachine.attach is a VM-era entry point; adopt the container record instead"
         )
+
+
+# The bridge names the manager `ManagedMachineManager`; the container manager
+# already answers every call it makes (start, stop, remove, list, list_managed,
+# list_definitions), so the VM-era name is an alias rather than a second class.
+ManagedMachineManager = ContainerMachineManager
 
 
 def sandbox_image(default: str = "aira/desktop:latest") -> str:
@@ -127,6 +126,7 @@ __all__ = [
     "MachineSpec",
     "MachineState",
     "MachineStateError",
+    "ManagedMachineManager",
     "ManagedMachineRecord",
     "NetworkMode",
     "PreviewFrame",

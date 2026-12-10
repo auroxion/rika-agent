@@ -194,6 +194,10 @@ class ContainerMachine:
         return GuestFileInfo(path=guest_path, size=int(size), mode=mode, mtime=float(mtime))
 
     # -- display --------------------------------------------------------
+    def display_preview(self, *, minimum_interval_seconds: float = 0.2) -> "DisplayPreview":
+        """The VM-era preview handle the bridge asks for, over this container."""
+        return DisplayPreview(self, minimum_interval_seconds=minimum_interval_seconds)
+
     def capture_screen(self) -> Screenshot:
         try:
             png, header = self.client().screenshot()
@@ -315,3 +319,16 @@ class ContainerMachine:
         if self._client is not None:
             self._client.close()
             self._client = None
+
+
+class DisplayPreview:
+    """Capture-on-demand preview handle with the shape the bridge expects."""
+
+    def __init__(self, machine: ContainerMachine, *, minimum_interval_seconds: float = 0.2) -> None:
+        self._machine = machine
+        self._interval = minimum_interval_seconds
+
+    def capture(self, *, include_unchanged: bool = True) -> PreviewFrame | None:
+        shot = self._machine.capture_screen()
+        return PreviewFrame(png_bytes=shot.png_bytes, width=shot.width, height=shot.height,
+                            captured_at=shot.captured_at, changed=True, sequence=0)
