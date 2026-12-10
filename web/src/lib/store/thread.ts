@@ -42,6 +42,8 @@ interface ThreadState {
   error?: string
   busy: boolean
   open: (chatId: string) => Promise<void>
+  /** Re-read the transcript for the open chat, after something changed it. */
+  reload: () => Promise<void>
   reset: () => void
   send: (input: SendInput) => Promise<void>
   edit: (messageId: string, content: string) => Promise<void>
@@ -259,6 +261,12 @@ export const useThread = create<ThreadState>((set, get) => {
         if (token !== openSeq) return
         set((s) => (s.chatId === chatId ? { status: 'error', error: error instanceof Error ? error.message : 'Could not load this chat.' } : s))
       }
+    },
+
+    reload: async () => {
+      const { chatId, busy } = get()
+      if (!chatId || busy) return
+      await refresh(chatId)
     },
 
     reset: () => {

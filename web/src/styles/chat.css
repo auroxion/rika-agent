@@ -305,3 +305,57 @@
   max-width: 46ch;
   font-size: 0.9rem;
 }
+
+/* Reply branches in the chat details. The active one is marked rather than
+   hidden, so it is obvious which reply the next message continues from. */
+.branch-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm, 8px);
+  font-size: 0.88rem;
+}
+
+.branch-row[data-active='true'] {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.branch-row[data-archived='true'] {
+  opacity: 0.7;
+}
+
+.branch-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.branch-time {
+  font-size: 0.76rem;
+}
+
+.branch-state {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.branch-actions {
+  display: flex;
+  gap: 6px;
+}

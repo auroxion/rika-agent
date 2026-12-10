@@ -13,6 +13,7 @@ import { ToolCallView } from '../chat/ToolCallView'
 import { Icon } from '../common/Icon'
 import { ChatFiles } from './ChatFiles'
 import { ChatPromptPicker } from '../chat/ChatPromptPicker'
+import { ChatBranches } from '../chat/ChatBranches'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -123,6 +124,7 @@ export function Inspector() {
                 <Fact label="Messages">{messages.length}</Fact>
                 <Fact label="Created">{formatDate(chat.createdAt)}</Fact>
               </dl>
+              <ChatBranches chatId={chat.id} />
               <ChatFiles chatId={chat.id} />
 
               <h3 className="inspector-sub">Export</h3>
