@@ -1,5 +1,5 @@
 import { ApiError, type ApiClient } from '../client'
-import type { AgentEvent, Chat, Message, Mode, NewChatInput, StreamOptions } from '../types'
+import type { AgentEvent, Chat, Message, Mode, NewChatInput, SearchHit, StreamOptions } from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
 import { registerSocket } from '../../bridge/blocks'
@@ -322,7 +322,40 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
     projects: fallback.projects,
     skills: fallback.skills,
     bots: fallback.bots,
-    search: fallback.search,
+    search: {
+      // The bridge keeps an FTS index over every message, which is the only thing
+      // that knows what was said in a chat this tab never loaded. Titles are
+      // matched here because the bridge's search is message-only.
+      query: async (q: string) => {
+        const term = q.trim()
+        if (!term) return []
+        const [conversationsBody, messageBody] = await Promise.all([
+          conversations(),
+          bridgeFetch<{ hits: Array<{ message_id: string; conversation_id: string; conversation_title: string; snippet: string }> }>(
+            config,
+            `/api/search?q=${encodeURIComponent(term)}&limit=20`,
+          ).catch(() => ({ hits: [] })),
+        ])
+        const hits: SearchHit[] = []
+        const seen = new Set<string>()
+        const lower = term.toLowerCase()
+        for (const record of conversationsBody) {
+          if (!record.title.toLowerCase().includes(lower)) continue
+          seen.add(record.id)
+          hits.push({ kind: 'chat', id: record.id, title: record.title, subtitle: 'Chat', score: 1 })
+        }
+        for (const hit of messageBody.hits) {
+          hits.push({
+            kind: 'chat',
+            id: hit.conversation_id,
+            title: hit.conversation_title || 'Chat',
+            subtitle: hit.snippet,
+            score: seen.has(hit.conversation_id) ? 0.5 : 0.75,
+          })
+        }
+        return hits
+      },
+    },
     secrets: fallback.secrets,
     data: fallback.data,
   }
