@@ -359,3 +359,90 @@
   display: flex;
   gap: 6px;
 }
+
+/* Per-chat tool permissions. A segmented choice rather than a select, because
+   the three states are the whole point and a dropdown hides two of them. */
+.policy-list,
+.tool-registry {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.policy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.policy-name {
+  flex: 1;
+  min-width: 40%;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.policy-count {
+  font-size: 0.76rem;
+}
+
+.policy-choice {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.policy-option {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.policy-option[aria-pressed='true'] {
+  background: var(--surface-2);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.policy-row[data-decision='deny'] .policy-option[aria-pressed='true'] {
+  color: var(--danger, #a13d2b);
+}
+
+.policy-option:disabled {
+  opacity: 0.5;
+}
+
+.tool-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.82rem;
+  padding: 2px 0;
+}
+
+.tool-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-meta {
+  margin-left: auto;
+  font-size: 0.74rem;
+  text-align: right;
+}
+
+.tool-flag {
+  color: var(--danger, #a13d2b);
+}

@@ -14,6 +14,7 @@ import { Icon } from '../common/Icon'
 import { ChatFiles } from './ChatFiles'
 import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 import { ChatBranches } from '../chat/ChatBranches'
+import { ChatToolPolicy } from '../chat/ChatToolPolicy'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -125,6 +126,7 @@ export function Inspector() {
                 <Fact label="Created">{formatDate(chat.createdAt)}</Fact>
               </dl>
               <ChatBranches chatId={chat.id} />
+              <ChatToolPolicy chatId={chat.id} />
               <ChatFiles chatId={chat.id} />
 
               <h3 className="inspector-sub">Export</h3>

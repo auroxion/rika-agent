@@ -4,6 +4,7 @@ import { registerSocket } from './blocks'
 import { bridgeConfig } from './config'
 import { BridgeSocket } from './socket'
 import { isTerminalFrame, useTerminal } from './terminal'
+import { useToolPolicy } from './toolPolicy'
 
 /** Close codes the bridge uses for a connection it will never accept. */
 const TERMINAL_CLOSE = new Set([4400, 4401, 4403])
@@ -37,6 +38,7 @@ export function openChatChannel(chatId: string): () => void {
         useBlocks.getState().add(chatId, frame.block as Block)
       }
       if (isTerminalFrame(frame.type)) useTerminal.getState().ingest(chatId, frame)
+      if (frame.type === 'tool_policy_updated') useToolPolicy.getState().applyFrame(chatId, frame)
     })
     detachClose = next.onClose((code) => {
       release()
