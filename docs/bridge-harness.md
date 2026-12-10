@@ -1,0 +1,59 @@
+# The live bridge harness
+
+`src/bridge/tests/live_bridge.py` boots the real bridge and drives it end to end.
+It is the check to run before believing any panel, wire format or route works,
+because it uses the bridge itself rather than a stand-in.
+
+```bash
+/tmp/airaenv/bin/python src/bridge/tests/live_bridge.py
+```
+
+No environment setup is needed: no `PYTHONPATH`, no running sandbox, no provider
+account, no network. It exits 0 when every check passes and 1 with the failing
+check names otherwise. `AIRA_LIVE_KEEP=1` keeps the temporary data directory so
+you can read `bridge.log` and the SQLite store afterwards.
+
+## What it does
+
+1. Imports the bridge in a child interpreter with an empty `PYTHONPATH`, which is
+   the contract that the bridge finds the contract packages in the tree itself.
+2. Starts a unix socket that answers the container engine's ping, so the bridge
+   can boot without podman.
+3. Starts a fake OpenAI-compatible provider that streams one SSE answer.
+4. Boots `uvicorn aira_backend:app` as a real process on a free port, with its
+   own data directory and bridge token.
+5. Reads the token from `<data dir>/bridge.token`, then calls REST:
+   `/health`, `/api/capabilities`, `/api/conversations`,
+   `PUT /api/providers/{id}`, `POST /api/conversations`.
+6. Opens the real `/ws` chat socket, authenticates, sends one message and reads
+   the streamed frames.
+7. Checks the turn was stored, that the provider was really called, that the
+   assistant message records the answering model (`provider/model`), and that
+   `/api/conversations/{id}/provider-status` answers.
+
+Only the sandbox and the provider are faked. Everything between them is the real
+bridge: the store, the router, the provider orchestrator, the conversation
+runtime and the websocket protocol.
+
+## Why the bridge could not boot before
+
+The bridge imports its contract packages (`background_worker`, `activity_journal`,
+`desktop_store`, and the rest) from `src/micro/<name>/src`. The launcher,
+`aira.py`, builds `PYTHONPATH` for the bridge it spawns, but the bridge started
+any other way (a harness, a test, `python src/bridge/aira_backend.py`) had no way
+to find them and died on the first import with
+`ModuleNotFoundError: No module named 'background_worker'`.
+
+`aira_backend.py` now bootstraps those paths itself
+(`_bootstrap_contract_packages`) for both the source layout
+(`src/micro/*/src`, `src/external`) and a packaged one, and it passes the same
+directories to the detached background worker, which is a child interpreter and
+does not inherit `sys.path`.
+
+## Writing your own check
+
+Copy the shape of this file: fake the two edges (sandbox socket, provider), start
+the bridge as a subprocess, read the token from the data directory, then drive
+the routes and the socket. Do not use `fastapi.testclient` for the check you
+intend to trust: it skips process start-up, the real socket and the lifespan
+work, which is where the bridge's own bugs have been.

@@ -34,6 +34,38 @@ import urllib.request
 
 import web_search
 import stat
+from pathlib import Path as _BootstrapPath
+
+
+def _bootstrap_contract_packages() -> None:
+    """Make the tree's contract packages importable when the bridge runs from source.
+
+    Every contract package lives in ``src/micro/<name>/src``, and the packaged
+    layouts put them under ``share/aira-desktop/micro``. The launcher builds
+    PYTHONPATH for the child process, but the bridge is also started directly (a
+    harness, a test, ``python src/bridge/aira_backend.py``), and there it has to
+    find its own siblings instead of dying on the first import with
+    ``ModuleNotFoundError: No module named 'background_worker'``.
+    """
+    here = _BootstrapPath(__file__).resolve().parent
+    # ``src/external`` holds packages that are directories themselves
+    # (desktopbox), so its parent goes on the path as-is.
+    for base in (here.parent / "external", here.parent.parent / "external"):
+        if base.is_dir() and str(base) not in sys.path:
+            sys.path.append(str(base))
+    for base in (here.parent / "micro", here.parent.parent / "micro", here / "micro"):
+        if not base.is_dir():
+            continue
+        if str(base) not in sys.path:
+            sys.path.append(str(base))
+        for package in sorted(base.iterdir()):
+            source = package / "src"
+            if source.is_dir() and str(source) not in sys.path:
+                sys.path.append(str(source))
+
+
+_bootstrap_contract_packages()
+
 from urllib.parse import quote, urlparse
 from contextlib import asynccontextmanager
 from html import escape as html_escape
@@ -789,6 +821,13 @@ class DesktopRuntime:
             return
         environment = os.environ.copy()
         environment["AIRA_DATA_DIR"] = str(self.data_dir)
+        # The worker is a child interpreter, so it does not inherit this
+        # process's sys.path: pass the same directories (the bridge's own
+        # bootstrap included) or `python -m aira_background_worker_runner`
+        # cannot find the bridge or the contract packages in a source tree.
+        environment["PYTHONPATH"] = os.pathsep.join(
+            [entry for entry in sys.path if entry] + [environment.get("PYTHONPATH", "")]
+        ).strip(os.pathsep)
         worker_log_path = self.data_dir / "background-worker.log"
         if worker_log_path.is_symlink():
             raise AiraError(ErrorCode.POLICY_DENIED, "The local background worker log path is unsafe.", "background-worker", False)

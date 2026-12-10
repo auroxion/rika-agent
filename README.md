@@ -318,6 +318,16 @@ Chat-app bots run on the same Aira runtime as the desktop window: a Telegram bot
 conversation drives the same router, provider stream, agent loop, tools and
 approvals, and is stored as a normal Aira conversation. See `docs/bots.md`.
 
+To check the bridge itself rather than a stand-in, run the live harness:
+
+```bash
+/tmp/airaenv/bin/python src/bridge/tests/live_bridge.py
+```
+
+It boots the real bridge, serves its REST routes, opens the chat socket and runs
+a turn against a local fake provider, with no environment setup and no network.
+See `docs/bridge-harness.md`.
+
 Features described above may also be incomplete or backend-dependent; consult
 the issue tracker and release notes before relying on a particular workflow.
 
