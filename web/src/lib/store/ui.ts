@@ -24,6 +24,7 @@ interface UiState {
   inspectorOpen: boolean
   inspectorTarget: InspectorTarget | null
   paletteOpen: boolean
+  shortcutsOpen: boolean
   toasts: Toast[]
   composerSeed: ComposerSeed | null
   setSidebarOpen: (open: boolean) => void
@@ -31,6 +32,7 @@ interface UiState {
   closeInspector: () => void
   toggleInspector: () => void
   setPaletteOpen: (open: boolean) => void
+  setShortcutsOpen: (open: boolean) => void
   toast: (text: string, tone?: Toast['tone']) => void
   dismissToast: (id: number) => void
   seedComposer: (text: string, mode?: Mode) => void
@@ -44,6 +46,7 @@ export const useUi = create<UiState>((set, get) => ({
   inspectorOpen: false,
   inspectorTarget: null,
   paletteOpen: false,
+  shortcutsOpen: false,
   toasts: [],
   composerSeed: null,
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
@@ -51,6 +54,7 @@ export const useUi = create<UiState>((set, get) => ({
   closeInspector: () => set({ inspectorOpen: false }),
   toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
   setPaletteOpen: (open) => set({ paletteOpen: open }),
+  setShortcutsOpen: (open) => set({ shortcutsOpen: open }),
   toast: (text, tone = 'info') => {
     const id = ++toastId
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, tone }] }))

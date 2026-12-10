@@ -87,6 +87,7 @@ export function CommandPalette() {
       { key: 'a-project', group: 'Actions', label: 'New project', icon: 'folder', run: go('/projects?new=1') },
       { key: 'a-bot', group: 'Actions', label: 'New chatbot', icon: 'bot', run: go('/bots/new') },
       { key: 'a-settings', group: 'Actions', label: 'Open settings', icon: 'sliders', run: go('/settings') },
+      { key: 'a-shortcuts', group: 'Actions', label: 'Keyboard shortcuts', icon: 'key', hint: '?', run: () => { close(); useUi.getState().setShortcutsOpen(true) } },
     ]
     const q = query.trim().toLowerCase()
     const filtered = q ? actions.filter((a) => a.label.toLowerCase().includes(q)) : actions
