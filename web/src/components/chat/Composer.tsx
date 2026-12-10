@@ -5,6 +5,8 @@ import { formatBytes } from '../../lib/format'
 import { useCoarsePointer } from '../../lib/hooks/useMedia'
 import { useSettings } from '../../lib/store/settings'
 import { useSkills } from '../../lib/store/skills'
+import { useChatSkills } from '../../lib/bridge/chatSkills'
+import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
 import { Icon } from '../common/Icon'
@@ -78,7 +80,22 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   }, [text])
 
   const skillsOn = useSettings((s) => s.skills.enabled)
-  const enabled = useMemo(() => (skillsOn ? skills.filter((s) => s.enabled) : []), [skills, skillsOn])
+  // With a bridge, a chat's own active skills are the truth; the library is what
+  // the Skills page edits, not what this conversation can reach.
+  const chatSkills = useChatSkills((s) => s.skills)
+  const chatId = useThread((s) => s.chatId)
+  const chatSkillOwner = useChatSkills((s) => s.chatId)
+  const enabled = useMemo(() => {
+    if (chatSkillOwner && chatSkillOwner === chatId && chatSkills.length > 0) {
+      return chatSkills
+        .filter((skill) => skill.active)
+        .map((skill) => ({
+          id: skill.id, name: skill.name, description: skill.description, prompt: '',
+          trigger: skill.id, source: 'custom' as const, enabled: true, format: 'default' as const,
+        }))
+    }
+    return skillsOn ? skills.filter((s) => s.enabled) : []
+  }, [chatId, chatSkillOwner, chatSkills, skills, skillsOn])
   const mention = MENTION_AT_CARET.exec(text.slice(0, caret))
   const options = useMemo(() => {
     if (!mention || mentionDismissed) return []

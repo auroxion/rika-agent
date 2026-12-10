@@ -15,6 +15,7 @@ import { ChatFiles } from './ChatFiles'
 import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 import { ChatBranches } from '../chat/ChatBranches'
 import { ChatToolPolicy } from '../chat/ChatToolPolicy'
+import { ChatSkills } from '../chat/ChatSkills'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -127,6 +128,7 @@ export function Inspector() {
               </dl>
               <ChatBranches chatId={chat.id} />
               <ChatToolPolicy chatId={chat.id} />
+              <ChatSkills chatId={chat.id} />
               <ChatFiles chatId={chat.id} />
 
               <h3 className="inspector-sub">Export</h3>

@@ -446,3 +446,70 @@
 .tool-flag {
   color: var(--danger, #a13d2b);
 }
+
+/* Skills in a chat, and the reviewed draft. The editor stays a real editor:
+   the bridge wrote a template, it is not the skill until it is saved. */
+.skill-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.skill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+
+.skill-row[data-active='true'] .skill-name {
+  font-weight: 600;
+}
+
+.skill-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.skill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-desc {
+  font-size: 0.76rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-draft-goal {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.skill-draft-goal .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.skill-draft {
+  width: 100%;
+  min-height: 220px;
+  margin-top: 8px;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.skill-draft-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
