@@ -59,3 +59,12 @@
   .project-pills { justify-content: center; }
 }
 @media (min-width: 1024px) and (max-width: 1180px) { .recents > li { flex-basis: 100%; } }
+
+/* Importing a chat belongs on the page where chats start. */
+.hero-import {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 4px 0 8px;
+}

@@ -8,6 +8,8 @@ import { formatRelative } from '../lib/format'
 import { useIsDesktop } from '../lib/hooks/useMedia'
 import { useLenis } from '../lib/hooks/useLenis'
 import { useChats } from '../lib/store/chats'
+import { bridgeConfig } from '../lib/bridge/config'
+import { importChat } from '../lib/bridge/chatTransfer'
 import { setPending } from '../lib/store/pending'
 import { useProjects } from '../lib/store/projects'
 import { useSettings } from '../lib/store/settings'
@@ -34,6 +36,8 @@ export function NewChatPage() {
   const defaultMode = useSettings((s) => s.generation.defaultMode)
   const seedComposer = useUi((s) => s.seedComposer)
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const importFile = useRef<HTMLInputElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   useLenis(scroll, inner)
@@ -90,6 +94,31 @@ export function NewChatPage() {
           </header>
 
           {desktop && <div className="hero-composer">{composer}</div>}
+
+          {!ghost && bridgeConfig() && (
+            <div className="hero-import">
+              <input
+                ref={importFile}
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (!file) return
+                  setImporting(true)
+                  void importChat(file)
+                    .then((conversation) => navigate(`/c/${conversation.id}`))
+                    .catch((error: unknown) => reportError(error))
+                    .finally(() => setImporting(false))
+                }}
+              />
+              <button type="button" className="btn btn-sm" disabled={importing} onClick={() => importFile.current?.click()}>
+                <Icon name="upload" size={15} /> {importing ? 'Importing…' : 'Import a chat'}
+              </button>
+              <span className="muted desc">A chat export from this machine. It arrives as a new chat and nothing existing changes.</span>
+            </div>
+          )}
 
           {!ghost && (
             <div className="hero-body">

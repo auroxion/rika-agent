@@ -16,6 +16,8 @@ import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 import { ChatBranches } from '../chat/ChatBranches'
 import { ChatToolPolicy } from '../chat/ChatToolPolicy'
 import { ChatSkills } from '../chat/ChatSkills'
+import { bridgeConfig } from '../../lib/bridge/config'
+import { exportChat, type ExportFormat } from '../../lib/bridge/chatTransfer'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -51,6 +53,7 @@ export function Inspector() {
   const messages = useThread((s) => s.messages)
   const runs = useThread((s) => s.runs)
   const projects = useProjects((s) => s.projects)
+  const toast = useUi((s) => s.toast)
   const ref = useRef<HTMLElement>(null)
   useDialog(open && !wide, ref, close)
 
@@ -133,12 +136,27 @@ export function Inspector() {
 
               <h3 className="inspector-sub">Export</h3>
               <div className="inspector-actions">
-                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${chat.title.replace(/[^\w-]+/g, '-').toLowerCase() || 'chat'}.md`, toMarkdown(chat.title, messages, runs), 'text/markdown')}>
-                  <Icon name="download" size={16} /> Markdown
-                </button>
-                <button type="button" className="btn btn-sm" onClick={() => downloadText(`${chat.id}.json`, JSON.stringify({ chat, messages }, null, 2), 'application/json')}>
-                  <Icon name="download" size={16} /> JSON
-                </button>
+                {(bridgeConfig() ? (['json', 'markdown', 'html'] as ExportFormat[]) : (['json', 'markdown'] as ExportFormat[])).map((format) => (
+                  <button
+                    key={format}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      // The bridge's export leaves tool evidence and archived branches out and is
+                      // the document it can import again; offline, the loaded messages are all there is.
+                      if (bridgeConfig()) {
+                        void exportChat(chat.id, chat.title, format).catch((error: unknown) => {
+                          toast(error instanceof Error ? error.message : 'That export failed.')
+                        })
+                        return
+                      }
+                      if (format === 'json') downloadText(`${chat.id}.json`, JSON.stringify({ chat, messages }, null, 2), 'application/json')
+                      else downloadText(`${chat.title.replace(/[^\w-]+/g, '-').toLowerCase() || 'chat'}.md`, toMarkdown(chat.title, messages, runs), 'text/markdown')
+                    }}
+                  >
+                    <Icon name="download" size={16} /> {format === 'json' ? 'JSON' : format === 'markdown' ? 'Markdown' : 'HTML'}
+                  </button>
+                ))}
               </div>
             </>
           )}

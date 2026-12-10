@@ -12,6 +12,8 @@ import { Icon } from '../common/Icon'
 import { Menu, type MenuItem } from '../common/Menu'
 import { SkeletonRows } from '../common/States'
 import { useCustomization } from '../../lib/bridge/customization'
+import { bridgeConfig } from '../../lib/bridge/config'
+import { duplicateChat } from '../../lib/bridge/chatTransfer'
 
 const DRAG_TYPE = 'application/x-relay-chat'
 
@@ -23,6 +25,7 @@ function ChatRow({ chat, projects }: { chat: Chat; projects: Project[] }) {
   const moveChat = useProjects((s) => s.moveChat)
   const removeFromProject = useProjects((s) => s.removeChat)
   const setSidebarOpen = useUi((s) => s.setSidebarOpen)
+  const toast = useUi((s) => s.toast)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(chat.title)
   const [confirming, setConfirming] = useState(false)
@@ -45,6 +48,9 @@ function ChatRow({ chat, projects }: { chat: Chat; projects: Project[] }) {
       .slice(0, 6)
       .map<MenuItem>((p) => ({ label: `Move to ${p.name}`, icon: 'folder', onSelect: () => void moveChat(p.id, chat.id) })),
     ...(chat.projectId ? [{ label: 'Remove from project', icon: 'close' as const, onSelect: () => void removeFromProject(chat.projectId as string, chat.id) }] : []),
+    ...(bridgeConfig()
+      ? [{ label: 'Duplicate', icon: 'copy' as const, onSelect: () => void duplicateChat(chat.id).then((copy) => navigate(`/c/${copy.id}`)).catch((error: unknown) => toast(error instanceof Error ? error.message : 'That chat could not be duplicated.')) }]
+      : []),
     { label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(true) },
   ]
 

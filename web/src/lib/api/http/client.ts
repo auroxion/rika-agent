@@ -238,8 +238,10 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         config,
         `/api/conversations/${encodeURIComponent(chatId)}/messages?after_sequence=${after}&limit=250`,
       )
-      collected.push(...page.messages)
-      if (!page.page.has_more) break
+      // An older bridge can answer with no page body at all; treat that as the
+      // end of the transcript instead of throwing over an empty array.
+      collected.push(...(page.messages ?? []))
+      if (!page.page?.has_more) break
       after = page.page.next_sequence
     }
     return collected.filter((item) => isChatRole(item.role)).map((item) => toMessage(item, chatId))
