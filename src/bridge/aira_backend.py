@@ -99,13 +99,9 @@ from workspace_service.search import SearchPolicy, search_text_files
 # VM backend exposed, so the call sites in this file are unchanged.
 from desktopbox.compat import (
     AccelerationMode,
-    CommandTransport,
-    DiskMode,
     DisplayError,
     DisplayPreview,
     GuestNotReadyError,
-    GuestOperationPolicy,
-    GuestUtilsConfig,
     MachineSpec,
     MachineState,
     MachineStateError,
@@ -113,7 +109,6 @@ from desktopbox.compat import (
     ManagedMachineRecord,
     NetworkMode,
     PreviewFrame,
-    QemuRuntime,
     VirtualMachine,
 )
 
@@ -214,6 +209,18 @@ class ChatRunRegistry:
             return chat_id in self._naming
 
 
+# A container image reference the Docker Engine API accepts: name, optional
+# registry and namespace, optional :tag or @sha256:digest. No paths, no spaces.
+DEFAULT_SANDBOX_IMAGE = "aira/desktop:latest"
+
+_SANDBOX_IMAGE_PATTERN = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?/)?"
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*"
+    r"(?::[A-Za-z0-9._-]{1,128})?"
+    r"(?:@sha256:[a-f0-9]{64})?$"
+)
+
+
 _CUSTOMIZATION_DEFAULTS: dict[str, Any] = {
     "display_name": "",
     "avatar_path": None,
@@ -240,8 +247,8 @@ class PendingAttachment:
     recorded: bool = False
 
 
-class MachineBoxComputerBackend:
-    """Adapt one real MachineBox VM to Aira Computer’s typed backend boundary."""
+class SandboxComputerBackend:
+    """Adapt one real sandbox container to Aira Computer’s typed backend boundary."""
 
     def __init__(
         self,
@@ -304,17 +311,17 @@ class MachineBoxComputerBackend:
             if self.last_frame is None:
                 raise
         if self.last_frame is None:
-            raise DisplayError("MachineBox did not provide a display preview frame.")
+            raise DisplayError("The sandbox did not provide a display preview frame.")
         return self.last_frame.png_bytes
 
 
 @dataclass
 class ManagedChatMachine:
-    """One lazily-created, bridge-owned MachineBox guest for an approved chat."""
+    """One lazily-created, bridge-owned sandbox for an approved chat."""
 
     machine_id: str
     vm: VirtualMachine
-    backend: MachineBoxComputerBackend
+    backend: SandboxComputerBackend
     computer: ComputerSession
     manager: ManagedMachineManager | None = None
 
@@ -905,7 +912,7 @@ class DesktopRuntime:
         # A container record carries its own live machine; nothing to attach to.
         vm = record.machine
         configuration = self._vm_configuration()
-        backend = MachineBoxComputerBackend(
+        backend = SandboxComputerBackend(
             vm,
             vm.display_preview(minimum_interval_seconds=configuration["preview_interval_seconds"]),
             shutdown_callback=lambda: self.shutdown_chat_machine(chat_id),
@@ -1149,63 +1156,40 @@ class DesktopRuntime:
             except AiraError as error:
                 _LOG.debug("default skill %s not activated for %s: %s", skill_id, chat_id, error)
 
-    def _configured_base_image(self) -> Path | None:
+    def _configured_sandbox_image(self) -> str:
+        """The sandbox image reference the next container starts from.
+
+        A container sandbox starts from an OCI image the engine already holds, so
+        this is a reference like ``aira/desktop:latest`` rather than a disk image
+        on the host. The old ``customization.base_image_path`` setting is still
+        honoured when it holds a reference; a filesystem path in it is ignored,
+        because there is no disk image to boot any more, and machine_status says
+        so rather than failing the start.
+        """
+        record = self.store.get_setting("computer.sandbox_image")
+        if record is not None and isinstance(record.value, str) and record.value.strip():
+            reference = record.value.strip()
+            if not _SANDBOX_IMAGE_PATTERN.fullmatch(reference):
+                raise AiraError(
+                    ErrorCode.VALIDATION,
+                    f"{reference!r} is not a container image reference. Use name[:tag] or name@sha256:digest.",
+                    "computer",
+                    False,
+                )
+            return reference
+        legacy = self.store.get_setting("customization.base_image_path")
+        if legacy is not None and isinstance(legacy.value, str) and legacy.value.strip():
+            candidate = legacy.value.strip()
+            if _SANDBOX_IMAGE_PATTERN.fullmatch(candidate) and not Path(candidate).exists():
+                return candidate
+        return os.environ.get("AIRA_SANDBOX_IMAGE") or DEFAULT_SANDBOX_IMAGE
+
+    def _legacy_base_image_ignored(self) -> bool:
         record = self.store.get_setting("customization.base_image_path")
         if record is None or not isinstance(record.value, str) or not record.value.strip():
-            return None
-        try:
-            path = Path(record.value).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError):
-            return None
-        return path if path.is_file() else None
-
-    def _configured_guest_rpc_token_file(self, base_image: Path) -> Path | None:
-        """Locate the guest RPC shared secret provisioned beside the base image.
-
-        src/external/machinebox/scripts/prepare-agent-guest-image.sh writes ``<image>.qcow2.token``
-        beside the disk image and provisions the same secret at
-        /etc/mbox-guest-utils/auth-token. A missing or unsafe host token is a
-        hard failure: Aira never starts a legacy unauthenticated guest image.
-        """
-        if not isinstance(base_image, Path):
-            return None
-        candidate = base_image.parent / f"{base_image.name}.token"
-        descriptor = -1
-        try:
-            descriptor = os.open(candidate, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                raise AiraError(
-                    ErrorCode.VALIDATION,
-                    "The guest RPC token must be a regular file with mode 0600.",
-                    "computer",
-                    False,
-                )
-            if hasattr(os, "getuid") and info.st_uid != os.getuid():
-                raise AiraError(
-                    ErrorCode.VALIDATION,
-                    "The guest RPC token must be owned by the current user.",
-                    "computer",
-                    False,
-                )
-            with os.fdopen(descriptor, "r", encoding="ascii") as source:
-                descriptor = -1
-                token = source.read(512).strip()
-            if len(token) < 40 or not token.isascii():
-                raise AiraError(ErrorCode.VALIDATION, "The guest RPC token is empty or malformed.", "computer", False)
-            return candidate
-        except FileNotFoundError as error:
-            raise AiraError(
-                ErrorCode.VALIDATION,
-                "This guest image has no authenticated MachineBox RPC token. Prepare the image again with the current guest-image script.",
-                "computer",
-                False,
-            ) from error
-        except (OSError, UnicodeError) as error:
-            raise AiraError(ErrorCode.VALIDATION, "The guest RPC token could not be read safely.", "computer", False) from error
-        finally:
-            if descriptor >= 0:
-                os.close(descriptor)
+            return False
+        candidate = record.value.strip()
+        return bool(Path(candidate).exists()) or not _SANDBOX_IMAGE_PATTERN.fullmatch(candidate)
 
     def _setting_value(self, key: str, default: Any) -> Any:
         record = self.store.get_setting(key)
@@ -1278,8 +1262,11 @@ class DesktopRuntime:
         managed = self.machines.get(chat_id)
         running = managed is not None and managed.vm.state is MachineState.RUNNING
         configuration = self._vm_configuration()
+        sandbox_image = self._configured_sandbox_image()
         return {
-            "base_image_configured": self._configured_base_image() is not None,
+            "base_image_configured": bool(sandbox_image),
+            "sandbox_image": sandbox_image,
+            "legacy_base_image_ignored": self._legacy_base_image_ignored(),
             "machine_running": running,
             "machine_id": managed.machine_id if running and managed is not None else None,
             "effective_configuration": {
@@ -1298,39 +1285,21 @@ class DesktopRuntime:
             return existing
         if existing is not None:
             self.shutdown_chat_machine(chat_id)
-        base_image = self._configured_base_image()
-        if base_image is None:
-            raise AiraError(ErrorCode.VALIDATION, "Select an accessible MachineBox base image before opening the terminal.", "computer", False)
+        sandbox_image = self._configured_sandbox_image()
         configuration = self._vm_configuration()
         machine_id = self._machine_id_for_chat(chat_id)
         work_dir = self.data_dir / "machines" / f"machine-{machine_id}"
+        # The sandbox is the agent's own disposable machine. It gets the image
+        # reference and the resources a container honours; nothing from the host
+        # is mounted except the control-channel directory.
         spec = MachineSpec(
             name=f"aira-{machine_id}",
             machine_id=machine_id,
-            disk_image=base_image,
+            image=sandbox_image,
             work_dir=work_dir,
-            disk_mode=DiskMode.GHOST,
             memory_mb=configuration["memory_mb"],
             cpus=configuration["cpu_cores"],
-            acceleration=configuration["acceleration"],
             network=configuration["network"],
-            command_transport=CommandTransport.GUEST_UTILS,
-            guest_utils=GuestUtilsConfig(
-                protocol_version=4,
-                token_file=self._configured_guest_rpc_token_file(base_image),
-            ),
-            # The guest is the agent's own disposable sandbox. Permit full guest-root
-            # operations (including sudo and arbitrary cwd/env); host files remain
-            # isolated because no host workspace is mounted into the VM.
-            guest_policy=GuestOperationPolicy(
-                allowed_paths=(Path("/"),),
-                allowed_working_directories=(Path("/"),),
-                max_file_bytes=None,
-                max_command_seconds=3600.0,
-                allow_sudo=True,
-                allowed_environment_keys=("*",),
-            ),
-            cleanup_work_dir=False,
             labels={"aira.chat_ref": self._chat_reference(chat_id)},
         )
         _debug("machine_start_requested", machine_id=machine_id, memory_mb=spec.memory_mb, cpu_cores=spec.cpus, network=configuration["internet"], kvm_mode=configuration["kvm_mode"])
@@ -1344,7 +1313,7 @@ class DesktopRuntime:
                 self.machine_manager.remove(machine_id)
             except Exception as cleanup_error:
                 _LOG.debug("machine start cleanup failed for %s: %s", machine_id, cleanup_error)
-            raise AiraError(ErrorCode.INTERNAL, "MachineBox could not start the selected base image.", "computer", False) from error
+            raise AiraError(ErrorCode.INTERNAL, f"The sandbox container could not start from {sandbox_image}.", "computer", False) from error
         self.machines[chat_id] = managed
         _debug("machine_started", machine_id=machine_id, state=managed.vm.state.value)
         return managed
@@ -1397,7 +1366,7 @@ class DesktopRuntime:
             _LOG.warning("managed_guest_stop_unconfirmed chat_id=%s", chat_id)
 
     def shutdown_all_machines(self) -> None:
-        """Gracefully stop every app-owned guest; MachineBox escalates only after bounded timeouts."""
+        """Gracefully stop every app-owned sandbox; the runtime escalates only after bounded timeouts."""
         for chat_id in tuple(self.machines):
             self.shutdown_chat_machine(chat_id)
 
@@ -1803,7 +1772,18 @@ def _validate_customization(payload: dict[str, Any]) -> dict[str, Any]:
             if len({item.casefold() for item in normalized}) != len(normalized):
                 raise AiraError(ErrorCode.VALIDATION, "Interests must not contain duplicates.", "customization", False)
             result[key] = normalized
-        elif key in {"avatar_path", "base_image_path"}:
+        elif key == "base_image_path":
+            if value is not None and (
+                not isinstance(value, str) or not _SANDBOX_IMAGE_PATTERN.fullmatch(value.strip())
+            ):
+                raise AiraError(
+                    ErrorCode.VALIDATION,
+                    "The sandbox base image must be a container image reference such as aira/desktop:latest.",
+                    "customization",
+                    False,
+                )
+            result[key] = value.strip() if isinstance(value, str) else None
+        elif key == "avatar_path":
             if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 4096):
                 raise AiraError(ErrorCode.VALIDATION, "Selected local paths are invalid.", "customization", False)
             result[key] = value.strip() if isinstance(value, str) else None
@@ -3621,9 +3601,9 @@ async def get_machine_preview_api(chat_id: str) -> dict[str, Any]:
 
 @app.websocket("/ws/machine-lens")
 async def machine_lens_websocket(websocket: WebSocket) -> None:
-    """Stream MachineBox background display frames only during GUI activity.
+    """Stream sandbox background display frames only during GUI activity.
 
-    MachineBox owns the capture worker and suspends it when the final subscriber
+    The machine owns the capture worker and suspends it when the final subscriber
     disconnects. This socket is read-only; guest input remains separately authorized.
     """
     if not _origin_allowed(websocket.headers.get("origin", "")):
@@ -4362,22 +4342,21 @@ def _sha256_file(path: Path) -> str:
 
 
 def _archive_base_images(staging: Path) -> tuple[list[tuple[Path, str]], dict[str, str]]:
-    candidates: set[Path] = set()
-    configured = runtime._configured_base_image()
-    if configured is not None:
-        candidates.add(configured)
-    for definition in runtime.machine_manager.list_definitions():
-        candidates.add(definition.spec.disk_image)
-    files: list[tuple[Path, str]] = []
-    remap: dict[str, str] = {}
-    for source in sorted(candidates, key=lambda item: str(item)):
-        if source.is_symlink() or not source.is_file() or not stat.S_ISREG(source.stat().st_mode):
-            raise AiraError(ErrorCode.POLICY_DENIED, "A configured VM base image is not a safe regular file.", "recovery", False)
-        digest = _sha256_file(source)
-        name = f"base-images/{digest[:16]}-{source.name}"
-        files.append((source, name))
-        remap[str(source)] = name
-    return files, remap
+    """Base images are engine-side now, so an archive records references, not files.
+
+    Copying a container image into the archive would duplicate the engine's own
+    storage; the manifest names the references instead, so a restore knows which
+    images to expect.
+    """
+    references = {
+        definition.spec.image
+        for definition in runtime.machine_manager.list_definitions()
+        if getattr(definition.spec, "image", None)
+    }
+    configured = runtime._configured_sandbox_image()
+    if configured:
+        references.add(configured)
+    return [], {"sandbox_images": sorted(references)}
 
 
 def _full_archive_sources(staging: Path) -> tuple[list[tuple[Path, str]], dict[str, str]]:
@@ -4417,7 +4396,7 @@ def _create_full_archive(destination: Path) -> Path:
             "created_at": datetime.now(UTC).isoformat(),
             "encrypted_database": runtime.encrypted_store_path.exists(),
             "files": entries,
-            "base_image_remap": base_images,
+            "sandbox_images": base_images.get("sandbox_images", []),
         }
         temporary_destination = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
         try:
@@ -4839,7 +4818,7 @@ async def request_chat_machine(websocket: WebSocket, chat: ChatRuntime, *, sourc
         await websocket.send_json({
             "type": "machine_start_unavailable",
             "chat_id": chat.chat_id,
-            "message": "Select an accessible MachineBox base image before starting a chat VM.",
+            "message": "Set a sandbox image reference before starting a chat computer.",
         })
         return False
     binding = runtime.machine_coordinator.binding(chat.chat_id)
@@ -4854,7 +4833,7 @@ async def request_chat_machine(websocket: WebSocket, chat: ChatRuntime, *, sourc
         "request_id": binding.request_id,
         "approval_nonce": binding.approval_nonce,
         "source": source,
-        "message": "Aira requested an isolated MachineBox VM for this chat. Confirm it in Terminal to start it.",
+        "message": "Aira requested an isolated sandbox container for this chat. Confirm it in Terminal to start it.",
     })
     return False
 
@@ -5606,7 +5585,7 @@ async def queue_background_provider_message(websocket: WebSocket, chat: ChatRunt
 
 
 # ---------------------------------------------------------------------------
-# Agentic mode: bounded tool loop executed inside the chat's MachineBox guest
+# Agentic mode: bounded tool loop executed inside the chat's sandbox
 # ---------------------------------------------------------------------------
 
 _AGENT_TOOLS = (
