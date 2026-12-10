@@ -1,14 +1,37 @@
+import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
+import { bridgeConfig } from '../../lib/bridge/config'
+import { useCustomization } from '../../lib/bridge/customization'
 import { useUi } from '../../lib/store/ui'
 import { Toasts } from '../common/Toasts'
 import { CommandPalette } from './CommandPalette'
 import { Inspector } from './Inspector'
+import { SetupScreen } from './SetupScreen'
 import { Sidebar } from './Sidebar'
 
 export function AppShell() {
   const inspectorOpen = useUi((s) => s.inspectorOpen)
   const { pathname } = useLocation()
   const onThread = pathname.startsWith('/c/')
+  const loadProfile = useCustomization((s) => s.load)
+  const loaded = useCustomization((s) => s.loaded)
+  const setupDone = useCustomization((s) => s.onboarding?.complete ?? true)
+
+  useEffect(() => {
+    if (bridgeConfig()) void loadProfile()
+  }, [loadProfile])
+
+  // First run is a page, not a dialog: nothing behind it is set up yet.
+  if (!loaded || !setupDone) {
+    return (
+      <div className="setup-shell">
+        <main id="main" tabIndex={-1}>
+          {loaded ? <SetupScreen /> : null}
+        </main>
+        <Toasts />
+      </div>
+    )
+  }
   return (
     <div className="shell" data-inspector={onThread && inspectorOpen ? 'open' : 'closed'}>
       <a href="#main" className="skip-link">Skip to content</a>

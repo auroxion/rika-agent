@@ -513,3 +513,186 @@
   justify-content: flex-end;
   margin-top: 8px;
 }
+
+/* First run. One card, no carousel: the three things the bridge stores locally,
+   then where providers and the sandbox live. */
+.setup-shell {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.setup-shell > main {
+  height: 100%;
+  min-height: 0;
+  outline: none;
+}
+
+.setup {
+  padding: clamp(20px, 6vh, 64px) var(--gutter) 48px;
+  overflow-y: auto;
+  height: 100%;
+}
+
+.setup-card {
+  width: min(100%, 560px);
+  margin-inline: auto;
+  display: grid;
+  gap: 18px;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.setup-head {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.setup-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.setup-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: 1.5rem;
+}
+
+.setup-copy {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.setup-row {
+  display: grid;
+  gap: 8px;
+}
+
+.setup-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.setup-avatar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.setup-avatar img,
+.setup-avatar-empty {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.setup-avatar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.setup-interest {
+  display: flex;
+  gap: 6px;
+}
+
+.setup-interest .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.setup-chips {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.chip-x {
+  border: 0;
+  background: transparent;
+  padding: 0 0 0 4px;
+  cursor: pointer;
+  color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+}
+
+.setup-next {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.setup-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 0.88rem;
+}
+
+.setup-links li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.setup-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sidebar-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm, 8px);
+  color: inherit;
+  text-decoration: none;
+  min-width: 0;
+}
+
+.sidebar-profile:hover {
+  background: var(--surface-2);
+}
+
+.sidebar-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+
+.sidebar-avatar-empty {
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.sidebar-name {
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

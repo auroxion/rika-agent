@@ -11,6 +11,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog'
 import { Icon } from '../common/Icon'
 import { Menu, type MenuItem } from '../common/Menu'
 import { SkeletonRows } from '../common/States'
+import { useCustomization } from '../../lib/bridge/customization'
 
 const DRAG_TYPE = 'application/x-relay-chat'
 
@@ -145,6 +146,8 @@ export function Sidebar() {
   const defaultMode = useSettings((s) => s.generation.defaultMode)
   const navigate = useNavigate()
   const [rootOver, setRootOver] = useState(false)
+  const profileName = useCustomization((s) => s.profile.display_name)
+  const avatar = useCustomization((s) => s.avatar)
 
   useEffect(() => {
     void loadChats()
@@ -246,6 +249,14 @@ export function Sidebar() {
         </div>
 
         <div className="sidebar-foot">
+          {profileName && (
+            <NavLink to="/settings" className="sidebar-profile" onClick={() => setSidebarOpen(false)}>
+              {avatar
+                ? <img src={avatar} alt="" className="sidebar-avatar" />
+                : <span className="sidebar-avatar sidebar-avatar-empty" aria-hidden="true">{profileName.slice(0, 1).toUpperCase()}</span>}
+              <span className="sidebar-name">{profileName}</span>
+            </NavLink>
+          )}
           <NavLink to="/settings" className="btn btn-quiet settings-btn" onClick={() => setSidebarOpen(false)}>
             <Icon name="sliders" size={18} /> Settings
           </NavLink>

@@ -4199,6 +4199,86 @@ async def put_customization_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail=detail) from error
 
 
+_AVATAR_MEDIA_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+_AVATAR_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _avatar_directory() -> Path:
+    directory = runtime.store.path.parent / "profile"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _avatar_magic_matches(raw: bytes, suffix: str) -> bool:
+    """A picture is what its first bytes say it is, not what the request claims."""
+    if suffix == ".png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if suffix == ".jpg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if suffix == ".gif":
+        return raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a")
+    if suffix == ".webp":
+        return raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
+
+
+@app.post("/api/customization/avatar")
+async def upload_avatar_api(payload: dict[str, Any]) -> dict[str, Any]:
+    """Accept a profile picture from a frontend that has no local file path.
+
+    A browser cannot hand over a filesystem path, so the picture arrives as
+    base64, is checked against its own magic bytes, written into Aira's data
+    directory and recorded as the same avatar path the desktop shell reads.
+    """
+    suffix = _AVATAR_MEDIA_TYPES.get(str(payload.get("media_type") or ""))
+    if suffix is None:
+        raise HTTPException(400, detail={"code": "validation", "message": "A profile picture must be a PNG, JPEG, WebP or GIF image."})
+    data = payload.get("data_base64")
+    if not isinstance(data, str) or not data.strip():
+        raise HTTPException(400, detail={"code": "validation", "message": "A profile picture is required."})
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, detail={"code": "validation", "message": "The profile picture was not valid base64."}) from error
+    if not raw or len(raw) > _AVATAR_MAX_BYTES:
+        raise HTTPException(400, detail={"code": "validation", "message": "The profile picture must be larger than 0 bytes and no more than 2 MB."})
+    if not _avatar_magic_matches(raw, suffix):
+        raise HTTPException(400, detail={"code": "validation", "message": "That file is not the image its type claims to be."})
+    directory = _avatar_directory()
+    target = directory / f"avatar{suffix}"
+    for stale in directory.glob("avatar.*"):
+        stale.unlink(missing_ok=True)
+    target.write_bytes(raw)
+    os.chmod(target, 0o600)
+    try:
+        runtime.store.set_setting("customization.avatar_path", str(target))
+    except DesktopStoreError as error:
+        raise HTTPException(400, detail={"code": "validation", "message": "The profile picture could not be recorded."}) from error
+    return _customization_payload()
+
+
+@app.get("/api/customization/avatar")
+async def get_avatar_api() -> dict[str, Any]:
+    """The configured picture's bytes, so a frontend without file access can show it."""
+    configured = _customization_payload().get("avatar_path")
+    if not isinstance(configured, str) or not configured.strip():
+        raise HTTPException(404, detail={"code": "not_found", "message": "No profile picture is configured."})
+    path = Path(configured).expanduser()
+    suffix = path.suffix.lower()
+    if suffix == ".jpeg":
+        suffix = ".jpg"
+    if suffix not in _AVATAR_MEDIA_TYPES.values():
+        raise HTTPException(400, detail={"code": "validation", "message": "The configured profile picture is not a supported image."})
+    try:
+        if not path.is_file() or path.stat().st_size > _AVATAR_MAX_BYTES:
+            raise HTTPException(404, detail={"code": "not_found", "message": "The configured profile picture is not readable."})
+        raw = path.read_bytes()
+    except OSError as error:
+        raise HTTPException(404, detail={"code": "not_found", "message": "The configured profile picture is not readable."}) from error
+    media_type = next((kind for kind, ext in _AVATAR_MEDIA_TYPES.items() if ext == suffix), "image/png")
+    return {"media_type": media_type, "data_base64": base64.b64encode(raw).decode()}
+
+
 def _attachment_payload(item: PendingAttachment) -> dict[str, Any]:
     return {
         "id": item.attachment_id,
