@@ -13,6 +13,8 @@ import { ImageGenerationSection, TranscriptionSection } from '../components/sett
 import { ModelsSection } from '../components/settings/ModelsSection'
 import { PromptsSection } from '../components/settings/PromptsSection'
 import { ProvidersSection } from '../components/settings/ProvidersSection'
+import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
+import { bridgeConfig } from '../lib/bridge/config'
 import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
 import { useMedia } from '../lib/hooks/useMedia'
 import { NotFoundPage } from './NotFound'
@@ -29,11 +31,19 @@ interface Group {
   entries: Entry[]
 }
 
+/**
+ * With a bridge connection the provider form must write to the bridge, because a
+ * key kept in this page can never reach the process that calls the model.
+ */
+function ProvidersSurface(): ReactElement {
+  return bridgeConfig() ? <BridgeProvidersSection /> : <ProvidersSection />
+}
+
 const GROUPS: Group[] = [
   {
     label: 'Services',
     entries: [
-      { id: 'providers', label: 'Providers', icon: 'key', element: ProvidersSection },
+      { id: 'providers', label: 'Providers', icon: 'key', element: ProvidersSurface },
       { id: 'models', label: 'Models', icon: 'layers', element: ModelsSection },
     ],
   },
