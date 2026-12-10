@@ -4031,6 +4031,236 @@ def _skill_payload(item: Any, active: set[str]) -> dict[str, Any]:
     }
 
 
+_SKILL_TRIGGER_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
+_SKILL_FORMATS = {"default", "bullets", "review", "table", "steps"}
+_DISABLED_SKILLS_KEY = "skills.disabled"
+
+
+def _disabled_skill_ids() -> set[str]:
+    try:
+        record = runtime.store.get_setting(_DISABLED_SKILLS_KEY)
+    except (AiraError, DesktopStoreError):
+        return set()
+    value = record.value if record is not None else None
+    if isinstance(value, list):
+        return {str(item) for item in value if isinstance(item, str)}
+    return set()
+
+
+def _set_skill_enabled(skill_id: str, enabled: bool) -> None:
+    disabled = _disabled_skill_ids()
+    if enabled:
+        disabled.discard(skill_id)
+    else:
+        disabled.add(skill_id)
+    runtime.store.set_setting(_DISABLED_SKILLS_KEY, sorted(disabled))
+
+
+def _skill_meta(item: Any, key: str) -> str | None:
+    metadata = item.metadata or {}
+    value = metadata.get(key)
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _library_skill_payload(item: Any, disabled: set[str]) -> dict[str, Any]:
+    """The library row the web's skills page reads: identity, prompt body, and whether it is offered."""
+    scope = item.scope.value
+    body = ""
+    if scope == "user":
+        try:
+            body = runtime.skills.load(item.skill_id).body
+        except (AiraError, DesktopStoreError):
+            body = ""
+    return {
+        "id": item.skill_id,
+        "name": _skill_meta(item, "display_name") or item.skill_id.replace("-", " ").title(),
+        "description": item.description,
+        "prompt": body,
+        "trigger": _skill_meta(item, "trigger") or item.skill_id,
+        "format": _skill_meta(item, "format") or "default",
+        "source": "custom" if scope == "user" else "built-in",
+        "enabled": item.skill_id not in disabled,
+    }
+
+
+def _skill_markdown(display_name: str, trigger: str, description: str, prompt: str, fmt: str) -> str:
+    frontmatter = {
+        "name": trigger,
+        "description": description,
+        "license": "User-authored",
+        "compatibility": "aira-desktop>=0.1",
+        "metadata": {"display_name": display_name, "trigger": trigger, "format": fmt, "category": "user-created"},
+    }
+    lines = ["---"]
+    for key, value in frontmatter.items():
+        if isinstance(value, dict):
+            lines.append(f"{key}:")
+            for inner_key, inner_value in value.items():
+                lines.append(f"  {inner_key}: {json.dumps(inner_value)}")
+        else:
+            lines.append(f"{key}: {json.dumps(value)}")
+    lines.append("---")
+    return "\n".join(lines) + f"\n\n# {display_name}\n\n{prompt.strip()}\n"
+
+
+def _skill_fields(payload: dict[str, Any], existing: Any = None) -> dict[str, str]:
+    """Validated skill fields, raising per-field messages the form can show."""
+    current = {
+        "name": _skill_meta(existing, "display_name") if existing is not None else None,
+        "description": existing.description if existing is not None else None,
+        "prompt": None,
+        "format": _skill_meta(existing, "format") if existing is not None else None,
+    }
+    if existing is not None:
+        try:
+            current["prompt"] = runtime.skills.load(existing.skill_id).body
+        except (AiraError, DesktopStoreError):
+            current["prompt"] = None
+    fields: dict[str, str] = {}
+    name = payload.get("name", current["name"])
+    if not isinstance(name, str) or not 2 <= len(name.strip()) <= 40:
+        fields["name"] = "Use 2 to 40 characters."
+    description = payload.get("description", current["description"])
+    if description is not None and not isinstance(description, str):
+        fields["description"] = "Describe the skill in one line."
+    prompt = payload.get("prompt", current["prompt"])
+    if not isinstance(prompt, str) or len(prompt.strip()) < 10:
+        fields["prompt"] = "Describe what the skill should do in at least 10 characters."
+    fmt = payload.get("format", current["format"]) or "default"
+    if fmt not in _SKILL_FORMATS:
+        fields["format"] = "Pick one of the offered output shapes."
+    if fields:
+        raise HTTPException(400, detail={"code": "validation", "message": "Some fields need attention.", "fields": fields})
+    return {
+        "name": str(name).strip(),
+        "description": str(description).strip() if isinstance(description, str) else "",
+        "prompt": str(prompt).strip(),
+        "format": fmt,
+    }
+
+
+def _description_for(fields: dict[str, str]) -> str:
+    description = fields["description"]
+    if description:
+        return description[:1024]
+    first_line = fields["prompt"].splitlines()[0].strip()
+    return (first_line or fields["name"])[:200]
+
+
+def _activate_message_skills(chat: Any, skill_ids: Any) -> None:
+    """A message that names skills turns them on for that chat, so @skill reaches the run."""
+    if not isinstance(skill_ids, list):
+        return
+    for value in skill_ids[:8]:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            runtime.skills.activate(chat.chat_id, value.strip(), chat.workspace_root)
+        except (AiraError, DesktopStoreError) as error:
+            _debug("skill_activation_failed", skill_id=value, error_type=type(error).__name__)
+
+
+@app.get("/api/skills")
+async def list_skill_library_api() -> dict[str, Any]:
+    disabled = _disabled_skill_ids()
+    try:
+        items = runtime.skills.discover(None)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"skills": [_library_skill_payload(item, disabled) for item in items]}
+
+
+@app.post("/api/skills")
+async def create_skill_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    trigger = payload.get("trigger")
+    if not isinstance(trigger, str) or not _SKILL_TRIGGER_PATTERN.fullmatch(trigger.strip()):
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": "Some fields need attention.",
+                "fields": {"trigger": "Start with a letter; use 2 to 24 lowercase letters, digits or hyphens."},
+            },
+        )
+    trigger = trigger.strip()
+    fields = _skill_fields(payload)
+    markdown = _skill_markdown(fields["name"], trigger, _description_for(fields), fields["prompt"], fields["format"])
+    try:
+        metadata = runtime.skills.save_user_skill(trigger, markdown)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        if isinstance(detail, dict) and detail.get("code") == "validation":
+            detail = dict(detail, fields={"trigger": "That trigger is already used."})
+        raise HTTPException(400, detail=detail) from error
+    return {"skill": _library_skill_payload(metadata, _disabled_skill_ids())}
+
+
+@app.put("/api/skills/{skill_id}")
+async def update_skill_api(skill_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    item = _user_skill_or_error(skill_id)
+    trigger = payload.get("trigger")
+    if isinstance(trigger, str) and trigger.strip() and trigger.strip() != skill_id:
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": "Some fields need attention.",
+                "fields": {"trigger": "A trigger cannot change. Add a new skill instead."},
+            },
+        )
+    if "enabled" in payload:
+        if not isinstance(payload["enabled"], bool):
+            raise HTTPException(400, detail={"code": "validation", "message": "Enabled must be true or false."})
+        try:
+            _set_skill_enabled(skill_id, payload["enabled"])
+        except (AiraError, DesktopStoreError) as error:
+            detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+            raise HTTPException(400, detail=detail) from error
+        if not any(key in payload for key in ("name", "description", "prompt", "format")):
+            return {"skill": _library_skill_payload(_user_skill_or_error(skill_id), _disabled_skill_ids())}
+    fields = _skill_fields(payload, item)
+    markdown = _skill_markdown(fields["name"], skill_id, _description_for(fields), fields["prompt"], fields["format"])
+    try:
+        metadata = runtime.skills.replace_user_skill(skill_id, markdown)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"skill": _library_skill_payload(metadata, _disabled_skill_ids())}
+
+
+@app.delete("/api/skills/{skill_id}")
+async def delete_skill_api(skill_id: str) -> dict[str, Any]:
+    _user_skill_or_error(skill_id)
+    try:
+        runtime.skills.delete_user_skill(skill_id)
+        _set_skill_enabled(skill_id, True)
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    return {"deleted": skill_id}
+
+
+def _user_skill_or_error(skill_id: str) -> Any:
+    """The user-scope skill with this identifier, or a 404 that says why it cannot be edited."""
+    if not _SKILL_TRIGGER_PATTERN.fullmatch(skill_id):
+        raise HTTPException(400, detail={"code": "validation", "message": "Skill identifier is invalid."})
+    try:
+        for item in runtime.skills.discover(None):
+            if item.skill_id == skill_id:
+                if item.scope.value != "user":
+                    raise HTTPException(
+                        400, detail={"code": "validation", "message": "Built-in skills cannot be edited. Add your own skill instead."}
+                    )
+                return item
+    except (AiraError, DesktopStoreError) as error:
+        detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
+        raise HTTPException(400, detail=detail) from error
+    raise HTTPException(404, detail={"code": "not_found", "message": "No skill has that identifier."})
+
+
 @app.get("/api/skills/{chat_id}")
 async def get_skills_api(chat_id: str) -> dict[str, Any]:
     if not _KEY_NAME_PATTERN.fullmatch(chat_id):
@@ -7911,6 +8141,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 chat = runtime.new_chat(chat_id)
                 await websocket.send_json({"type": "chat_reset", "chat_id": chat.chat_id})
             elif frame_type == "message":
+                # A message that mentions skills turns them on for this chat first.
+                _activate_message_skills(chat, frame.get("skill_ids"))
                 await _schedule_message_operation(
                     handle_message(websocket, chat, str(frame.get("text", "")), frame.get("mode")),
                     chat,

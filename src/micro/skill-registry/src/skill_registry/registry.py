@@ -217,6 +217,33 @@ class SkillRegistry:
             raise AiraError(ErrorCode.INTERNAL, "The reviewed user skill could not be saved.", "skills", False) from error
         return self.load(skill_id).metadata
 
+    def delete_user_skill(self, skill_id: str) -> None:
+        """Remove one user-scope skill directory, with the same path checks saving uses."""
+        if not _SKILL_ID.fullmatch(skill_id):
+            raise AiraError(ErrorCode.VALIDATION, "Skill identifier is invalid.", "skills", False)
+        target_dir = self._user_root / skill_id
+        if not target_dir.is_dir():
+            raise AiraError(ErrorCode.NOT_FOUND, "No user skill has that identifier.", "skills", False)
+        if target_dir.is_symlink() or (target_dir / "SKILL.md").is_symlink():
+            raise AiraError(ErrorCode.VALIDATION, "A user skill cannot be a symbolic link.", "skills", False)
+        try:
+            resolved = target_dir.resolve(strict=True)
+            resolved.relative_to(self._user_root.resolve())
+        except (OSError, ValueError) as error:
+            raise AiraError(ErrorCode.VALIDATION, "The user skill path is invalid.", "skills", False) from error
+        try:
+            shutil.rmtree(resolved)
+        except OSError as error:
+            raise AiraError(ErrorCode.INTERNAL, "The user skill could not be deleted.", "skills", False) from error
+
+    def replace_user_skill(self, skill_id: str, markdown: str) -> SkillMetadata:
+        """Rewrite an existing user skill after the same validation saving applies."""
+        self.delete_user_skill(skill_id)
+        try:
+            return self.save_user_skill(skill_id, markdown)
+        except AiraError:
+            raise
+
     def activate(self, conversation_id: str, skill_id: str, workspace_root: Path | None = None) -> ActivatedSkill:
         metadata = self._metadata(skill_id, workspace_root)
         self.load(skill_id, workspace_root)

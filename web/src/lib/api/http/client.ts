@@ -1,5 +1,5 @@
 import { ApiError, type ApiClient } from '../client'
-import type { AgentEvent, Chat, MemoryScope, Message, Mode, NewChatInput, Project, SearchHit, StreamOptions } from '../types'
+import type { AgentEvent, Chat, MemoryScope, Message, Mode, NewChatInput, NewSkillInput, Project, SearchHit, Skill, SkillFormat, StreamOptions } from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
 import { registerSocket } from '../../bridge/blocks'
@@ -16,6 +16,17 @@ interface BridgeConversation {
   project_id?: string | null
   folder_id?: string | null
   memory_scope?: string | null
+}
+
+interface BridgeSkill {
+  id: string
+  name: string
+  description: string
+  prompt: string
+  trigger: string
+  format: string
+  source: string
+  enabled: boolean
 }
 
 interface BridgeMessage {
@@ -63,6 +74,21 @@ function toProject(record: BridgeProject): Project {
     chatIds: record.chat_ids ?? [],
     createdAt: time(record.created_at),
     updatedAt: time(record.updated_at),
+  }
+}
+
+const SKILL_FORMATS: SkillFormat[] = ['default', 'bullets', 'review', 'table', 'steps']
+
+function toSkill(record: BridgeSkill): Skill {
+  return {
+    id: record.id,
+    name: record.name,
+    description: record.description,
+    prompt: record.prompt,
+    trigger: record.trigger,
+    source: record.source === 'custom' ? 'custom' : 'built-in',
+    enabled: record.enabled !== false,
+    format: SKILL_FORMATS.includes(record.format as SkillFormat) ? (record.format as SkillFormat) : 'default',
   }
 }
 
@@ -261,7 +287,7 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
             }
             await bridge.connect()
             if (closed) return
-            bridge.send({ type: 'message', chat_id: chatId, text: prompt, mode })
+            bridge.send({ type: 'message', chat_id: chatId, text: prompt, mode, skill_ids: options?.skillIds ?? [] })
           } catch (error) {
             push({ type: 'error', message: error instanceof Error ? error.message : 'The bridge is not reachable.' })
             finish()
@@ -430,7 +456,44 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         return toProject(body.project)
       },
     },
-    skills: fallback.skills,
+    skills: {
+      // Skills are SKILL.md files the bridge owns, so a trigger the composer offers
+      // is one the run can actually activate.
+      list: async () => {
+        const body = await bridgeFetch<{ skills: BridgeSkill[] }>(config, '/api/skills')
+        return (body.skills ?? []).map(toSkill)
+      },
+      add: async (input: NewSkillInput) => {
+        const body = await bridgeFetch<{ skill: BridgeSkill }>(config, '/api/skills', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: input.name,
+            trigger: input.trigger,
+            description: input.description,
+            prompt: input.prompt,
+            format: input.format,
+          }),
+        })
+        return toSkill(body.skill)
+      },
+      update: async (id: string, patch: Partial<Omit<Skill, 'id' | 'source'>>) => {
+        const body = await bridgeFetch<{ skill: BridgeSkill }>(config, `/api/skills/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            name: patch.name,
+            trigger: patch.trigger,
+            description: patch.description,
+            prompt: patch.prompt,
+            format: patch.format,
+            enabled: patch.enabled,
+          }),
+        })
+        return toSkill(body.skill)
+      },
+      remove: async (id: string) => {
+        await bridgeFetch<unknown>(config, `/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      },
+    },
     bots: fallback.bots,
     search: {
       // The bridge keeps an FTS index over every message, which is the only thing

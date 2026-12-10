@@ -4,6 +4,7 @@ import type { BridgeConfig } from './config'
 interface BridgeDetail {
   code?: string
   message?: string
+  fields?: Record<string, string>
 }
 
 function codeFor(status: number): ApiErrorCode {
@@ -36,7 +37,13 @@ export async function bridgeFetch<T>(config: BridgeConfig, path: string, init: R
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { detail?: BridgeDetail } | null
-    throw new ApiError(codeFor(response.status), body?.detail?.message ?? `The bridge refused that request (${response.status}).`)
+    // A form's field errors arrive as `detail.fields`, so the form can mark the input
+    // that needs attention instead of only showing a toast.
+    throw new ApiError(
+      codeFor(response.status),
+      body?.detail?.message ?? `The bridge refused that request (${response.status}).`,
+      body?.detail?.fields,
+    )
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
