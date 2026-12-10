@@ -3,6 +3,7 @@ import { useBlocks } from '../store/blocks'
 import { registerSocket } from './blocks'
 import { bridgeConfig } from './config'
 import { BridgeSocket } from './socket'
+import { isTerminalFrame, useTerminal } from './terminal'
 
 /** Close codes the bridge uses for a connection it will never accept. */
 const TERMINAL_CLOSE = new Set([4400, 4401, 4403])
@@ -35,6 +36,7 @@ export function openChatChannel(chatId: string): () => void {
       if (frame.type === 'block' && frame.block) {
         useBlocks.getState().add(chatId, frame.block as Block)
       }
+      if (isTerminalFrame(frame.type)) useTerminal.getState().ingest(chatId, frame)
     })
     detachClose = next.onClose((code) => {
       release()

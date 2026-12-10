@@ -222,3 +222,86 @@
 .agent-lens-live-size { margin-left: auto; font-variant-numeric: tabular-nums; }
 .agent-lens-live-screen { display: grid; place-items: center; max-height: 340px; overflow: hidden; background: #111; }
 .agent-lens-live-screen img { display: block; width: 100%; height: 100%; max-height: 340px; object-fit: contain; }
+
+/* The chat's guest terminal. It takes its own row above the composer rather than
+   covering it, so a prompt can still be sent while the terminal is open, and it is
+   sized in dvh so a phone keyboard does not push the prompt off screen. */
+.terminal-dock {
+  flex: none;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: min(46dvh, 440px);
+  min-height: 220px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+
+.terminal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+
+.terminal-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+  max-width: 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  flex: none;
+}
+
+.terminal-dot[data-live='true'] {
+  background: var(--accent);
+}
+
+.terminal-body {
+  min-height: 0;
+  padding: 8px 6px 6px 12px;
+  background: #14110e;
+}
+
+.terminal-body .xterm {
+  height: 100%;
+}
+
+.terminal-status {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 22px;
+  text-align: center;
+}
+
+.terminal-status-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.terminal-status-copy {
+  margin: 0;
+  max-width: 46ch;
+  font-size: 0.9rem;
+}

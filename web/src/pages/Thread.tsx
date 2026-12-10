@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Composer } from '../components/chat/Composer'
 import { AgentLens } from '../components/chat/AgentLens'
 import { BlockList } from '../components/chat/BlockList'
+import { ChatTerminal } from '../components/chat/ChatTerminal'
 import { MessageList } from '../components/chat/MessageList'
 import { ErrorState, NotFoundState, SkeletonRows } from '../components/common/States'
 import { Icon } from '../components/common/Icon'
@@ -10,6 +11,7 @@ import { TopBar } from '../components/shell/TopBar'
 import { useProjects } from '../lib/store/projects'
 import { hasPending, takePending } from '../lib/store/pending'
 import { useSkills } from '../lib/store/skills'
+import { useTerminal } from '../lib/bridge/terminal'
 import { useThread } from '../lib/store/thread'
 import { useUi } from '../lib/store/ui'
 
@@ -91,6 +93,9 @@ export function ThreadPage() {
           </div>
         }
       >
+        <button type="button" className="icon-btn" aria-label="Chat terminal" onClick={() => chatId && void useTerminal.getState().openFor(chatId)}>
+          <Icon name="terminal" />
+        </button>
         <button type="button" className="icon-btn" aria-label="Chat details" aria-pressed={inspectorOpen} onClick={toggleInspector}>
           <Icon name="panel" />
         </button>
@@ -124,13 +129,20 @@ export function ThreadPage() {
 
       {chatId && <BlockList chatId={chatId} />}
 
+      {chatId && <ChatTerminal chatId={chatId} />}
+
       <div className="composer-dock">
         <Composer
           key={chatId}
           initialMode={initialMode}
           busy={busy}
           disabled={status !== 'ready'}
-          onSend={(input) => void send(input)}
+          onSend={(input) => {
+            // /shell is the bridge's own command; the terminal it names has to be
+            // on screen, and asking for it is idempotent.
+            if (/^\/shell\b/.test(input.prompt.trim()) && chatId) void useTerminal.getState().openFor(chatId)
+            void send(input)
+          }}
           onStop={() => useThread.getState().stop()}
           autoFocus
         />

@@ -35,3 +35,16 @@ export function answerBlock(chatId: string, blockId: string, answer: unknown): b
 export function hasSocket(chatId: string): boolean {
   return (live.get(chatId)?.length ?? 0) > 0
 }
+
+/**
+ * Send a frame that is not an answer to a block: the chat's idle channel when one
+ * is open, otherwise whichever socket the chat has. The terminal goes to the
+ * channel so its output outlives the run that asked for it.
+ */
+export function sendFrame(chatId: string, frame: Record<string, unknown>): boolean {
+  const entries = live.get(chatId)
+  if (!entries || entries.length === 0) return false
+  const target = entries.find((entry) => entry.kind === 'channel') ?? entries[0]
+  target.socket.send(frame)
+  return true
+}
