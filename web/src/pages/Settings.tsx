@@ -15,6 +15,7 @@ import { ModelsSection } from '../components/settings/ModelsSection'
 import { PromptsSection } from '../components/settings/PromptsSection'
 import { ProvidersSection } from '../components/settings/ProvidersSection'
 import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
+import { BridgeMcpSection } from '../components/settings/BridgeMcpSection'
 import { BridgeMemorySection } from '../components/settings/BridgeMemorySection'
 import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
 import { bridgeConfig } from '../lib/bridge/config'
@@ -73,7 +74,7 @@ const GROUPS: Group[] = [
   {
     label: 'Tools',
     entries: [
-      { id: 'mcp', label: 'MCP', icon: 'server', element: McpSection },
+      { id: 'mcp', label: 'MCP', icon: 'server', element: bridgeConfig() ? BridgeMcpSection : McpSection },
       { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: ConversationSearchSection },
       { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: SandboxSection },
       { id: 'web-search', label: 'Web search', icon: 'globe', element: WebSearchSection },
