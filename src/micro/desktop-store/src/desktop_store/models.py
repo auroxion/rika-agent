@@ -85,6 +85,9 @@ class MessageRecord:
     created_at: datetime
     parent_message_id: str | None = None
     archived_at: datetime | None = None
+    #: The provider/model that answered, recorded when the run completes. None on
+    #: messages that never reached a provider (a user turn, a cancelled run).
+    model: str | None = None
 
 @dataclass(frozen=True, slots=True)
 class RunRecord:

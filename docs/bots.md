@@ -59,7 +59,7 @@ about the bot.
 | Command | Handled by | What it does |
 | --- | --- | --- |
 | `/start`, `/help` | the host | Bot name, agent name, the bot's commands and Aira's |
-| `/status` | the host | Host state, owner ids, runs, message counts, last error, the model and where that choice came from, and the model that answered the last turn |
+| `/status` | the host | Host state, owner ids, runs, message counts, last error, the model and where that choice came from, and the model that answered the last turn (read from the assistant message, where the bridge records it) |
 | `/whoami` | the host | Your Telegram user id |
 | `/stop` | the host | Cancels the running turn, or says nothing is running |
 | `/providers` | the host | Every model this bot can use |

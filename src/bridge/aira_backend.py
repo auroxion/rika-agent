@@ -1818,6 +1818,8 @@ def _message_payload(record: Any) -> dict[str, Any]:
         "sequence": record.sequence,
         "status": record.status,
         "failure_code": record.failure_code,
+        # Which provider/model answered this turn, when it has one.
+        "model": getattr(record, "model", None),
         "created_at": record.created_at.isoformat(),
     }
 
@@ -1854,6 +1856,43 @@ def _selected_model_option(chat_id: str) -> dict[str, Any] | None:
     # secret-backed adapter merely to paint a header. The first priority-ordered
     # configured model is the deterministic active default until a chat pin exists.
     return options[0] if options else None
+
+
+def _answered_model(chat_id: str) -> str | None:
+    """The provider/model that served this conversation's newest stream.
+
+    The provider's usage ledger is the record of what actually answered, so a
+    failover to another provider is reported as the model that replied rather
+    than the one that was asked first.
+    """
+    try:
+        usage = runtime.providers.usage_ledger(conversation_id=chat_id)
+    except AiraError:
+        usage = ()
+    if usage:
+        newest = max(usage, key=lambda item: item.recorded_at)
+        return f"{newest.provider_id}/{newest.model_id}"
+    selected = _selected_model_option(chat_id)
+    if selected is not None:
+        return f"{selected['provider_id']}/{selected['model_id']}"
+    return None
+
+
+def _record_answer_model(chat_id: str, message_id: str | None) -> None:
+    """Write the answering model onto the assistant message, best effort.
+
+    Bookkeeping for /status or the chat header must never be the reason a turn
+    fails, so a store or ledger problem is only logged.
+    """
+    if not message_id:
+        return
+    model = _answered_model(chat_id)
+    if not model:
+        return
+    try:
+        runtime.store.record_message_model(message_id, model)
+    except (DesktopStoreError, AiraError, ValueError) as error:
+        _LOG.debug("answer_model_not_recorded error=%s", type(error).__name__)
 
 
 def _provider_status_payload(chat_id: str) -> dict[str, Any]:
@@ -2512,19 +2551,31 @@ async def import_conversation_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail=detail) from error
 
 
+def _delete_conversation(conversation_id: str) -> bool:
+    """Delete one chat, its cascaded history and everything held for it.
+
+    The one implementation: the HTTP route and a bot's /delete both call it, so a
+    bot cannot leave a machine or a cached chat behind that the desktop would
+    have cleaned up.
+    """
+    with runtime.store.transaction() as connection:
+        deleted = connection.execute("DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,)).rowcount
+    if deleted != 1:
+        return False
+    runtime.shutdown_chat_machine(conversation_id)
+    runtime.chats.pop(conversation_id, None)
+    runtime.machine_coordinator.clear(conversation_id)
+    return True
+
+
 @app.delete("/api/conversations/{conversation_id}")
 async def remove_conversation_api(conversation_id: str) -> dict[str, bool]:
     """Permanently delete one chat and its foreign-key-cascaded local history."""
     try:
         if not _KEY_NAME_PATTERN.fullmatch(conversation_id):
             raise HTTPException(400, detail={"code": "validation", "message": "Conversation identifier is invalid."})
-        with runtime.store.transaction() as connection:
-            deleted = connection.execute("DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,)).rowcount
-        if deleted != 1:
+        if not _delete_conversation(conversation_id):
             raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
-        runtime.shutdown_chat_machine(conversation_id)
-        runtime.chats.pop(conversation_id, None)
-        runtime.machine_coordinator.clear(conversation_id)
         return {"removed": True}
     except HTTPException:
         raise
@@ -3283,6 +3334,29 @@ def _memory_recall_payload(recall: Any) -> dict[str, Any]:
     }
 
 
+def _capture_user_memory(path: str, scope: str, kind: str, content: str) -> Any:
+    """Capture a note the user typed, as consent, with the module gates applied.
+
+    The memory panel and a bot's /remember share this, so turning memory writes
+    off in local preferences turns them off in Telegram too.
+    """
+    if not module_enabled("memory", getattr(runtime, "backend_config", None)):
+        raise AiraError(ErrorCode.POLICY_DENIED, "Memory is disabled in backend.toml.", "memory", False)
+    if not _memory_write_enabled():
+        raise AiraError(ErrorCode.POLICY_DENIED, "Memory writes are disabled in local preferences.", "memory", False)
+    # The user typed this content, so the capture is the consent: an explicit
+    # user note is approved and searchable, while model-facing captures stay
+    # proposed until the user approves them.
+    return runtime.memory.capture(
+        path,
+        scope,
+        kind,
+        content[:65_536],
+        consent_state="approved",
+        author="user",
+    )
+
+
 def _memory_entry_payload(entry: Any) -> dict[str, Any]:
     return {
         "node_id": entry.node_id,
@@ -3362,17 +3436,7 @@ async def capture_memory_api(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(path, str) or not isinstance(scope, str) or not isinstance(content, str) or not content.strip():
         raise HTTPException(400, detail={"code": "validation", "message": "path, scope and content are required."})
     try:
-        # The user typed this content in the memory browser, so the capture is
-        # the consent: an explicit user note is approved and searchable, while
-        # model-facing captures stay proposed until the user approves them.
-        capture = runtime.memory.capture(
-            path,
-            scope,
-            kind,
-            content[:65_536],
-            consent_state="approved",
-            author="user",
-        )
+        capture = _capture_user_memory(path, scope, kind, content)
     except GlobalMemoryError as error:
         # Domain messages name the actual problem (unknown scope, a path outside
         # its scope root, an archived node); the panel shows them verbatim.
@@ -6361,6 +6425,7 @@ async def _stream_provider_message_locked(
                 await websocket.send_json({"type": "message_delta", "content": event.content, "run_id": chat.run_id, "chat_id": chat.chat_id})
             elif event.event_type is ConversationEventType.RUN_COMPLETED:
                 await websocket.send_json({"type": "message_complete", "run_id": chat.run_id, "chat_id": chat.chat_id})
+                _record_answer_model(chat.chat_id, assistant_message_id)
                 await emit(websocket, chat, ActivityKind.COMPLETED, "Configured provider run completed", status=ActivityStatus.SUCCEEDED)
                 if plan_mode and assistant_output.strip():
                     try:
@@ -8364,6 +8429,7 @@ async def _stream_agent_message_locked(
         await websocket.send_json({"type": "error", "message": redacted[:500], "chat_id": chat.chat_id})
         return
     runtime.store.update_message(assistant_message_id, final_text or f"[agent stopped: {stop_reason}]", "complete")
+    _record_answer_model(chat.chat_id, assistant_message_id)
     runtime.store.update_run_status(chat.run_id, "completed")
     await websocket.send_json({"type": "message", "content": final_text or f"[agent stopped: {stop_reason}]", "final": True, "message_id": assistant_message_id, "chat_id": chat.chat_id})
 
@@ -8833,12 +8899,26 @@ def _resolve_bot_token(reference: str) -> str:
     raise AiraError(ErrorCode.AUTHENTICATION, "The bot token is unavailable in the local keyring.", "bots", False)
 
 
+def _last_answered_model(chat_id: str) -> str | None:
+    """The model recorded on this conversation's newest answered message."""
+    try:
+        messages = runtime.store.list_messages(chat_id, limit=50)
+    except Exception as error:  # noqa: BLE001 - /status must not fail on bookkeeping
+        _LOG.debug("bot_status_history_unavailable error=%s", type(error).__name__)
+        return None
+    for message in reversed(messages):
+        if message.role == "assistant" and message.model:
+            return str(message.model)
+    return None
+
+
 class _BotBridgeRunner:
     """The Aira side of a bot: one real conversation per Telegram chat."""
 
     def __init__(self) -> None:
-        #: The model each bot conversation last asked, for /status.
-        self.last_models: dict[str, str] = {}
+        #: Nothing cached: the model that answered is written on the assistant
+        #: message by the bridge, so /status reads it there like every other surface.
+        pass
 
     def commands(self) -> list[tuple[str, str, str]]:
         return [(item.name, item.arguments, item.description) for item in command_definitions()]
@@ -8855,16 +8935,6 @@ class _BotBridgeRunner:
             record = runtime.store.get_bot(bot.bot_id)
             title = _bot_conversation_title(record, text) if record is not None else f"Bot: {text[:48]}"
             runtime.store.create_conversation(chat_id, title)
-        # The model this request is built for, so /status can answer the question
-        # people actually ask a bot: which model replied. Bookkeeping for /status
-        # must never be the reason a turn fails.
-        try:
-            selected = _selected_model_option(chat_id)
-        except Exception as error:  # noqa: BLE001
-            _LOG.debug("bot_status_model_unavailable error=%s", type(error).__name__)
-            selected = None
-        if selected is not None:
-            self.last_models[chat_id] = f"{selected['provider_id']}/{selected['model_id']}"
         await handle_message(sink, chat, text, None)
         # rika answered a turn with the files it made (its __SEND_FILE__ marker).
         # Aira knows the chat workspace, so the files a turn wrote are the answer.
@@ -8911,9 +8981,9 @@ class _BotBridgeRunner:
             "workspace": str(chat.workspace_root) if chat.workspace_root is not None else "(sandbox workspace)",
             "skills": ", ".join(bot.skill_ids) or "none",
         }
-        last = self.last_models.get(chat_id)
-        if last:
-            payload["last_answer"] = last
+        answered = _last_answered_model(chat_id)
+        if answered:
+            payload["last_answer"] = answered
         return payload
 
     async def attach_file(self, *, chat_id: str, path: Path, media_type: str, label: str) -> bool:
@@ -8961,29 +9031,25 @@ class _BotBridgeRunner:
         return [f"{item['provider_id']}/{item['model_id']}" for item in _configured_model_options(chat_id)]
 
     async def memory(self, *, chat_id: str) -> dict[str, Any]:
-        entries: list[dict[str, str]] = []
+        """The same tree the memory panel renders, through the same payload."""
+        entries: list[dict[str, Any]] = []
 
         def walk(nodes: Any) -> None:
             for node in nodes:
                 if node.kind != "directory":
-                    entries.append({"node_id": node.node_id, "path": node.path, "excerpt": ""})
+                    payload = _memory_entry_payload(node)
+                    payload["excerpt"] = ""
+                    entries.append(payload)
                 walk(node.children)
 
         walk(runtime.memory.tree())
         return {"entries": entries, "total": len(entries)}
 
     async def remember(self, *, chat_id: str, text: str) -> str:
+        """A note the user typed in Telegram, captured as the memory panel does."""
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         slug = "".join(character if character.isalnum() else "-" for character in text.strip().lower())[:40].strip("-")
-        path = f"/profile/bot-notes/{stamp}-{slug or 'note'}"
-        capture = runtime.memory.capture(
-            path,
-            "profile",
-            "note",
-            text.strip()[:65_536],
-            consent_state="approved",
-            author="user",
-        )
+        capture = _capture_user_memory(f"/profile/bot-notes/{stamp}-{slug or 'note'}", "profile", "note", text.strip())
         return capture.path
 
     async def forget(self, *, chat_id: str, node_id: str) -> bool:
@@ -8999,13 +9065,7 @@ class _BotBridgeRunner:
         root = Path(chat.workspace_root)
         if not root.is_dir():
             return []
-        found: list[str] = []
-        for path in sorted(root.rglob("*")):
-            if path.is_file():
-                found.append(str(path.relative_to(root)))
-            if len(found) >= 50:
-                break
-        return found
+        return [entry for entry in _directory_entries(root) if not entry.endswith("/")][:50]
 
     async def clear_workspace(self, *, chat_id: str) -> int:
         chat = runtime.chat(chat_id)
@@ -9027,17 +9087,10 @@ class _BotBridgeRunner:
         return removed
 
     async def delete_conversation(self, chat_id: str) -> bool:
-        if runtime.store.get_conversation(chat_id) is None:
-            return False
-        with runtime.store.transaction() as connection:
-            deleted = connection.execute("DELETE FROM conversations WHERE conversation_id = ?", (chat_id,)).rowcount
-        if not deleted:
-            return False
-        runtime.shutdown_chat_machine(chat_id)
-        runtime.chats.pop(chat_id, None)
-        runtime.machine_coordinator.clear(chat_id)
+        """The same deletion the desktop's delete uses, plus the bot's instruction."""
+        deleted = _delete_conversation(chat_id)
         _BOT_INSTRUCTIONS.pop(chat_id, None)
-        return True
+        return deleted
 
 
 #: A file a turn wrote is offered back to the chat unless it is unreasonably big.

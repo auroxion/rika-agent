@@ -57,7 +57,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 14
+_SCHEMA_VERSION = 15
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -299,6 +299,9 @@ class DesktopStore:
                 if current < 14:
                     self._migration_14(self._connection, _to_text(_now()))
                     current = 14
+                if current < 15:
+                    self._migration_15(self._connection, _to_text(_now()))
+                    current = 15
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -730,6 +733,25 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_15(connection: sqlite3.Connection, applied_at: str) -> None:
+        """The model that answered, on the message it answered.
+
+        Every surface asks the same question ("which model replied?") and the only
+        answer lived in memory on whichever client ran the turn. The provider's
+        usage ledger already knows the route that served each stream, so the
+        bridge records it on the assistant message and the message is the answer
+        from then on.
+        """
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            ALTER TABLE messages ADD COLUMN model TEXT;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (15, '{applied_at}');
+            COMMIT;
+            """
+        )
 
     @staticmethod
     def _migration_14(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -1563,6 +1585,7 @@ class DesktopStore:
                 _from_text(row["created_at"]) or _now(),
                 row["parent_message_id"],
                 _from_text(row["archived_at"]) if row["archived_at"] is not None else None,
+                row["model"],
             )
             for row in rows
         )
@@ -1769,6 +1792,7 @@ class DesktopStore:
             _from_text(updated["created_at"]) or _now(),
             updated["parent_message_id"],
             _from_text(updated["archived_at"]) if updated["archived_at"] is not None else None,
+            updated["model"],
         )
 
     def get_message(self, message_id: str) -> MessageRecord | None:
@@ -1788,7 +1812,29 @@ class DesktopStore:
             _from_text(row["created_at"]) or _now(),
             row["parent_message_id"],
             _from_text(row["archived_at"]) if row["archived_at"] is not None else None,
+            row["model"],
         )
+
+    def record_message_model(self, message_id: str, model: str) -> MessageRecord:
+        """Record which provider/model answered this message.
+
+        Written once, when the run completes, from the provider's own usage
+        ledger, so every surface (the desktop window, a bot's /status, an
+        export) answers "which model replied?" from the message itself instead
+        of keeping a private note of it.
+        """
+        message_id = _ensure_identifier(message_id, "message_id")
+        if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", model):
+            raise StoreValidationError("model must be a provider/model reference")
+        with self.transaction() as connection:
+            row = connection.execute("SELECT 1 FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+            if row is None:
+                raise StoreValidationError("message does not exist")
+            connection.execute("UPDATE messages SET model = ? WHERE message_id = ?", (model, message_id))
+        record = self.get_message(message_id)
+        if record is None:
+            raise StoreValidationError("message does not exist")
+        return record
 
     def list_messages(
         self,
@@ -1837,6 +1883,7 @@ class DesktopStore:
                 _from_text(row["created_at"]) or _now(),
                 row["parent_message_id"],
                 _from_text(row["archived_at"]) if row["archived_at"] is not None else None,
+                row["model"],
             )
             for row in rows
         )

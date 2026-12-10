@@ -40,6 +40,8 @@ interface BridgeMessage {
   sequence: number
   status: string
   failure_code?: string | null
+  /** provider/model that answered, recorded by the bridge when the run completes */
+  model?: string | null
   created_at: string
 }
 
