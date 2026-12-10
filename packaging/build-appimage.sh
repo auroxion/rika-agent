@@ -122,6 +122,7 @@ cp -a "$ROOT/src/gtk/run_aira_gtk.py" "$APPDIR/usr/share/aira-desktop/gtk/"
 cp -a "$ROOT/src/skills" "$APPDIR/usr/share/aira-desktop/skills"
 find "$APPDIR/usr/share/aira-desktop/gtk" -type d -name __pycache__ -prune -exec rm -rf {} +
 copy_file "$ROOT/src/bridge/aira_backend.py" "$APPDIR/usr/share/aira-desktop/backend/aira_backend.py"
+copy_file "$ROOT/src/bridge/web_search.py" "$APPDIR/usr/share/aira-desktop/backend/web_search.py"
 mkdir -p "$APPDIR/usr/share/aira-desktop/backend"
 cp -a "$ROOT/src/external/desktopbox" "$APPDIR/usr/share/aira-desktop/backend/"
 find "$APPDIR/usr/share/aira-desktop/backend/desktopbox" -type d -name __pycache__ -prune -exec rm -rf {} +

@@ -31,6 +31,8 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+
+import web_search
 import stat
 from urllib.parse import quote, urlparse
 from contextlib import asynccontextmanager
@@ -433,6 +435,24 @@ def _conversation_search_enabled() -> bool:
         _LOG.warning("conversation search setting could not be read: %s", error)
         return False
     return record is not None and record.value is True
+
+
+def _web_search_setting(key: str, default: Any) -> Any:
+    try:
+        record = runtime.store.get_setting(key)
+    except DesktopStoreError:
+        return default
+    return default if record is None else record.value
+
+
+def _web_search_provider() -> str:
+    value = _web_search_setting("tools.web_search_provider", "duckduckgo")
+    return value if value in web_search.PROVIDERS else "duckduckgo"
+
+
+def _web_search_credential(provider: str) -> str:
+    """The API key for one search service, from the vault or the OS keyring."""
+    return _keyring_lookup(f"websearch-{provider}")
 
 
 def _conversation_search_scope() -> str:
@@ -1654,6 +1674,30 @@ def _provider_payload(profile: ProviderProfile) -> dict[str, Any]:
     }
 
 
+def _keyring_lookup(key_name: str) -> str:
+    """Read one stored secret by key name from the vault or the OS keyring."""
+    try:
+        if getattr(runtime, "vault", None) is not None:
+            value = runtime.vault.get(key_name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    except Exception as error:
+        _debug("keyring_vault_lookup_failed", key_name=key_name, error_type=type(error).__name__)
+    for attribute in ("account", "key_name"):
+        try:
+            out = subprocess.check_output(
+                ["secret-tool", "lookup", "service", _KEYRING_SERVICE, attribute, key_name],
+                text=True,
+                timeout=3,
+                env=_host_keyring_environment(),
+            )
+            if str(out).strip():
+                return str(out).strip()
+        except Exception:
+            continue
+    return ""
+
+
 def _host_keyring_environment() -> dict[str, str]:
     """Run the host Secret Service client outside any bundled AppImage runtime."""
     environment = os.environ.copy()
@@ -2586,6 +2630,15 @@ async def store_keyring_secret_api(payload: dict[str, Any]) -> dict[str, str]:
     if result.returncode != 0:
         raise HTTPException(503, detail={"code": "keyring_unavailable", "message": "The operating-system keyring rejected the credential."})
     return {"credential_reference": f"keyring://{service}/{key_name}"}
+
+
+@app.get("/api/keyring/status")
+async def keyring_status_api(key_name: str) -> dict[str, Any]:
+    """Whether a secret is stored, without ever returning its value."""
+    if not _KEY_NAME_PATTERN.fullmatch(key_name):
+        raise HTTPException(400, detail={"code": "validation", "message": "The key name is invalid."})
+    present = bool(await asyncio.to_thread(_keyring_lookup, key_name))
+    return {"key_name": key_name, "present": present, "credential_reference": f"keyring://{_KEYRING_SERVICE}/{key_name}"}
 
 
 @app.get("/api/conversations/{conversation_id}/branches")
@@ -7138,29 +7191,70 @@ def _agent_tool_executor(
 
     def handler_web_search(name: str, args: dict[str, Any]) -> str:
         query = str(args.get("query") or "")[:200].strip()
-        count = int(args.get("count") or 5)
-        count = max(1, min(10, count))
         if not query:
             return "web_search requires query"
-        encoded = quote(query)
-        cmd = (
-            f'curl -sL --max-time 15 -A "Aira/1.0" "https://html.duckduckgo.com/html/?q={encoded}"'
-            ' | grep -o \'<a rel="nofollow" href="[^"]*"\''
-            f' | head -n {count}'
-            ' | sed \'s/<a rel="nofollow" href="//;s/"$//\' || echo "(no results or offline)"'
-        )
-        result = manager.exec(machine_id, ["bash", "-lc", cmd], timeout_seconds=_timeout(name))
-        raw = (result.stdout or result.stderr or "(no results)").strip().splitlines()[:count]
-        cites = [f"- [{u}]({u})" for u in raw if u.startswith("http")]
-        _record_citations(
-            chat_id,
-            "web_search",
-            [(u, u) for u in raw if u.startswith("http")],
-            block_queue=block_queue,
-            block_loop=block_loop,
-        )
-        out = "\n".join(cites) if cites else (result.stdout or "(no results)").strip()
-        out = out[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
+        if _web_search_setting("tools.web_search", True) is not True:
+            return "web_search disabled: the user turned web search off in Settings"
+        ceiling = _web_search_setting("tools.web_search_max_results", 5)
+        ceiling = ceiling if isinstance(ceiling, int) and not isinstance(ceiling, bool) and 1 <= ceiling <= 10 else 5
+        requested = args.get("count")
+        count = int(requested) if isinstance(requested, (int, float)) and int(requested) >= 1 else ceiling
+        count = max(1, min(ceiling, count))
+        provider = _web_search_provider()
+        depth = _web_search_setting("tools.web_search_depth", "basic")
+        depth = depth if depth in {"basic", "advanced"} else "basic"
+        base_url = _web_search_setting("tools.web_search_base_url", "")
+        base_url = base_url if isinstance(base_url, str) else ""
+        if provider == "duckduckgo":
+            encoded = quote(query)
+            cmd = (
+                f'curl -sL --max-time 15 -A "Aira/1.0" "https://html.duckduckgo.com/html/?q={encoded}"'
+                ' | grep -o \'<a rel="nofollow" href="[^"]*"\''
+                f' | head -n {count}'
+                ' | sed \'s/<a rel="nofollow" href="//;s/"$//\' || echo "(no results or offline)"'
+            )
+            result = manager.exec(machine_id, ["bash", "-lc", cmd], timeout_seconds=_timeout(name))
+            raw = (result.stdout or result.stderr or "(no results)").strip().splitlines()[:count]
+            cites = [f"- [{u}]({u})" for u in raw if u.startswith("http")]
+            _record_citations(
+                chat_id,
+                "web_search",
+                [(u, u) for u in raw if u.startswith("http")],
+                block_queue=block_queue,
+                block_loop=block_loop,
+            )
+            out = "\n".join(cites) if cites else (result.stdout or "(no results)").strip()
+        else:
+            credential = _web_search_credential(provider)
+            if provider in web_search.KEYED_PROVIDERS and not credential:
+                return (
+                    f"web_search needs an API key for {provider}. "
+                    "Add it in Settings, Web search, and try again."
+                )
+            try:
+                rows = web_search.search(
+                    provider,
+                    query,
+                    count,
+                    depth=depth,
+                    api_key=credential,
+                    base_url=base_url,
+                )
+            except web_search.SearchError as error:
+                return f"web_search failed on {provider}: {error}"
+            _record_citations(
+                chat_id,
+                "web_search",
+                [(row["title"], row["url"]) for row in rows],
+                block_queue=block_queue,
+                block_loop=block_loop,
+            )
+            out = "\n".join(
+                f"- [{row['title']}]({row['url']})" + (f"\n  {row['snippet']}" if row["snippet"] else "")
+                for row in rows
+            )
+            cites = [row["url"] for row in rows]
+        out = (out or "(no results)")[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
         if block_queue is not None and block_loop is not None:
             block_loop.call_soon_threadsafe(
                 block_queue.put_nowait,

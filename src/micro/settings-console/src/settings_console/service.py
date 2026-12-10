@@ -153,6 +153,63 @@ _DEFINITIONS = (
     ),
     # The model-facing conversation search tool is opt-in (C27).
     SettingDefinition(
+        "tools.web_search",
+        SettingsSection.GENERAL,
+        True,
+        "next_provider_call",
+        kind="bool",
+        label="Search the web",
+        description="Lets Aira look things up online and cite what it finds.",
+    ),
+    SettingDefinition(
+        "tools.web_search_provider",
+        SettingsSection.GENERAL,
+        "duckduckgo",
+        "next_provider_call",
+        kind="enum",
+        label="Search service",
+        description="Where web searches are sent. DuckDuckGo needs no key.",
+        choices=(
+            ("duckduckgo", "DuckDuckGo (no key)"),
+            ("tavily", "Tavily"),
+            ("brave", "Brave Search"),
+            ("serper", "Serper (Google)"),
+            ("exa", "Exa"),
+            ("searxng", "SearXNG (self hosted)"),
+        ),
+    ),
+    SettingDefinition(
+        "tools.web_search_max_results",
+        SettingsSection.GENERAL,
+        5,
+        "next_provider_call",
+        kind="int",
+        label="Results per search",
+        description="How many results one search may return.",
+        minimum=1,
+        maximum=10,
+    ),
+    SettingDefinition(
+        "tools.web_search_depth",
+        SettingsSection.GENERAL,
+        "basic",
+        "next_provider_call",
+        kind="enum",
+        label="Search depth",
+        description="Advanced reads more of each page where the service supports it.",
+        choices=(("basic", "Basic"), ("advanced", "Advanced")),
+    ),
+    SettingDefinition(
+        "tools.web_search_base_url",
+        SettingsSection.GENERAL,
+        "",
+        "next_provider_call",
+        kind="text",
+        label="SearXNG instance",
+        description="The address of a self-hosted SearXNG, used only for that service.",
+        nullable=True,
+    ),
+    SettingDefinition(
         "tools.conversation_search",
         SettingsSection.GENERAL,
         False,
@@ -557,6 +614,32 @@ class SettingsConsole:
             raise AiraError(
                 ErrorCode.VALIDATION,
                 "Title provider and model identifiers must be short text or empty.",
+                "settings",
+                False,
+            )
+        if key == "tools.web_search" and not isinstance(value, bool):
+            raise AiraError(ErrorCode.VALIDATION, "Web search needs a boolean value.", "settings", False)
+        if key == "tools.web_search_provider" and value not in {
+            "duckduckgo",
+            "tavily",
+            "brave",
+            "serper",
+            "exa",
+            "searxng",
+        }:
+            raise AiraError(ErrorCode.VALIDATION, "That search service is not supported.", "settings", False)
+        if key == "tools.web_search_max_results" and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Search results must be between 1 and 10.", "settings", False)
+        if key == "tools.web_search_depth" and value not in {"basic", "advanced"}:
+            raise AiraError(ErrorCode.VALIDATION, "Search depth must be basic or advanced.", "settings", False)
+        if key == "tools.web_search_base_url" and value is not None and (
+            not isinstance(value, str) or (value and not value.startswith(("http://", "https://"))) or len(value) > 2048
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION,
+                "The SearXNG address must be an http(s) URL or empty.",
                 "settings",
                 False,
             )
