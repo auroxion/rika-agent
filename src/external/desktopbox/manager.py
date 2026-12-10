@@ -43,7 +43,8 @@ class ManagedMachineRecord:
 
     def to_dict(self) -> dict[str, Any]:
         return {"machine_id": self.machine_id, "container_id": self.container_id,
-                "state": self.state.value, "name": self.spec.name, "image": self.spec.image}
+                "state": self.state.value, "name": self.spec.name, "image": self.spec.image,
+                "limits": self.machine.limits}
 
 
 class ContainerMachineManager:

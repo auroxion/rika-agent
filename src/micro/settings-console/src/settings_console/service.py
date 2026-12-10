@@ -569,7 +569,9 @@ _DEFINITIONS = (
         description="Send provider requests through an http(s) proxy. Leave empty to use the system network settings.",
         nullable=True,
     ),
-    # VM options are read only when a lazily approved chat machine is created.
+    # Sandbox options are read only when a lazily approved chat machine is created.
+    # The sandbox is a container, so these map onto container limits; kvm_mode has
+    # no container meaning and machine_status reports it as ignored.
     SettingDefinition(
         "computer.vm_memory_mb",
         SettingsSection.COMPUTER_TERMINAL,
@@ -577,7 +579,8 @@ _DEFINITIONS = (
         "next_machine",
         kind="int",
         label="Memory for new computers",
-        description="RAM given to each new virtual computer, in MiB.",
+        description="RAM limit for each new sandbox, in MiB. A host that cannot give the"
+        " container its own cgroup does not enforce it, and machine status says so.",
         minimum=256,
         maximum=65_536,
     ),
@@ -588,7 +591,8 @@ _DEFINITIONS = (
         "next_machine",
         kind="enum",
         label="CPU cores for new computers",
-        description="Processor cores given to each new virtual computer.",
+        description="CPU limit for each new sandbox. Like the memory limit, only a host"
+        " that can cap the container enforces it.",
         choices=((1, "1 core"), (2, "2 cores"), (4, "4 cores"), (8, "8 cores")),
     ),
     SettingDefinition(
@@ -598,7 +602,8 @@ _DEFINITIONS = (
         "next_machine",
         kind="enum",
         label="Hardware acceleration",
-        description="Use KVM when the host supports it; turning it off is much slower.",
+        description="Kept for older settings files. A container sandbox runs on the host"
+        " kernel and has no virtual hardware, so this has no effect.",
         choices=(("auto", "Automatic"), ("disabled", "Off")),
     ),
     SettingDefinition(
@@ -608,7 +613,7 @@ _DEFINITIONS = (
         "next_machine",
         kind="bool",
         label="Internet access for new computers",
-        description="Allow the virtual computer to reach the network. Applies the next time one starts.",
+        description="Allow the sandbox to reach the network. Applies the next time one starts.",
     ),
     SettingDefinition(
         "computer.preview_refresh_ms",
@@ -617,7 +622,7 @@ _DEFINITIONS = (
         "next_machine",
         kind="enum",
         label="Preview refresh rate",
-        description="How often the live screen of the virtual computer updates.",
+        description="How often the live screen of the sandbox updates.",
         choices=((100, "Smooth"), (200, "Balanced"), (500, "Battery saver"), (1000, "Slowest")),
     ),
     SettingDefinition(

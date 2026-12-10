@@ -1313,6 +1313,15 @@ class DesktopRuntime:
             self.gui_tool_active.discard(chat_id)
             self.gui_activity_at.pop(chat_id, None)
 
+    def _ignored_settings(self) -> list[dict[str, str]]:
+        """Settings the panel still offers that a container sandbox cannot honour."""
+        return [
+            {
+                "key": "computer.vm_kvm_mode",
+                "reason": "a container runs on the host kernel; there is no virtual hardware to accelerate",
+            },
+        ]
+
     def machine_status(self, chat_id: str) -> dict[str, Any]:
         managed = self.machines.get(chat_id)
         running = managed is not None and managed.vm.state is MachineState.RUNNING
@@ -1323,6 +1332,8 @@ class DesktopRuntime:
             "sandbox_image": sandbox_image,
             "legacy_base_image_ignored": self._legacy_base_image_ignored(),
             "restore_note": getattr(getattr(managed, "vm", None), "restore_note", None) if managed else None,
+            "limits": getattr(getattr(managed, "vm", None), "limits", None) if managed else None,
+            "ignored_settings": self._ignored_settings(),
             "machine_running": running,
             "machine_id": managed.machine_id if running and managed is not None else None,
             "effective_configuration": {

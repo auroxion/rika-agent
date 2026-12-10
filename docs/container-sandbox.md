@@ -70,6 +70,28 @@ Three things the first run proved are mandatory, not optional:
    GPU process dies on ANGLE/Vulkan (no `/dev/dri` in a container) and the content area stays white.
 3. **CJK fonts.** `ttf-dejavu` alone renders non-Latin pages as boxes.
 
+## Limits, and whether anything enforces them
+
+The panel offers a memory size and a CPU count for each new sandbox. Both reach the
+engine (`HostConfig.Memory`, `HostConfig.NanoCpus`), but a container limit only exists
+if the host can give the container a cgroup of its own. Where it cannot, the container
+shares the host's cgroup: `/sys/fs/cgroup/memory.max` is absent, `/proc/meminfo` shows
+the whole machine, and nothing is capped.
+
+Measured on the development host with a 256 MiB, 2-CPU sandbox: the engine recorded
+`Memory=268435456` and `NanoCpus=2000000000`, the sandbox saw `MemTotal: 2041292 kB`,
+and an allocation of 600 MiB succeeded. The container's `cgroup.procs` held 99 processes,
+the host's.
+
+So the machine reports what it found: `limits_report()` runs once the desktop answers and
+records `memory_enforced` / `cpu_enforced` plus a note naming what is not enforced. The
+bridge passes that through `machine_status` next to `restore_note`, and the settings
+descriptions say the cap depends on the host. `tests/live_limits.py` checks the report
+against the sandbox's own view rather than trusting either one.
+
+`computer.vm_kvm_mode` has no container meaning at all (there is no virtual hardware),
+so `machine_status` lists it under `ignored_settings` instead of pretending.
+
 ## The control channel (replaces virtio-serial + execd + QMP)
 
 One unix socket, bind-mounted into the container at `/run/aira/desktop.sock`. The host connects

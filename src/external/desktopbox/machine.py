@@ -89,6 +89,9 @@ class ContainerMachine:
         self._client: DesktopClient | None = None
         self._display_stream: DisplayStream | None = None
         self.restore_note: str | None = None
+        # Filled in by limits_report() once the desktop answers: which of the
+        # requested limits this host can actually enforce.
+        self.limits: dict[str, Any] | None = None
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -108,12 +111,61 @@ class ContainerMachine:
             "dead": MachineState.FAILED,
         }.get(status, MachineState.STOPPED)
 
+    def limits_report(self) -> dict[str, Any]:
+        """Which of the requested limits this host actually enforces.
+
+        A container's memory and CPU limits live in a cgroup. Where the host
+        cannot give the sandbox one, the container shares the host's cgroup:
+        the engine records the limits, and nothing caps the process. That is
+        worth saying out loud, because the settings panel offers a memory size
+        and a CPU count as if they applied.
+        """
+        script = (
+            "printf 'memory=%s\\n' \"$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo missing)\"; "
+            "printf 'cpu=%s\\n' \"$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo missing)\"; "
+            "printf 'procs=%s\\n' \"$(cat /sys/fs/cgroup/cgroup.procs 2>/dev/null | wc -l)\""
+        )
+        try:
+            result = self.run(["sh", "-c", script], timeout_seconds=20.0)
+        except Exception as error:  # the channel answered readiness but not this
+            return {"known": False, "detail": f"{type(error).__name__}: {error}"}
+        values: dict[str, str] = {}
+        for line in (result.stdout or "").splitlines():
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+        memory = values.get("memory", "missing")
+        cpu = values.get("cpu", "missing")
+        memory_enforced = memory not in ("", "missing", "max")
+        cpu_enforced = bool(cpu) and cpu != "missing" and cpu.split()[0] != "max"
+        unenforced = [
+            name for name, ok in (("memory", memory_enforced), ("CPU", cpu_enforced)) if not ok
+        ]
+        note = ""
+        if unenforced:
+            shared = values.get("procs", "")
+            note = (
+                f"this host does not enforce the sandbox's {' and '.join(unenforced)} limit"
+                f"{'s' if len(unenforced) > 1 else ''}: the container has no cgroup of its own"
+                + (f" (its cgroup holds {shared} processes, the host's)" if shared else "")
+            )
+        return {
+            "known": True,
+            "memory_mb_requested": self.spec.memory_mb,
+            "memory_enforced": memory_enforced,
+            "memory_max": memory,
+            "cpus_requested": self.spec.cpus,
+            "cpu_enforced": cpu_enforced,
+            "cpu_max": cpu,
+            "note": note,
+        }
+
     def wait_until_ready(self, *, timeout_seconds: float = 120.0) -> None:
         deadline = time.monotonic() + timeout_seconds
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
                 self.client().ping()
+                self.limits = self.limits_report()
                 return
             except Exception as error:  # not up yet
                 last_error = error
