@@ -11,6 +11,7 @@ import type { Message } from '../../lib/api/types'
 import type { RunView } from '../../lib/agent/reduce'
 import { ToolCallView } from '../chat/ToolCallView'
 import { Icon } from '../common/Icon'
+import { ChatFiles } from './ChatFiles'
 
 function toMarkdown(title: string, messages: Message[], runs: Record<string, RunView>): string {
   const parts = [`# ${title}`, '']
@@ -120,6 +121,8 @@ export function Inspector() {
                 <Fact label="Messages">{messages.length}</Fact>
                 <Fact label="Created">{formatDate(chat.createdAt)}</Fact>
               </dl>
+              <ChatFiles chatId={chat.id} />
+
               <h3 className="inspector-sub">Export</h3>
               <div className="inspector-actions">
                 <button type="button" className="btn btn-sm" onClick={() => downloadText(`${chat.title.replace(/[^\w-]+/g, '-').toLowerCase() || 'chat'}.md`, toMarkdown(chat.title, messages, runs), 'text/markdown')}>
