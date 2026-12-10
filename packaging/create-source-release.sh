@@ -33,15 +33,12 @@ copy_clean_tree() {
     --exclude='third_party' \
     --exclude='src/app' \
     --exclude='src/dist' \
-    --exclude='src/external/machinebox-guest' \
-    --exclude='src/micro/machinebox' \
     -cf - \
     .gitignore COPYING README.md aira.py requirements.txt requirements-dev.txt requirements-gtk.txt pyproject.toml backend.toml.example packaging bin src/bridge src/gtk src/micro src/skills src/external resources VERSION \
     | tar -xf - -C "$destination"
 
   find "$destination" -type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name 'node_modules' -o -name '.verify-venv' -o -name '.release-venv' -o -name wheels \) -prune -exec rm -rf {} +
   find "$destination" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
-  rm -rf "$destination/src/micro/machinebox" "$destination/src/external/machinebox-guest"
 }
 
 archive_component() {
@@ -62,9 +59,8 @@ archive_component() {
   rm -rf "$temporary"
 }
 
-require_path "$ROOT/src/external/machinebox/host/pyproject.toml"
-require_path "$ROOT/src/external/machinebox/guest/pyproject.toml"
-require_path "$ROOT/src/external/machinebox/guest/pyproject.toml"
+require_path "$ROOT/src/external/desktopbox/Containerfile"
+require_path "$ROOT/src/external/desktopbox/desktopd/desktopd.py"
 mkdir -p "$OUTPUT_DIR"
 
 copy_clean_tree "$SOURCE_REPO"
@@ -80,8 +76,6 @@ copy_clean_tree "$SOURCE_REPO"
 rm -f "$SOURCE_ZIP"
 (cd "$OUTPUT_DIR" && zip -qr "$(basename "$SOURCE_ZIP")" "$(basename "$SOURCE_REPO")" -x '*/.git/*')
 
-# MachineBox ships as its own combined repository (host + guest).
-printf "MachineBox ships from the separate machinebox repository; skipping component archives.\n"
 
 printf 'Created clean GitHub repository: %s\n' "$SOURCE_REPO"
 printf 'Created GitHub source archive: %s\n' "$SOURCE_ZIP"

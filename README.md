@@ -13,7 +13,7 @@
 
 **Conversations · Tools · Workspaces · Computer use**
 
-[Repository](https://github.com/piratheon/aira-desktop) · [MachineBox](https://github.com/piratheon/machinebox)
+[Repository](https://github.com/piratheon/aira-desktop)
 
 </div>
 
@@ -21,7 +21,7 @@
 
 > **Status: Experimental / pre-release.** Aira is under active development. The
 > repository contains substantial working infrastructure, but the complete
-> desktop experience and real-world VM workflows have not yet been validated
+> desktop experience and real-world sandbox workflows have not yet been validated
 > enough to call it stable. Expect incomplete features, rough edges, and
 > breaking changes. Do not use it as a security boundary for untrusted workloads.
 
@@ -50,8 +50,9 @@ The current implementation includes:
 - A modular Python runtime split into focused packages for orchestration,
   tool routing, policy, memory, scheduling, workspace services, and related
   capabilities.
-- MachineBox integration for local QEMU virtual machines and guest operations.
-- An Agent Lens stream for observing VM display frames during active GUI work;
+- A container sandbox for computer use: a headless Linux desktop in a rootless
+  container, driven through the Docker Engine API.
+- An Agent Lens stream for observing sandbox display frames during active GUI work;
   it is demand-driven rather than an always-on desktop recorder.
 
 ## Features
@@ -95,27 +96,29 @@ supported remote provider, or a compatible local provider integration.
 - Application recovery and backup/export endpoints.
 - Local settings and state are stored separately from provider secrets.
 
-### Computer use with MachineBox
+### Computer use with the container sandbox
 
-Aira uses [MachineBox](https://github.com/piratheon/machinebox) as its VM
-substrate. MachineBox is maintained independently and is intended to be pinned in Aira as a
-Git submodule at `src/external/machinebox`. The submodule URL is recorded in
-`.gitmodules`; the parent repository must also record that path as a Git gitlink
-when this change is committed.
+Computer work runs in a disposable Linux container, driven through the Docker
+Engine API. [Kiri](https://github.com/libracoder/kiri) is the default runtime;
+podman and docker are drop-in fallbacks because they serve the same API. There
+is no runtime-specific code path, and no virtual machine.
 
-- QEMU-backed Linux guests, with KVM acceleration when available and TCG as a
-  fallback.
-- A private host/guest command channel based on QEMU virtio-serial; the default
-  ad-hoc guest does not need SSH or a virtual network interface.
-- Managed VM lifecycle, snapshots, guest file/command operations, and display
-  inspection through the MachineBox host library.
+- A headless desktop inside the container: Xvfb, a minimal window manager, and
+  Chromium with its DevTools endpoint for ordinary web work.
+- One private host/container channel over a bind-mounted unix socket carrying
+  display frames, synthetic input, commands, files, and terminals. No published
+  ports, no engine socket inside the sandbox, and no host workspace mounted.
+- Managed lifecycle, snapshots, command and file operations, and display
+  inspection through the in-tree `desktopbox` package at
+  `src/external/desktopbox`.
 - Agent Lens display frames while an agent is performing GUI work. Idle
-  conversations do not continuously capture the guest display.
+  conversations do not capture the display at all.
+- Snapshots capture the container filesystem only. Restoring one starts a cold
+  desktop rather than resuming a session with its memory state.
 
-MachineBox is a separate project with its own license and documentation. See
-its [repository](https://github.com/piratheon/machinebox) for host and guest
-requirements. Container display capture is not currently part of Aira's
-implemented integration.
+The sandbox shares the host kernel. That is isolation, not a virtual machine: a
+kernel bug is an escape. The machine interface stays pluggable, so a microVM
+backend can replace the container for workloads that need a stronger boundary.
 
 ## Quick start
 
@@ -124,13 +127,14 @@ implemented integration.
 - Linux x86_64.
 - Python 3.11 or newer (Python 3.12 is the primary development target).
 - [uv](https://docs.astral.sh/uv/) for Python environments and dependency management.
-- Git, including Git submodule support.
+- Git.
 - Node.js 20+ and npm for the React Web UI development server.
 - Build tools and development headers required by GTK, PyGObject, and the
   bundled native runtime. The AppImage workflow documents the Ubuntu 24.04
   build environment.
-- QEMU (`qemu-system-x86_64` and `qemu-img`) for VM features. KVM is optional,
-  but recommended.
+- A container engine serving the Docker Engine API on a local socket: Kiri by
+  default, or podman (`podman system service`) or docker as drop-in fallbacks.
+  QEMU is no longer required.
 
 GTK is optional when running the backend alone. Building the GTK runtime and
 AppImage requires the native build dependencies; `aira --init` installs the
@@ -142,14 +146,8 @@ compiler toolchain must already be available on the host.
 ### Get the source
 
 ```bash
-git clone --recurse-submodules https://github.com/piratheon/aira-desktop.git
+git clone https://github.com/piratheon/aira-desktop.git
 cd aira-desktop
-```
-
-If you already cloned without submodules:
-
-```bash
-git submodule update --init --recursive
 ```
 
 ### Prepare the development checkout
@@ -259,9 +257,9 @@ packaged GTK/AppImage entry point.
 └──────────────────────────────┬────────────────────────────────┘
                                │ managed computer sessions
 ┌──────────────────────────────▼────────────────────────────────┐
-│                         MachineBox                              │
-│             QEMU/KVM host library + guest utilities              │
-│             private guest channel · snapshots · display         │
+│ container sandbox                                               │
+│ Docker Engine API · rootless container · headless X              │
+│ control channel · snapshots · Chromium DevTools                 │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -278,7 +276,7 @@ aira-desktop/
 │   ├── micro/                  # Modular runtime and services
 │   ├── skills/                 # Bundled skill definitions
 │   └── external/
-│       └── machinebox/         # MachineBox Git submodule
+│       └── desktopbox/         # container sandbox and control channel
 ├── web/                        # React interface (work in progress)
 ├── .github/workflows/          # Manual AppImage release workflow
 └── .work/                      # Ignored local notes, tests, and work scripts
@@ -288,13 +286,15 @@ aira-desktop/
 
 Aira is designed to keep its control plane local and to avoid putting provider
 API keys in ordinary application settings or frontend state. Computer work is
-intended to run through a managed guest rather than granting the agent
+intended to run through a managed sandbox rather than granting the agent
 unrestricted access to the host desktop.
 
 That design is not a security certification. Aira is experimental, and its
-isolation depends on the active backend, VM configuration, host kernel, QEMU,
-and the tools enabled for a conversation. Review tool permissions and do not
-connect it to sensitive data or expose its local API to untrusted networks.
+isolation depends on the active container runtime, the container configuration,
+the host kernel, and the tools enabled for a conversation. The sandbox shares
+the host kernel: it is isolation, not a virtual machine, and a kernel bug is an
+escape. Review tool permissions and do not connect it to sensitive data or
+expose its local API to untrusted networks.
 
 ## Project status and release readiness
 
@@ -302,8 +302,8 @@ Aira is an active engineering project, not a stable general-purpose release.
 The GTK client and local bridge are the current desktop path. Before calling a
 release stable, the project still needs:
 
-- A verified end-to-end run against a real managed guest, including Agent Lens
-  refresh, reconnect, and GUI-only capture behavior.
+- A verified end-to-end run against a real sandbox container, including Agent
+  Lens refresh, reconnect, and GUI-only capture behavior.
 - A completed web-to-backend adapter. The React client still has local/demo
   behavior and is not yet a supported connected frontend.
 - Broader integration and security testing of approvals, authorization,
@@ -314,17 +314,14 @@ release stable, the project still needs:
   lives under the ignored `.work/` directory and is not present in public
   checkouts.
 
-Container display capture and the Telegram transport are not implemented
-release features. Features described above may also be incomplete or
-backend-dependent; consult the issue tracker and release notes before relying
-on a particular workflow.
+The Telegram transport is not an implemented release feature. Features
+described above may also be incomplete or backend-dependent; consult the issue
+tracker and release notes before relying on a particular workflow.
 
 Contributions, bug reports, and focused technical feedback are welcome. Please
-include your Linux distribution, Python version, QEMU version (for VM issues),
+include your Linux distribution, Python version, container engine and version,
 and relevant redacted logs when reporting a problem.
 
 ## License
 
 Aira is licensed under the Apache License 2.0. See [COPYING](COPYING).
-MachineBox is a separate project under the BSD 3-Clause License; its license is
-included with the submodule.

@@ -122,8 +122,8 @@ cp -a "$ROOT/src/skills" "$APPDIR/usr/share/aira-desktop/skills"
 find "$APPDIR/usr/share/aira-desktop/gtk" -type d -name __pycache__ -prune -exec rm -rf {} +
 copy_file "$ROOT/src/bridge/aira_backend.py" "$APPDIR/usr/share/aira-desktop/backend/aira_backend.py"
 mkdir -p "$APPDIR/usr/share/aira-desktop/backend"
-cp -a "$ROOT/src/external/machinebox/host/src/machinebox" "$APPDIR/usr/share/aira-desktop/backend/"
-find "$APPDIR/usr/share/aira-desktop/backend/machinebox" -type d -name __pycache__ -prune -exec rm -rf {} +
+cp -a "$ROOT/src/external/desktopbox" "$APPDIR/usr/share/aira-desktop/backend/"
+find "$APPDIR/usr/share/aira-desktop/backend/desktopbox" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Install only reviewed, directly integrated Aira micro-libraries. Their declared
 # transitive dependencies are resolved offline from the verified wheelhouse.

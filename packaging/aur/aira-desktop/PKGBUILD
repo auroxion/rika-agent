@@ -12,12 +12,13 @@ depends=(
   'python' 'python-gobject' 'gtk4' 'libadwaita' 'vte4'
   'python-fastapi' 'python-pydantic' 'uvicorn' 'python-websockets'
   'python-argon2-cffi' 'python-cryptography' 'python-yaml'
-  'qemu-desktop' 'curl'
+  'podman' 'curl'
 )
 optdepends=(
   'libsecret: store provider credentials in the OS keyring (secret-tool)'
-  'aria2: faster downloads when preparing guest images'
-  'noto-fonts: recommended fonts for the guest desktop'
+  'kiri: default container runtime (Docker Engine API)'
+  'docker: alternative container runtime (Docker Engine API)'
+  'noto-fonts: recommended fonts inside the sandbox desktop'
 )
 makedepends=('git')
 provides=('aira-desktop')
@@ -25,11 +26,6 @@ conflicts=('aira-desktop-bin' 'aira-desktop-git')
 source=("${pkgname}::git+${url}.git#branch=main")
 sha256sums=('SKIP')
 options=('!strip')
-
-prepare() {
-  cd "${pkgname}"
-  git submodule update --init --recursive
-}
 
 package() {
   local share="$pkgdir/usr/share/aira-desktop"
@@ -45,15 +41,8 @@ package() {
   cp -r "$src_root/bridge/." "$share/bridge/"
   cp -r "$src_root/gtk/." "$share/gtk/"
   cp -r "$src_root/micro/." "$share/micro/"
-  cp -r "$src_root/external/machinebox/." "$share/external/machinebox/"
+  cp -r "$src_root/external/desktopbox/." "$share/external/desktopbox/"
   if [[ -d "$src_root/skills" ]]; then cp -r "$src_root/skills" "$share/skills"; fi
-
-  # guest-image preparation helper
-  if [[ -f "$src_root/external/machinebox/scripts/prepare-agent-guest-image.sh" ]]; then
-    install -Dm0755 "$src_root/external/machinebox/scripts/prepare-agent-guest-image.sh" "$share/src/external/machinebox/scripts/prepare-agent-guest-image.sh"
-    sed -i "s#ROOT=\"\$(cd \"\$(dirname \"\${BASH_SOURCE\[0\]}\")/..\" && pwd)\"#ROOT=\"/usr/share/aira-desktop\"#" \
-      "$share/src/external/machinebox/scripts/prepare-agent-guest-image.sh"
-  fi
 
   # launcher - support source at aira/aira.py or top-level aira.py
   if [[ -f "aira/aira.py" ]]; then install -Dm0755 aira/aira.py "$pkgdir/usr/bin/aira-desktop"

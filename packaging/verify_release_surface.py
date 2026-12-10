@@ -48,10 +48,10 @@ def direct_bridge_imports() -> frozenset[str]:
 
     A package counts when it is one of the reviewed runtime wheels (the
     packaged names are e.g. ``desktop_store`` / ``provider_orchestrator``, not
-    prefixed with ``aira_``) or the machinebox host library.
+    prefixed with ``aira_``) or the in-tree desktopbox sandbox package.
     """
     tree = ast.parse(BACKEND.read_text(encoding="utf-8"), filename=str(BACKEND))
-    known = EXPECTED_RUNTIME_WHEELS | {"machinebox"}
+    known = EXPECTED_RUNTIME_WHEELS | {"desktopbox"}
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
@@ -63,7 +63,7 @@ def direct_bridge_imports() -> frozenset[str]:
                 package = alias.name.split(".", 1)[0]
                 if package in known:
                     imported.add(package)
-    return frozenset(imported) - {"machinebox"}
+    return frozenset(imported) - {"desktopbox"}
 
 
 def builder_allowlist() -> frozenset[str]:

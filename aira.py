@@ -119,55 +119,34 @@ def _resolve_micro_dirs(bridge_path: Path | None, gtk_path: Path | None) -> list
             micro = share / "micro"
             if micro.is_dir() and micro not in dirs:
                 dirs.append(micro)
-            # external machinebox inside share
     return dirs
 
-def _resolve_machinebox() -> list[Path]:
-    candidates: list[Path] = []
-    # source external
-    host_roots = [
-        _HERE.parent / "src" / "external" / "machinebox" / "host" / "src",
-        _HERE.parent.parent / "aira" / "src" / "external" / "machinebox" / "host" / "src",
-        Path.cwd() / "aira" / "src" / "external" / "machinebox" / "host" / "src",
-    ]
-    for p in host_roots:
-        if p.is_dir():
-            candidates.append(p)
-            break
-    # installed/portable
-    packaged_host = None
-    if os.environ.get("APPDIR"):
-        packaged_host = (
-            Path(os.environ["APPDIR"]) / "usr" / "share" / "aira-desktop" / "external" / "machinebox" / "host" / "src"
-        )
-    for p in [
-        Path("/usr/share/aira-desktop/external/machinebox/host/src"),
-        packaged_host,
-        Path("/usr/share/aira-desktop/backend"),
-        (_HERE.parent / "backend") if (_HERE.parent / "backend" / "machinebox").is_dir() else None,
-        (_HERE.parent.parent / "usr" / "share" / "aira-desktop" / "backend"),
-    ]:
-        if p and p.is_dir() and ((p / "machinebox").is_dir()):
-            candidates.append(p)
-    # also via share
-    return candidates
+def _resolve_sandbox() -> list[Path]:
+    """Directories that make ``import desktopbox`` work.
 
-def _resolve_guest() -> list[Path]:
+    The sandbox package lives in the tree at src/external/desktopbox, so the
+    directory to put on sys.path is its parent.
+    """
     candidates: list[Path] = []
-    guest_roots = [
-        _HERE.parent / "src" / "external" / "machinebox" / "guest" / "src",
-        _HERE.parent.parent / "aira" / "src" / "external" / "machinebox" / "guest" / "src",
-    ]
-    for p in guest_roots:
-        if p.is_dir():
+    for p in [
+        _HERE.parent / "src" / "external",
+        _HERE.parent.parent / "aira" / "src" / "external",
+        Path.cwd() / "aira" / "src" / "external",
+        Path.cwd() / "src" / "external",
+    ]:
+        if p.is_dir() and (p / "desktopbox").is_dir():
             candidates.append(p)
             break
-    packaged_guest = None
+    shares = [Path("/usr/share/aira-desktop")]
     if os.environ.get("APPDIR"):
-        packaged_guest = Path(os.environ["APPDIR"]) / "usr" / "share" / "aira-desktop" / "guest" / "src"
-    for p in [Path("/usr/share/aira-desktop/external/machinebox/guest/src"), packaged_guest]:
-        if p and p.is_dir():
-            candidates.append(p)
+        shares.insert(0, Path(os.environ["APPDIR"]) / "usr" / "share" / "aira-desktop")
+    shares.append(_HERE.parent.parent / "usr" / "share" / "aira-desktop")
+    # The AppImage and the Arch package place the package differently: backend/
+    # for the AppImage bundle, external/ for /usr/share installs.
+    for share in shares:
+        for p in (share / "backend", share / "external"):
+            if p.is_dir() and (p / "desktopbox").is_dir() and p not in candidates:
+                candidates.append(p)
     return candidates
 
 _BRIDGE_FILE = _resolve_bridge()
@@ -183,8 +162,7 @@ else:
     GTK_DIR = Path(os.environ.get("AIRA_SHARE_DIR", "/usr/share/aira-desktop")) / "gtk"
 
 _MICRO_DIRS = _resolve_micro_dirs(_BRIDGE_FILE, _GTK_FILE)
-_MACHINEBOX_DIRS = _resolve_machinebox()
-_GUEST_DIRS = _resolve_guest()
+_SANDBOX_DIRS = _resolve_sandbox()
 
 def build_python_path() -> str:
     entries: list[str] = []
@@ -197,10 +175,7 @@ def build_python_path() -> str:
             # GTK_DIR itself contains aira_gtk and run_aira_gtk imports aira_gtk,
             # so GTK_DIR belongs on the path as-is.
             pass
-    for d in _MACHINEBOX_DIRS:
-        if str(d) not in entries:
-            entries.append(str(d))
-    for d in _GUEST_DIRS:
+    for d in _SANDBOX_DIRS:
         if str(d) not in entries:
             entries.append(str(d))
     for micro_base in _MICRO_DIRS:
@@ -213,6 +188,87 @@ def build_python_path() -> str:
                         entries.append(s)
     existing = os.environ.get("PYTHONPATH", "")
     return ":".join([*entries, existing]) if existing else ":".join(entries)
+
+
+def _sandbox_report() -> dict[str, object]:
+    """Readiness of the container sandbox: a socket that answers, an image, a start."""
+    override = os.environ.get("AIRA_SANDBOX_SOCKET")
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    candidates: list[str] = []
+    if override:
+        candidates.append(override)
+    candidates.append("/run/kiri/docker.sock")
+    if runtime_dir:
+        candidates.append(str(Path(runtime_dir) / "podman" / "podman.sock"))
+    candidates.extend(["/run/podman/podman.sock", "/var/run/docker.sock"])
+
+    image = os.environ.get("AIRA_SANDBOX_IMAGE", "aira/desktop:latest")
+    report: dict[str, object] = {
+        "image": image, "socket": None, "runtime": None,
+        "image_present": False, "start_ok": None, "detail": "",
+    }
+
+    for entry in _SANDBOX_DIRS:
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    try:
+        from desktopbox.engine import DockerEngine  # noqa: PLC0415 - optional at runtime
+    except Exception as error:  # pragma: no cover - reported, not raised
+        report["detail"] = f"desktopbox could not be imported: {error}"
+        return report
+
+    engine = None
+    notes: list[str] = []
+    for candidate in candidates:
+        if not Path(candidate).exists():
+            continue
+        client = DockerEngine(candidate, timeout=10.0)
+        try:
+            version = client.version()
+        except Exception as error:
+            notes.append(f"{candidate}: {error}")
+            continue
+        report["socket"] = candidate
+        report["runtime"] = f"kiri {version['KiriVersion']}" if version.get("KiriVersion") else str(version.get("Version"))
+        engine = client
+        break
+    if engine is None:
+        report["detail"] = "; ".join(notes) or "no container engine socket answered"
+        return report
+
+    try:
+        report["image_present"] = engine.image_present(image)
+    except Exception as error:
+        report["detail"] = str(error)
+        return report
+    if not report["image_present"]:
+        report["detail"] = f"image {image} is not present on {report['runtime']}"
+        return report
+
+    # A real start, bounded: one short-lived container from the sandbox image.
+    probe = "aira-doctor-probe"
+    try:
+        engine.call("DELETE", f"/containers/{probe}?force=true")
+    except Exception:
+        pass
+    try:
+        engine.call("POST", f"/containers/create?name={probe}", body={
+            "Image": image,
+            "Entrypoint": ["/bin/sh", "-c", "exit 0"],
+            "HostConfig": {"NetworkMode": "none", "AutoRemove": True},
+        })
+        engine.start(probe)
+        report["start_ok"] = True
+        report["detail"] = "container started from the sandbox image"
+    except Exception as error:
+        report["start_ok"] = False
+        report["detail"] = str(error)
+    finally:
+        try:
+            engine.call("DELETE", f"/containers/{probe}?force=true")
+        except Exception:
+            pass
+    return report
 
 
 def health_ready() -> bool:
@@ -641,7 +697,7 @@ def main() -> int:
             "gtk_frontend": str(_GTK_FILE) if _GTK_FILE else None,
             "data_directory": str(DATA_ROOT),
             "backend_log": str(BACKEND_LOG),
-            "machinebox_python_paths": [str(path) for path in _MACHINEBOX_DIRS],
+            "sandbox_python_paths": [str(path) for path in _SANDBOX_DIRS],
             "micro_python_paths": [str(path) for path in _MICRO_DIRS],
         }
         print(json.dumps(paths, indent=2))
@@ -655,6 +711,7 @@ def main() -> int:
             "gtk_optional": {"ok": gtk_ok, "reason": gtk_reason},
             "data_directory": {"path": str(DATA_ROOT), "exists": DATA_ROOT.is_dir()},
             "backend": {"ok": health_ready(), "url": f"http://127.0.0.1:{PORT}"},
+            "sandbox": _sandbox_report(),
         }
         if args.json:
             print(json.dumps(checks, indent=2))
@@ -664,6 +721,15 @@ def main() -> int:
             print(f"GTK frontend: {'available' if gtk_ok else 'optional / unavailable'} ({gtk_reason})")
             print(f"Data directory: {DATA_ROOT}")
             print(f"Backend: {'responding' if checks['backend']['ok'] else 'not running'}")
+            sandbox = checks["sandbox"]
+            if sandbox["runtime"]:
+                print(f"Sandbox runtime: {sandbox['runtime']} at {sandbox['socket']}")
+                print(f"Sandbox image: {sandbox['image']} "
+                      f"({'present' if sandbox['image_present'] else 'missing'})")
+                print(f"Sandbox start: {'ok' if sandbox['start_ok'] else 'failed'}"
+                      + (f" ({sandbox['detail']})" if sandbox["detail"] else ""))
+            else:
+                print(f"Sandbox runtime: none ({sandbox['detail']})")
         return 0 if checks["backend_files"]["ok"] else 1
 
     debug = bool(getattr(args, "debug", False))

@@ -1,4 +1,4 @@
-"""Policy-gated Linux MachineBox session adapter."""
+"""Policy-gated Linux sandbox session adapter."""
 
 from __future__ import annotations
 
