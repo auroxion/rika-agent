@@ -4,6 +4,7 @@ import { Icon, type IconName } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
 import { AppearanceSection } from '../components/settings/AppearanceSection'
 import { AutomationSection } from '../components/settings/AutomationSection'
+import { BridgeAutomationSection } from '../components/settings/BridgeAutomationSection'
 import { ContextSection, TitlesSection } from '../components/settings/ContextSection'
 import { DataSection, MemorySection, SkillsSection } from '../components/settings/DataSections'
 import { DemoSection } from '../components/settings/DemoSection'
@@ -35,6 +36,10 @@ interface Group {
  * With a bridge connection the provider form must write to the bridge, because a
  * key kept in this page can never reach the process that calls the model.
  */
+function AutomationSurface(): ReactElement {
+  return bridgeConfig() ? <BridgeAutomationSection /> : <AutomationSection />
+}
+
 function ProvidersSurface(): ReactElement {
   return bridgeConfig() ? <BridgeProvidersSection /> : <ProvidersSection />
 }
@@ -70,7 +75,7 @@ const GROUPS: Group[] = [
       { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: ConversationSearchSection },
       { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: SandboxSection },
       { id: 'web-search', label: 'Web search', icon: 'globe', element: WebSearchSection },
-      { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSection },
+      { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSurface },
     ],
   },
   {
