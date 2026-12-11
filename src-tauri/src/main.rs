@@ -54,6 +54,14 @@ fn endpoint_script(base_url: &str, token: &str, launch: &str) -> String {
     )
 }
 
+/// Where the bridge keeps its log: the shell starts the runtime with this as its
+/// data directory, so the shell's own notes have to land in the same folder. They
+/// were written one level up, which is why two of them were invisible in the log we
+/// asked a user for.
+fn bridge_log_dir(app: &AppHandle) -> std::path::PathBuf {
+    data_dir(app).join("bridge-data")
+}
+
 fn data_dir(app: &AppHandle) -> std::path::PathBuf {
     app.path()
         .app_data_dir()
@@ -308,7 +316,7 @@ fn bridge_status(app: AppHandle) -> serde_json::Value {
     // talking to the shell at all, which is the difference between "the window
     // never got the endpoint" and "the window has no shell IPC".
     bridge::note(
-        &data_dir(&app),
+        &bridge_log_dir(&app),
         &format!(
             "page asked for bridge status: running={running} error={}",
             error.as_deref().unwrap_or("none")
@@ -483,27 +491,34 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     // the first render already has a live runtime rather than flashing the demo.
     // The guard borrows from the state, so the state is bound first and both
     // live inside this block; the script it produces is owned.
-    let script = {
+    let endpoint = {
         let shell = app.state::<Shell>();
         let guard = shell.bridge.lock();
         guard.ok().and_then(|guard| {
-            guard
-                .as_ref()
-                .map(|process| endpoint_script(&process.base_url, &process.token, &shell.launch))
+            guard.as_ref().map(|process| {
+                (
+                    endpoint_script(&process.base_url, &process.token, &shell.launch),
+                    process.base_url.clone(),
+                )
+            })
         })
     };
     // Whether the page was handed an endpoint at all is the difference between
     // "the window never learned where the runtime is" and "it knew and could not
-    // reach it", and only the shell knows it.
-    let injected = script.is_some();
-    if let Some(script) = script {
+    // reach it", and only the shell knows it. The address goes in the line too, so
+    // the next question (did the page dial the right port?) is answered as well.
+    let injected = endpoint.as_ref().map(|(_, url)| url.clone());
+    if let Some((script, _)) = endpoint {
         builder = builder.initialization_script(&script);
     }
 
     let window = builder.build()?;
     bridge::note(
-        &directory,
-        &format!("window built: endpoint injected={injected}"),
+        &bridge_log_dir(app),
+        &match &injected {
+            Some(url) => format!("window built: endpoint injected=true ({url})"),
+            None => "window built: endpoint injected=false".to_string(),
+        },
     );
 
     // A window remembered on a display that is no longer attached would open
