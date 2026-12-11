@@ -5,11 +5,12 @@ It is the check to run before believing any panel, wire format or route works,
 because it uses the bridge itself rather than a stand-in.
 
 ```bash
-/tmp/airaenv/bin/python src/bridge/tests/live_bridge.py
+python3 src/bridge/tests/live_bridge.py
 ```
 
-No environment setup is needed: no `PYTHONPATH`, no running sandbox, no provider
-account, no network. It exits 0 when every check passes and 1 with the failing
+Run it with any Python that has `fastapi`, `uvicorn` and `websockets` installed
+(the development box uses a venv at `/tmp/airaenv`). No environment setup is
+needed: no `PYTHONPATH`, no running sandbox, no provider account, no network. It exits 0 when every check passes and 1 with the failing
 check names otherwise. `AIRA_LIVE_KEEP=1` keeps the temporary data directory so
 you can read `bridge.log` and the SQLite store afterwards.
 

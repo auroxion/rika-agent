@@ -310,9 +310,11 @@ release stable, the project still needs:
   workspace isolation, recovery, and interrupted operations.
 - A successful full AppImage build and smoke test on a clean supported Linux
   environment, followed by testing on additional distributions.
-- A contributor-facing test strategy. The current private verification suite
-  lives under the ignored `.work/` directory and is not present in public
-  checkouts.
+- A contributor-facing test strategy for the whole app. The suites that exist are
+  in the tree and runnable: `src/micro/*/tests` (store, provider orchestrator,
+  bot hosts), `src/bridge/tests` (the live bridge harness and the capability
+  probe), and `src/external/desktopbox/tests` (the sandbox, which needs an
+  engine). There is no single command that runs all of them yet.
 
 Chat-app bots run on the same Aira runtime as the desktop window: a Telegram bot
 conversation drives the same router, provider stream, agent loop, tools and
@@ -321,12 +323,14 @@ approvals, and is stored as a normal Aira conversation. See `docs/bots.md`.
 To check the bridge itself rather than a stand-in, run the live harness:
 
 ```bash
-/tmp/airaenv/bin/python src/bridge/tests/live_bridge.py
+python3 src/bridge/tests/live_bridge.py
 ```
 
 It boots the real bridge, serves its REST routes, opens the chat socket and runs
 a turn against a local fake provider, with no environment setup and no network.
-See `docs/bridge-harness.md`.
+It needs a Python that has `fastapi`, `uvicorn` and `websockets` installed; the
+box this was written on uses a venv at `/tmp/airaenv`. See
+`docs/bridge-harness.md`.
 
 Features described above may also be incomplete or backend-dependent; consult
 the issue tracker and release notes before relying on a particular workflow.

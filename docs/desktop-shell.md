@@ -44,6 +44,10 @@ Check the wiring without a toolchain:
 python3 packaging/check_desktop_shell.py
 ```
 
+It needs a built frontend: one of its checks is that the build the shell loads
+exists at `web/dist`, so run `cd web && npm ci && npm run build` first, or that
+check fails with "the frontend build the shell loads exists".
+
 ## Window
 
 - Undecorated window; the web draws its own bar (`TitleBar.tsx`) with

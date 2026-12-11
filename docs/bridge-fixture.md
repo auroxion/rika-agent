@@ -5,8 +5,11 @@ a known token and a seeded store, so a browser harness checks a panel against
 the bridge itself rather than against a hand-written imitation of its API.
 
 ```bash
-/tmp/airaenv/bin/python src/bridge/tests/bridge_fixture.py
+python3 src/bridge/tests/bridge_fixture.py
 ```
+
+Any Python with `fastapi`, `uvicorn` and `websockets` installed will do; the
+development box uses a venv at `/tmp/airaenv`.
 
 It is a long-running process, so start it the way the harness that needs it
 starts anything else: as a child of that harness, or under a supervisor. A bare
