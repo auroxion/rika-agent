@@ -147,7 +147,14 @@ from provider_orchestrator import (
     CATALOG, Capability, GenerationSettings, ModelSpec, ProviderKind, ProviderOrchestrator, ProviderProfile, ProviderRequest, ToolSpec, UsageCertainty,
     client_for_profile, describe_image, generate_image, supports_vision,
 )
-from agent_loop import AgentLoop, StreamRetryPolicy, ToolErrorCode, ToolExecutionError, retained_preview
+from agent_loop import (
+    MIN_TOOL_OUTPUT_CHARS,
+    AgentLoop,
+    StreamRetryPolicy,
+    ToolErrorCode,
+    ToolExecutionError,
+    retained_preview,
+)
 from prompt_kit import (
     PRIORITY_GOAL,
     PRIORITY_MEMORY,
@@ -5300,11 +5307,37 @@ async def get_settings_api() -> dict[str, Any]:
     }
 
 
+def _refuse_budgets_the_loop_cannot_honour(values: dict[str, Any]) -> None:
+    """Reject an agent budget the loop itself would refuse, before it is stored.
+
+    The settings console checks that a budget is a positive whole number, which a
+    value of 10 satisfies, and then the loop refuses to be built with it and every
+    agent turn fails. The bridge builds the loop, so the bridge owns this floor.
+    """
+    budget = values.get("agent.max_tool_output_chars")
+    if budget is None:
+        return
+    if isinstance(budget, int) and not isinstance(budget, bool) and budget < MIN_TOOL_OUTPUT_CHARS:
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": (
+                    "A tool output budget below "
+                    f"{MIN_TOOL_OUTPUT_CHARS} characters is not usable. The shortest useful "
+                    "tool output is longer than that."
+                ),
+                "fields": {"agent.max_tool_output_chars": f"Use at least {MIN_TOOL_OUTPUT_CHARS}."},
+            },
+        )
+
+
 @app.put("/api/settings")
 async def save_settings_api(payload: dict[str, Any]) -> dict[str, Any]:
     values = payload.get("values")
     if not isinstance(values, dict):
         raise HTTPException(400, detail={"code": "validation", "message": "Settings payload requires a values object."})
+    _refuse_budgets_the_loop_cannot_honour(values)
     try:
         return {"settings": [asdict(item) for item in runtime.settings.save(values)]}
     except (AiraError, DesktopStoreError) as error:

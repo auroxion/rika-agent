@@ -38,6 +38,11 @@ OnEvent = Callable[[str, Mapping[str, Any]], None]
 SpillHandler = Callable[[str, str], str | None]
 
 MAX_TOOL_NAME_ARGS_CHARS = 200_000
+
+#: Smallest tool output budget the loop can honour. A caller that offers the
+#: budget as a setting has to refuse anything below this, or the value is saved
+#: and then every run fails when the loop is built.
+MIN_TOOL_OUTPUT_CHARS = 256
 _TRUNCATION_MARKER = "\n…[output truncated]"
 _MESSAGE_ROLES = frozenset({"user", "assistant", "tool"})
 DEFAULT_REPEAT_THRESHOLDS = (3, 5, 8)
@@ -176,8 +181,8 @@ class AgentLoop:
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
-        if max_tool_output_chars < 256:
-            raise ValueError("max_tool_output_chars must be at least 256")
+        if max_tool_output_chars < MIN_TOOL_OUTPUT_CHARS:
+            raise ValueError(f"max_tool_output_chars must be at least {MIN_TOOL_OUTPUT_CHARS}")
         if system is not None and not system.strip():
             raise ValueError("system instructions must be non-empty when provided")
         if max_total_tokens is not None and (
