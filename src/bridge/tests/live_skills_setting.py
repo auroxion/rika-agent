@@ -32,7 +32,7 @@ def _conversation(bridge, title: str) -> str:
     return str(((payload.get("conversation") or {}) if isinstance(payload, dict) else {}).get("id") or "")
 
 
-def _turn(bridge, chat_id: str, text: str) -> list[dict]:
+def _turn(bridge, chat_id: str, text: str, decision: str = "approved") -> list[dict]:
     async def run() -> list[dict]:
         import websockets
 
@@ -52,7 +52,7 @@ def _turn(bridge, chat_id: str, text: str) -> list[dict]:
                     await client.send(json.dumps({
                         "type": "block_answer",
                         "block_id": str(block.get("id") or ""),
-                        "answer": {"decision": "approved"},
+                        "answer": {"decision": decision},
                     }))
                 if frame.get("type") in {"message_complete", "message_failed"}:
                     break
@@ -72,11 +72,11 @@ def _system_prompt(bridge) -> str:
     return ""
 
 
-def _tool_output(bridge, chat_id: str, name: str, arguments: dict) -> str:
+def _tool_output(bridge, chat_id: str, name: str, arguments: dict, decision: str = "approved") -> str:
     bridge_process._ProviderHandler.requests.clear()
     bridge_process._ProviderHandler.tool_call = {"name": name, "arguments": arguments}
     try:
-        frames = _turn(bridge, chat_id, "/agent use your skill tools")
+        frames = _turn(bridge, chat_id, "/agent use your skill tools", decision=decision)
     finally:
         bridge_process._ProviderHandler.tool_call = None
     return " ".join(str(frame.get("output") or "") for frame in frames if frame.get("type") == "tool_result")
@@ -208,6 +208,52 @@ def main() -> int:
             _turn(bridge, chat_id, "skills back on")
             on_prompt = _system_prompt(bridge)
             check("the catalog comes back when skills are switched on", TRIGGER in on_prompt, on_prompt[-600:])
+
+            # A skill proposed from the conversation is saved only when the user agrees,
+            # in one card with two buttons and nothing for them to fill in.
+            proposal = {
+                "trigger": "aaa-chat-save",
+                "name": "Chat Save",
+                "description": "Keeps the workflow the conversation worked through.",
+                "prompt": "Follow the steps the conversation settled on, in order, and say what changed.",
+            }
+            agreed = _tool_output(bridge, chat_id, "skill_save", proposal)
+            status, payload = bridge.get("/api/skills")
+            library = {item.get("id") for item in (payload or {}).get("skills", [])} if isinstance(payload, dict) else set()
+            check("an agreed proposal is saved", "aaa-chat-save" in library, agreed[:300])
+            check(
+                "the save reports the user's agreement rather than assuming it",
+                "agreement" in agreed.lower(),
+                agreed[:300],
+            )
+            status, payload = bridge.get(f"/api/skills/{chat_id}")
+            rows = {item.get("id"): item.get("active") for item in (payload or {}).get("skills", [])} if isinstance(payload, dict) else {}
+            check(
+                "a saved skill is not activated behind the user's back",
+                rows.get("aaa-chat-save") is False,
+                str(rows.get("aaa-chat-save")),
+            )
+            declined = _tool_output(
+                bridge,
+                chat_id,
+                "skill_save",
+                {
+                    "trigger": "aaa-chat-declined",
+                    "name": "Chat Declined",
+                    "description": "Must not be written when the user says no.",
+                    "prompt": "This must never be saved, because the user declined it.",
+                },
+                decision="dismissed",
+            )
+            status, payload = bridge.get("/api/skills")
+            library = {item.get("id") for item in (payload or {}).get("skills", [])} if isinstance(payload, dict) else set()
+            check("a declined proposal writes nothing", "aaa-chat-declined" not in library, declined[:300])
+            check(
+                "declining is reported plainly, not as a failure",
+                "did not save" in declined.lower() and "denied" not in declined.lower() and "error" not in declined.lower(),
+                declined[:300],
+            )
+            bridge.delete("/api/skills/aaa-chat-save")
 
             # Deleting it removes it everywhere too, and leaves the real config
             # directory as it was found: this suite writes into the user's own

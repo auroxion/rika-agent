@@ -7651,9 +7651,11 @@ _AGENT_TOOLS = (
     ToolSpec(
         name="skill_save",
         description=(
-            "Save a reusable skill written from this conversation, so it can be activated in a chat "
-            "later. Use it when the user asks to keep a workflow, checklist or procedure they just "
-            "worked through. Report what you saved; do not claim it is active until they activate it."
+            "Propose saving a reusable skill written from this conversation, so it can be activated in a "
+            "chat later. Use it when the user asks to keep a workflow, checklist or procedure they just "
+            "worked through. They confirm in one click; if they decline, nothing is written and you should "
+            "carry on without mentioning it again. Report what you saved; do not claim it is active until "
+            "they activate it."
         ),
         parameters={
             "type": "object",
@@ -9155,11 +9157,13 @@ def _agent_tool_executor(
         )[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
 
     def handler_skill_save(name: str, args: dict[str, Any]) -> str:
-        """Save a skill the assistant wrote from the conversation, through the reviewed path.
+        """Propose a skill from the conversation, and save it only when the user agrees.
 
-        The library's own save path validates and digest-checks what lands on disk,
-        so a skill written here is the same kind of object as one written in the
-        editor. It is saved, not activated: the user turns it on in the chat.
+        One card, two buttons: the proposal carries the name, the line that says what
+        the skill does, and the trigger to type. Declining is not an error and writes
+        nothing, so a no costs the user a click and nothing else. What gets saved goes
+        through the library's own validated, digest-checked path, so it is the same
+        kind of object as one written in the editor. It is saved, not activated.
         """
         if not _skills_enabled():
             return "skills are switched off in settings, so no skill can be saved."
@@ -9178,10 +9182,33 @@ def _agent_tool_executor(
         try:
             fields = _skill_fields(payload)
         except HTTPException as error:
+            # Validate before asking: the user is never shown a card for something
+            # that could not be saved once they said yes.
             detail = error.detail if isinstance(error.detail, dict) else {}
             problems = detail.get("fields") or {}
             described = "; ".join(f"{key}: {value}" for key, value in problems.items()) or "some fields need attention"
             return f"the skill was not saved ({described})."
+        proposal = {
+            "id": f"skill-save-{uuid4().hex[:8]}",
+            "type": "confirm",
+            "payload": {
+                "prompt": (
+                    f"Save this as a skill? {fields['name']}: {_description_for(fields)} "
+                    f"You would call it with @{trigger}."
+                ),
+                "confirm_label": "Save skill",
+                "cancel_label": "No",
+            },
+        }
+        invalid = _validate_block(proposal)
+        if invalid is not None:
+            return f"the skill proposal could not be shown: {invalid}"
+        try:
+            answer = _wait_for_user_block(proposal)
+        except ToolExecutionError as error:
+            return f"the skill was not saved: {error.message}"
+        if _plan_block_decision(answer) != "approved":
+            return "the user did not save the skill. Nothing was written and nothing changed."
         markdown = _skill_markdown(
             fields["name"], trigger, _description_for(fields), fields["prompt"], fields["format"]
         )
@@ -9190,8 +9217,8 @@ def _agent_tool_executor(
         except (AiraError, DesktopStoreError) as error:
             return f"the skill was not saved: {getattr(error, 'message', str(error))}"
         return (
-            f"saved skill {metadata.skill_id!r} ({fields['name']}). It is in the skill library and listed "
-            "in this chat; the user activates it here before it reaches a message."
+            f"saved skill {metadata.skill_id!r} ({fields['name']}), with the user's agreement. It is in the skill "
+            "library and listed in this chat; they activate it here before it reaches a message."
         )
 
     def handler_scaffold_project(name: str, args: dict[str, Any]) -> str:
