@@ -147,7 +147,6 @@ export function DataSection() {
       useModels.setState({ lists: {} })
       localStorage.removeItem(SETTINGS_STORAGE_KEY)
       localStorage.removeItem('relay.models')
-      localStorage.removeItem('relay.demo')
       await refreshStores()
       window.location.assign('/')
     } catch (error) {

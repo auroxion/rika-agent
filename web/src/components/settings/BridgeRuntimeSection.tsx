@@ -191,7 +191,7 @@ export function BridgeRuntimeSection() {
   if (!config) {
     return (
       <Panel title="Runtime settings" intro="These settings belong to the Aira runtime.">
-        <Notice>Connect this page to a running Aira bridge to change runtime settings. Without one, this tab is showing the offline demo.</Notice>
+        <Notice>Runtime settings belong to the Aira runtime, which is not connected. They cannot be read or changed here until it is.</Notice>
       </Panel>
     )
   }

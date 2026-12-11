@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
+import { bridgeFetch } from '../../lib/bridge/rest'
 import { useBridgeSettings } from '../../lib/bridge/settings'
-import { Notice, Panel, Row } from './controls'
+import { Group, Notice, Panel, Row } from './controls'
 
 /**
  * The sandbox as this runtime actually runs it. The local panel describes a
@@ -14,6 +16,25 @@ export function BridgeSandboxSection() {
   const { values, status, error, save, saving } = useBridgeSettings(['computer.sandbox_image'])
   const image = typeof values['computer.sandbox_image'] === 'string' ? (values['computer.sandbox_image'] as string) : ''
   const [draft, setDraft] = useState<string | null>(null)
+  const [ignored, setIgnored] = useState<Array<{ key: string; reason: string }>>([])
+
+  useEffect(() => {
+    const config = bridgeConfig()
+    if (!config) return
+    void (async () => {
+      try {
+        const body = await bridgeFetch<{ ignored_settings: Array<{ key: string; reason: string }> }>(
+          config,
+          '/api/machine/ignored',
+        )
+        setIgnored(body.ignored_settings ?? [])
+      } catch (failure) {
+        // The panel already says the runtime is not reachable; this list is the
+        // extra detail, not the reason the panel is empty.
+        if (!(failure instanceof ApiError)) setIgnored([])
+      }
+    })()
+  }, [])
 
   useEffect(() => {
     if (status === 'ready' && draft === null) setDraft(image)
@@ -47,6 +68,15 @@ export function BridgeSandboxSection() {
           />
         </div>
       </Row>
+      {ignored.length > 0 && (
+        <Group title="Settings this runtime does not honour">
+          {ignored.map((item) => (
+            <Row key={item.key} title={item.key.split('.').pop()?.replace(/_/g, ' ') ?? item.key} hint={item.reason}>
+              <span className="field-hint mono">{item.key}</span>
+            </Row>
+          ))}
+        </Group>
+      )}
       {error && <Notice tone="warn">{error}</Notice>}
       <Notice>
         Virtual hardware settings such as the KVM mode are ignored: a container runs on the host kernel, so there is no

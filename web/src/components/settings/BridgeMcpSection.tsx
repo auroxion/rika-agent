@@ -99,7 +99,7 @@ export function BridgeMcpSection() {
   if (!config) {
     return (
       <Panel title="MCP servers" intro="Model Context Protocol servers run inside the Aira runtime.">
-        <Notice>Connect this page to a running Aira bridge to manage MCP servers. Without one, this tab is showing the offline demo.</Notice>
+        <Notice>MCP servers are run by the Aira runtime, which is not connected. They cannot be listed or changed here until it is.</Notice>
       </Panel>
     )
   }

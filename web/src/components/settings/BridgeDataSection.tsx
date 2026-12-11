@@ -73,7 +73,7 @@ export function BridgeDataSection() {
   if (!config) {
     return (
       <Panel title="Data control" intro="Backups and exports are written by the Aira runtime.">
-        <Notice>Connect this page to a running Aira bridge to back up or export your data. Without one, this tab is showing the offline demo.</Notice>
+        <Notice>Backups and exports are written by the Aira runtime, which is not connected. Nothing can be backed up or exported here until it is.</Notice>
       </Panel>
     )
   }

@@ -222,7 +222,7 @@ function isChatRole(role: string): boolean {
  * skills, bots, secrets, local data export) stays on the demo client so those
  * pages keep working instead of turning into errors.
  */
-export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): ApiClient {
+export function createBridgeClient(config: BridgeConfig): ApiClient {
   async function conversations(): Promise<BridgeConversation[]> {
     const body = await bridgeFetch<ConversationList>(config, '/api/conversations')
     return body.conversations
@@ -394,6 +394,51 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
   }
 
   return {
+    // Secrets live in the OS keyring, which is where the bridge's own provider
+    // path reads them. They used to be kept in browser storage while the runtime
+    // read the keyring, so a key typed here was never the key a call used.
+    secrets: {
+      put: async (id: string, value: string) => {
+        if (!id || id.length > 120) throw new ApiError('validation', 'The secret name is not valid.')
+        if (!value || value.length > 4096) throw new ApiError('validation', 'The secret value is empty or too long.')
+        await bridgeFetch(config, `/api/secrets/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ value }),
+        })
+      },
+      get: async (id: string) => {
+        const body = await bridgeFetch<{ value: string | null }>(config, `/api/secrets/${encodeURIComponent(id)}`)
+        return body.value ?? null
+      },
+      remove: async (id: string) => {
+        await bridgeFetch(config, `/api/secrets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      },
+      removeWithPrefix: async (prefix: string) => {
+        if (!prefix) return
+        await bridgeFetch(config, `/api/secrets?prefix=${encodeURIComponent(prefix)}`, { method: 'DELETE' })
+      },
+    },
+    data: {
+      exportAll: async () => {
+        const body = await bridgeFetch<{ data: string }>(config, '/api/data/export')
+        return body.data
+      },
+      // Restoring is the recovery workflow, which reads an archive from this
+      // machine and asks for its own confirmation. The bridge answers 501 with
+      // that sentence and the panel shows it rather than pretending to import.
+      importAll: async () => {
+        throw new ApiError(
+          'unsupported',
+          'Aira restores data from a recovery archive on this machine, not from a pasted bundle. Use the recovery import in the desktop app.',
+        )
+      },
+      clearAll: async () => {
+        throw new ApiError(
+          'unsupported',
+          'Aira does not erase its database from this panel. Delete the app data directory to start over.',
+        )
+      },
+    },
     chats: {
       list: async () => (await conversations()).map(toChat),
       create: async (input?: NewChatInput) => {
@@ -664,8 +709,6 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
         return hits
       },
     },
-    secrets: fallback.secrets,
-    data: fallback.data,
   }
 }
 

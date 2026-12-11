@@ -7,7 +7,6 @@ import { useChats } from './chats'
 import { useBlocks } from './blocks'
 import { openChatChannel } from '../bridge/channel'
 import { settingsSnapshot } from './settings'
-import { demoSimulation } from './demo'
 import { reportError, useUi } from './ui'
 
 type Status = 'idle' | 'loading' | 'ready' | 'error' | 'notfound'
@@ -61,7 +60,7 @@ function runtimeOptions(): RuntimeOptions {
 }
 
 function runOptions() {
-  return { simulation: demoSimulation(), runtime: runtimeOptions() }
+  return { runtime: runtimeOptions() }
 }
 
 function buildRuns(messages: Message[], agents: SubAgent[]): Record<string, RunView> {

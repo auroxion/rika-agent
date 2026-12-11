@@ -28,7 +28,6 @@ export interface MachineStatus {
   effective_configuration: {
     memory_mb: number
     cpu_cores: number
-    kvm_mode: string
     internet: boolean
     preview_refresh_ms: number
   }

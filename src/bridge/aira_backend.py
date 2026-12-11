@@ -34,6 +34,7 @@ import tarfile
 import urllib.request
 
 import host_clipboard
+import host_secrets
 import web_search
 import stat
 from pathlib import Path as _BootstrapPath
@@ -4278,6 +4279,97 @@ async def set_host_access_api(chat_id: str, payload: dict[str, Any]) -> dict[str
     else:
         runtime.host_access_consented.discard(chat_id)
     return {"chat_id": chat_id, "host_access_enabled": enabled}
+
+
+@app.put("/api/secrets/{secret_id}")
+async def put_secret_api(secret_id: str, payload: dict[str, Any]) -> dict[str, bool]:
+    """Store one secret in the OS keyring, where the provider path reads it."""
+    value = payload.get("value")
+    if not isinstance(value, str) or not value:
+        raise HTTPException(400, detail={"code": "validation", "message": "A secret needs a value."})
+    try:
+        host_secrets.put(secret_id, value)
+    except host_secrets.SecretStoreError as error:
+        raise HTTPException(503, detail={"code": "storage", "message": str(error)}) from error
+    return {"stored": True}
+
+
+@app.get("/api/secrets/{secret_id}")
+async def get_secret_api(secret_id: str) -> dict[str, str | None]:
+    try:
+        return {"value": host_secrets.get(secret_id)}
+    except host_secrets.SecretStoreError as error:
+        raise HTTPException(503, detail={"code": "storage", "message": str(error)}) from error
+
+
+@app.delete("/api/secrets/{secret_id}")
+async def delete_secret_api(secret_id: str) -> dict[str, bool]:
+    try:
+        host_secrets.clear(secret_id)
+    except host_secrets.SecretStoreError as error:
+        raise HTTPException(503, detail={"code": "storage", "message": str(error)}) from error
+    return {"removed": True}
+
+
+@app.delete("/api/secrets")
+async def delete_secrets_with_prefix_api(prefix: str = "") -> dict[str, int]:
+    if not prefix:
+        raise HTTPException(400, detail={"code": "validation", "message": "Name the secrets to remove with a prefix."})
+    try:
+        return {"removed": host_secrets.clear_prefix(prefix)}
+    except host_secrets.SecretStoreError as error:
+        raise HTTPException(503, detail={"code": "storage", "message": str(error)}) from error
+
+
+@app.get("/api/data/export")
+async def export_data_api() -> dict[str, str]:
+    """The safe export, as the JSON text the Data panel hands to a file."""
+    if runtime.locked:
+        raise HTTPException(409, detail={"code": "locked", "message": "Unlock Aira before exporting its data."})
+    try:
+        snapshot = runtime.store.export_safe_snapshot()
+    except DesktopStoreError as error:
+        raise HTTPException(400, detail={"code": "storage", "message": "Aira could not read its data to export."}) from error
+    return {"data": json.dumps(snapshot, indent=2)}
+
+
+@app.post("/api/data/import")
+async def import_data_api(payload: dict[str, Any]) -> dict[str, Any]:
+    """Importing a JSON bundle is not something this runtime can do.
+
+    Restoring data is the recovery workflow, which works from an archive file on
+    this machine and needs its own confirmation. Saying that here is better than
+    accepting a bundle and dropping it.
+    """
+    raise HTTPException(
+        501,
+        detail={
+            "code": "policy_denied",
+            "message": "Aira restores data from a recovery archive on this machine, not from a pasted bundle. Use the recovery import in the desktop app.",
+        },
+    )
+
+
+@app.post("/api/data/clear")
+async def clear_data_api() -> dict[str, Any]:
+    raise HTTPException(
+        501,
+        detail={
+            "code": "policy_denied",
+            "message": "Aira does not erase its database from this panel. Delete the app's data directory to start over.",
+        },
+    )
+
+
+@app.get("/api/machine/ignored")
+async def ignored_settings_api() -> dict[str, Any]:
+    """Settings the panels still offer that this runtime cannot honour, with the reason.
+
+    machine_status carries the same list, but it is per chat and the settings
+    panel has no chat to ask about. A setting that does nothing says why here
+    rather than being silently ignored.
+    """
+    return {"ignored_settings": runtime._ignored_settings()}
 
 
 @app.get("/api/machine/status/{chat_id}")

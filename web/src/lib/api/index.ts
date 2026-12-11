@@ -1,17 +1,28 @@
 import type { ApiClient } from './client'
-import { createLocalApiClient } from './local/client'
+import { ApiError } from './client'
 import { createBridgeClient } from './http/client'
 import { bridgeConfig } from '../bridge/config'
 
 /**
- * The single place the backend is chosen. With a bridge connection the chat
- * surface talks to the local Aira bridge; without one the demo client runs so
- * the UI stays usable on its own.
+ * The backend is the local Aira bridge and nothing else. This module used to
+ * fall back to a client that simulated the whole runtime in the browser, which
+ * meant a tab with no runtime showed conversations, messages and runs that never
+ * happened. A surface with no runtime now says so instead.
  */
-const local = createLocalApiClient()
 const bridge = bridgeConfig()
 
-export const api: ApiClient = bridge ? createBridgeClient(bridge, local) : local
+function noRuntime(): ApiClient {
+  const fail = (): never => {
+    throw new ApiError(
+      'network',
+      'Aira needs its runtime. Start the desktop app, or open this page from the one that is running.',
+    )
+  }
+  const surface = new Proxy({}, { get: () => fail })
+  return new Proxy({}, { get: () => surface }) as unknown as ApiClient
+}
+
+export const api: ApiClient = bridge ? createBridgeClient(bridge) : noRuntime()
 export { ApiError } from './client'
 export type { ApiClient } from './client'
 export * from './types'

@@ -7,7 +7,6 @@ import { AutomationSection } from '../components/settings/AutomationSection'
 import { BridgeAutomationSection } from '../components/settings/BridgeAutomationSection'
 import { ContextSection, TitlesSection } from '../components/settings/ContextSection'
 import { DataSection, MemorySection, SkillsSection } from '../components/settings/DataSections'
-import { DemoSection } from '../components/settings/DemoSection'
 import { GenerationSection } from '../components/settings/GenerationSection'
 import { McpSection } from '../components/settings/McpSection'
 import { ImageGenerationSection, TranscriptionSection } from '../components/settings/MultimodalSections'
@@ -105,17 +104,6 @@ const GROUPS: Group[] = [
     label: 'Appearance',
     entries: [{ id: 'appearance', label: 'Appearance', icon: 'palette', element: AppearanceSection }],
   },
-  // The demo controls drive the simulated backend the pages fall back to with no
-  // bridge connected. With a bridge they change nothing, so the section is not
-  // offered rather than shown with controls that have no effect.
-  ...(bridgeConfig()
-    ? []
-    : [
-        {
-          label: 'Demo settings',
-          entries: [{ id: 'demo', label: 'Demo settings', icon: 'flask' as const, element: DemoSection }],
-        },
-      ]),
 ]
 
 const ALL = GROUPS.flatMap((g) => g.entries)

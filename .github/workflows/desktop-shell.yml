@@ -108,9 +108,13 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      # The wheels are resolved for the oldest supported interpreter, not for the
-      # runner's, so the package does not depend on the ABI of the build machine.
+      # The launcher runs the host's `python3`, so the wheels have to be built for
+      # that interpreter's ABI: a cp310 extension cannot be imported by 3.12, and
+      # the package ships no interpreter of its own. 3.12 is what Ubuntu 24.04
+      # (the platform the deb declares) and this runner both ship.
       - name: Build the wheelhouse
+        env:
+          AIRA_TARGET_PYTHON: '3.12'
         run: PYTHON=python3 bash packaging/prepare-wheelhouse.sh
 
       - name: Upload the wheelhouse
@@ -226,6 +230,18 @@ jobs:
           test -d /usr/lib/aira-desktop/external/desktopbox
           test -d /usr/lib/aira-desktop/micro
           test ! -e /usr/share/aira-desktop
+          # The bundled site-packages are ABI-tagged, so they only import on the
+          # interpreter minor they were built for. Say that plainly here instead of
+          # letting the app fail with a traceback from pydantic_core.
+          python3 - <<'PY'
+          import pathlib, sys
+          tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+          site = pathlib.Path('/usr/lib/aira-desktop/python')
+          so = [p.name for p in site.rglob('*.so') if 'pydantic_core' in p.name]
+          assert so, 'no pydantic_core extension in the bundle'
+          assert any(tag in name for name in so), f'the bundle is built for {so}, this python is {tag}'
+          print(f'bundled extensions match {tag}')
+          PY
           PYTHONPATH=/usr/lib/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
 
       # The bridge finds its built-in skills at parents[1]/skills from its own

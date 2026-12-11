@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/shell/AppShell'
+import { NoRuntime } from './components/shell/NoRuntime'
+import { bridgeConfig } from './lib/bridge/config'
 import { useSettings } from './lib/store/settings'
 import { useUi } from './lib/store/ui'
 import { ShortcutsSheet } from './components/shell/ShortcutsSheet'
@@ -75,6 +77,9 @@ export function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [navigate, setPalette])
+
+  // Without a runtime there is no app to show: every surface here reads from it.
+  if (!bridgeConfig()) return <NoRuntime />
 
   return (
     <>

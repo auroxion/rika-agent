@@ -157,7 +157,7 @@ export function BridgeMemorySection() {
   if (!config) {
     return (
       <Panel title="Memory" intro="Durable memory belongs to the Aira runtime.">
-        <Notice>Connect this page to a running Aira bridge to read or change memory. Without one, this tab is showing the offline demo.</Notice>
+        <Notice>Memory is kept by the Aira runtime, which is not connected. Nothing can be read or written here until it is.</Notice>
       </Panel>
     )
   }
