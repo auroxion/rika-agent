@@ -12,8 +12,10 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -251,7 +253,29 @@ def _media_call_target(
     return resolve_credential(profile.credential_reference), base_url_for(profile).rstrip("/")
 
 
-def _gemini_text(reply: Mapping[str, Any]) -> str:
+def _openai_text(reply: Mapping[str, Any], profile: ProviderProfile, model_id: str) -> str:
+    choices = reply.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+        message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, Mapping) else None
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text", "")) for part in content if isinstance(part, Mapping) and part.get("type") == "text"
+            ).strip()
+        return ""
+    raise AiraError(
+        ErrorCode.INTERNAL,
+        "The provider answered without any description.",
+        "provider",
+        False,
+        provider_id=profile.provider_id,
+        model_id=model_id,
+    )
+
+
+def _gemini_text(reply: Mapping[str, Any], _profile: ProviderProfile | None = None, _model_id: str = "") -> str:
     """The text of a generateContent reply, which Gemini and Vertex share."""
     candidates = reply.get("candidates")
     if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
@@ -262,14 +286,14 @@ def _gemini_text(reply: Mapping[str, Any]) -> str:
     return ""
 
 
-def _anthropic_text(reply: Mapping[str, Any]) -> str:
+def _anthropic_text(reply: Mapping[str, Any], _profile: ProviderProfile | None = None, _model_id: str = "") -> str:
     blocks = reply.get("content")
     if isinstance(blocks, list):
         return "".join(str(block.get("text", "")) for block in blocks if isinstance(block, Mapping)).strip()
     return ""
 
 
-def _ollama_text(reply: Mapping[str, Any]) -> str:
+def _ollama_text(reply: Mapping[str, Any], _profile: ProviderProfile | None = None, _model_id: str = "") -> str:
     message = reply.get("message") if isinstance(reply.get("message"), Mapping) else {}
     text = message.get("content") if isinstance(message, Mapping) else None
     return str(text or "").strip()
@@ -277,6 +301,97 @@ def _ollama_text(reply: Mapping[str, Any]) -> str:
 
 def _data_url(media_type: str, image: bytes) -> str:
     return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
+
+
+@dataclass(frozen=True)
+class _MediaShape:
+    """What one protocol family needs in order to read a picture or a recording.
+
+    The request body, the path and the reply reader live here as data, so
+    describe_image and describe_audio have one code path and a new shape is an
+    entry in the table rather than a branch in two functions.
+    """
+
+    #: (prompt, media_type, base64 data) -> (path, body) for an attached picture.
+    image: Callable[[str, str, str], tuple[str, dict[str, Any]]] | None
+    #: Same, for a recording. ``None`` means this shape cannot hear audio.
+    audio: Callable[[str, str, str], tuple[str, dict[str, Any]]] | None
+    #: The text of a reply in this shape. Called with the reply, the profile and
+    #: the model, because a reader that finds nothing has to raise with both.
+    read: Callable[..., str]
+
+
+def _openai_part(kind: str) -> Callable[[str, str, str], tuple[str, dict[str, Any]]]:
+    """A chat-completions body that carries media as an inline part."""
+
+    def build(prompt: str, media_type: str, encoded: str) -> tuple[str, dict[str, Any]]:
+        part = (
+            {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{encoded}"}}
+            if kind == "image"
+            else {"type": "input_audio", "input_audio": {"data": encoded, "format": media_type}}
+        )
+        return "/chat/completions", {
+            "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, part]}]
+        }
+
+    return build
+
+
+def _gemini_part(prompt: str, media_type: str, encoded: str) -> tuple[str, dict[str, Any]]:
+    return ":generateContent", {
+        "contents": [
+            {"role": "user", "parts": [{"text": prompt}, {"inline_data": {"mime_type": media_type, "data": encoded}}]}
+        ]
+    }
+
+
+def _anthropic_part(prompt: str, media_type: str, encoded: str) -> tuple[str, dict[str, Any]]:
+    return "/v1/messages", {
+        "max_tokens": 1024,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encoded}},
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+    }
+
+
+def _ollama_part(prompt: str, media_type: str, encoded: str) -> tuple[str, dict[str, Any]]:
+    return "/api/chat", {"messages": [{"role": "user", "content": prompt, "images": [encoded]}], "stream": False}
+
+
+#: One entry per protocol family. A shape that cannot do something says so with
+#: ``None`` instead of being handled by a branch somewhere else.
+_MEDIA_SHAPES: Mapping[ProviderProtocol, _MediaShape] = {
+    ProviderProtocol.OPENAI_CHAT: _MediaShape(
+        image=_openai_part("image"), audio=_openai_part("audio"), read=_openai_text
+    ),
+    ProviderProtocol.AZURE_OPENAI: _MediaShape(
+        image=_openai_part("image"), audio=_openai_part("audio"), read=_openai_text
+    ),
+    ProviderProtocol.CLOUDFLARE_WORKERS: _MediaShape(
+        image=_openai_part("image"), audio=_openai_part("audio"), read=_openai_text
+    ),
+    ProviderProtocol.ANTHROPIC_MESSAGES: _MediaShape(image=_anthropic_part, audio=None, read=_anthropic_text),
+    ProviderProtocol.OLLAMA: _MediaShape(image=_ollama_part, audio=None, read=_ollama_text),
+    ProviderProtocol.GOOGLE_GEMINI: _MediaShape(image=_gemini_part, audio=_gemini_part, read=_gemini_text),
+    ProviderProtocol.GOOGLE_VERTEX: _MediaShape(image=_gemini_part, audio=_gemini_part, read=_gemini_text),
+}
+
+
+def _media_path(profile: ProviderProfile, model_id: str, path: str) -> str:
+    """Where a shape's media request goes, for the two shapes with a path template."""
+    protocol = protocol_for(profile)
+    base = base_url_for(profile).rstrip("/")
+    if path == ":generateContent":
+        if protocol is ProviderProtocol.GOOGLE_VERTEX:
+            return f"{base}/publishers/google/models/{quote(model_id, safe='')}:generateContent"
+        return f"{base}/models/{quote(model_id, safe='')}:generateContent"
+    return f"{base}{path}"
 
 
 def describe_image(
@@ -305,8 +420,8 @@ def describe_image(
             "provider",
             False,
         )
-    protocol = protocol_for(profile)
-    if protocol not in _VISION_PROTOCOLS:
+    shape = _MEDIA_SHAPES.get(protocol_for(profile))
+    if shape is None or shape.image is None:
         raise AiraError(
             ErrorCode.VALIDATION,
             "The selected provider cannot look at images.",
@@ -315,68 +430,11 @@ def describe_image(
             provider_id=profile.provider_id,
             model_id=model_id,
         )
-    credential, base = _media_call_target(profile, resolve_credential)
+    credential, _base = _media_call_target(profile, resolve_credential)
     encoded = base64.b64encode(image).decode("ascii")
-
-    if protocol in {
-        ProviderProtocol.OPENAI_CHAT,
-        ProviderProtocol.AZURE_OPENAI,
-        ProviderProtocol.CLOUDFLARE_WORKERS,
-    }:
-        body = {
-            "model": model_id,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": _data_url(media_type, image)}},
-                    ],
-                }
-            ],
-        }
-        reply = _post(profile, model_id, f"{base}/chat/completions", body, credential, opener, timeout_seconds)
-        return _openai_text(reply, profile, model_id)
-
-    if protocol is ProviderProtocol.OLLAMA:
-        body = {"model": model_id, "messages": [{"role": "user", "content": prompt, "images": [encoded]}], "stream": False}
-        reply = _post(profile, model_id, f"{base}/api/chat", body, credential, opener, timeout_seconds)
-        return _ollama_text(reply)
-
-    if protocol is ProviderProtocol.ANTHROPIC_MESSAGES:
-        body = {
-            "model": model_id,
-            "max_tokens": 1024,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encoded}},
-                        {"type": "text", "text": prompt},
-                    ],
-                }
-            ],
-        }
-        reply = _post(profile, model_id, f"{base}/v1/messages", body, credential, opener, timeout_seconds)
-        return _anthropic_text(reply)
-
-    # Gemini and Vertex share the generateContent shape.
-    body = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": prompt},
-                    {"inline_data": {"mime_type": media_type, "data": encoded}},
-                ],
-            }
-        ]
-    }
-    url = f"{base}/models/{model_id}:generateContent" if protocol is ProviderProtocol.GOOGLE_GEMINI else (
-        f"{base}/publishers/google/models/{model_id}:generateContent"
-    )
-    reply = _post(profile, model_id, url, body, credential, opener, timeout_seconds)
-    return _gemini_text(reply)
+    path, body = shape.image(prompt, media_type, encoded)
+    reply = _post(profile, model_id, _media_path(profile, model_id, path), body, credential, opener, timeout_seconds)
+    return shape.read(reply, profile, model_id)
 
 
 def describe_audio(
@@ -393,14 +451,15 @@ def describe_audio(
     """Ask a model that can hear to write down what a recording says.
 
     A chat request cannot carry a recording, so a voice note would otherwise
-    reach the model as a file name. The recording is sent inline as base64 and
-    only protocols with a documented audio-input shape are accepted; anything
-    else raises with the reason rather than pretending it worked.
+    reach the model as a file name. The OpenAI-compatible shape is sent to the
+    transcription endpoint, which takes the file as it is (Ogg/Opus included),
+    and falls back to the inline audio part only when a gateway answers 404 or
+    405. Every other shape uses the same shared path as images.
     """
     if not audio:
         raise AiraError(ErrorCode.VALIDATION, "There is no recording to transcribe.", "provider", False)
-    protocol = protocol_for(profile)
-    if protocol not in _AUDIO_PROTOCOLS:
+    shape = _MEDIA_SHAPES.get(protocol_for(profile))
+    if shape is None or shape.audio is None:
         raise AiraError(
             ErrorCode.VALIDATION,
             "The selected provider cannot hear audio.",
@@ -409,15 +468,12 @@ def describe_audio(
             provider_id=profile.provider_id,
             model_id=model_id,
         )
+    protocol = protocol_for(profile)
     credential, base = _media_call_target(profile, resolve_credential)
+    media = (media_type or "").lower()
     encoded = base64.b64encode(audio).decode("ascii")
 
-    if protocol in {ProviderProtocol.OPENAI_CHAT, ProviderProtocol.AZURE_OPENAI}:
-        # The transcription endpoint takes the file as it is, so an Ogg/Opus voice
-        # note goes straight in. The inline chat part only understands wav and mp3,
-        # so it is kept as a fallback for gateways that do not implement the
-        # upload endpoint, not as the first choice.
-        media = (media_type or "").lower()
+    if protocol in {ProviderProtocol.OPENAI_CHAT, ProviderProtocol.AZURE_OPENAI, ProviderProtocol.CLOUDFLARE_WORKERS}:
         filename = _OPENAI_TRANSCRIPTION_TYPES.get(media)
         tried: list[str] = []
         if filename is not None and len(audio) <= _OPENAI_TRANSCRIPTION_MAX_BYTES:
@@ -447,8 +503,7 @@ def describe_audio(
             except AiraError as error:
                 # A gateway without the upload endpoint answers 404/405; that is the
                 # one case worth a second route. A refused file or a bad key is not.
-                status = getattr(error, "http_status", None)
-                if status not in {404, 405}:
+                if getattr(error, "http_status", None) not in {404, 405}:
                     raise AiraError(
                         error.code,
                         f"Transcription failed on the transcription endpoint: {error.message}",
@@ -461,36 +516,19 @@ def describe_audio(
         if audio_format is None:
             raise AiraError(
                 ErrorCode.VALIDATION,
-                (
-                    "This provider cannot take this recording: "
-                    + ("the transcription endpoint refused it" if tried else "the format is not one it accepts")
-                    + ", and the inline audio path only accepts wav or mp3."
-                ),
+                "This provider cannot take this recording: "
+                + ("the transcription endpoint refused it" if tried else "the format is not one it accepts")
+                + ", and the inline audio path only accepts wav or mp3.",
                 "provider",
                 False,
                 provider_id=profile.provider_id,
                 model_id=model_id,
             )
-        tried.append("the inline audio path")
-        body = {
-            "model": model_id,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "input_audio",
-                            "input_audio": {"data": encoded, "format": audio_format},
-                        },
-                    ],
-                }
-            ],
-        }
-        reply = _post(profile, model_id, f"{base}/chat/completions", body, credential, opener, timeout_seconds)
-        return _openai_text(reply, profile, model_id)
+        path, body = shape.audio(prompt, audio_format, encoded)
+        reply = _post(profile, model_id, _media_path(profile, model_id, path), body, credential, opener, timeout_seconds)
+        return shape.read(reply, profile, model_id)
 
-    if (media_type or "").lower() not in _GEMINI_AUDIO_TYPES:
+    if media not in _GEMINI_AUDIO_TYPES:
         raise AiraError(
             ErrorCode.VALIDATION,
             f"{media_type or 'That recording'} is not an audio format this provider accepts.",
@@ -499,22 +537,10 @@ def describe_audio(
             provider_id=profile.provider_id,
             model_id=model_id,
         )
-    body = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": prompt},
-                    {"inline_data": {"mime_type": media_type, "data": encoded}},
-                ],
-            }
-        ]
-    }
-    url = f"{base}/models/{model_id}:generateContent" if protocol is ProviderProtocol.GOOGLE_GEMINI else (
-        f"{base}/publishers/google/models/{model_id}:generateContent"
-    )
-    reply = _post(profile, model_id, url, body, credential, opener, timeout_seconds)
-    return _gemini_text(reply)
+    path, body = shape.audio(prompt, media, encoded)
+    reply = _post(profile, model_id, _media_path(profile, model_id, path), body, credential, opener, timeout_seconds)
+    return shape.read(reply, profile, model_id)
+
 
 
 def generate_image(
@@ -599,23 +625,3 @@ def generate_image(
     return images
 
 
-def _openai_text(reply: Mapping[str, Any], profile: ProviderProfile, model_id: str) -> str:
-    choices = reply.get("choices")
-    if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
-        message = choices[0].get("message")
-        content = message.get("content") if isinstance(message, Mapping) else None
-        if isinstance(content, str):
-            return content.strip()
-        if isinstance(content, list):
-            return "".join(
-                str(part.get("text", "")) for part in content if isinstance(part, Mapping) and part.get("type") == "text"
-            ).strip()
-        return ""
-    raise AiraError(
-        ErrorCode.INTERNAL,
-        "The provider answered without any description.",
-        "provider",
-        False,
-        provider_id=profile.provider_id,
-        model_id=model_id,
-    )
