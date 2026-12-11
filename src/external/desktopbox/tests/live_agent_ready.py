@@ -46,7 +46,7 @@ DESKTOPD_IN_IMAGE = "/opt/aira/desktopd.py"
 
 PAGE = """<!doctype html><html><head><title>agent ready</title></head>
 <body><h1 id="marker">hello from the sandbox page</h1>
-<p>second line</p></body></html>
+<p>second line</p><input id="box" autocomplete="off"></body></html>
 """
 
 failures: list[str] = []
@@ -143,6 +143,12 @@ try:
     })
     check("CDP clicks by element", clicked.get("result", {}).get("value") == "H1:marker",
           str(clicked.get("result", {}))[:80])
+    # Input has to reach the desktop the screenshots come from. The typing goes
+    # through the control channel; the page reports what it received.
+    evaluate(client, "document.getElementById('box').focus()")
+    client.type_text("agent123")
+    typed = evaluate(client, "document.getElementById('box').value")
+    check("the channel types into the desktop", typed == "agent123", f"box={typed!r}")
     url = evaluate(client, "location.href")
     check("CDP reports the address", url.endswith("/home/agent/page.html"), url)
 finally:

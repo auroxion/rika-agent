@@ -8335,52 +8335,44 @@ def _agent_tool_executor(
             return f"browser: {error}"
 
     def handler_gui_click_gui_type_gui_scroll_gui_observe(name: str, args: dict[str, Any]) -> str:
+        """Pointer and keyboard input, through the desktop's own control channel.
+
+        This used to shell out with a hardcoded ``DISPLAY=:0`` (the desktop runs
+        on ``:99``) and end every command with ``|| echo "... fallback"``, so a
+        click that moved nothing still returned a line that read like success.
+        The channel drives the same X display the screenshots come from, and a
+        failure now surfaces as a failure.
+        """
         if chat_id is not None:
             runtime.begin_gui_activity(chat_id)
         try:
+            if machine_id is None:
+                return f"{name} failed: this chat has no sandbox machine"
+            client = manager.get(machine_id).machine.client()
             if name == "gui_click":
                 x = int(args.get("x", 0))
                 y = int(args.get("y", 0))
-                btn = str(args.get("button") or "left")
                 if not (0 <= x <= 3840 and 0 <= y <= 2160):
                     return "gui_click coordinates out of range"
-                btn_num = {"left": 1, "middle": 2, "right": 3}.get(btn, 1)
-                cmd = (
-                    f'DISPLAY=:0 python3 -c "import pyautogui; pyautogui.click({x},{y},button=\'{btn}\')" 2>&1'
-                    f' || DISPLAY=:0 xdotool mousemove {x} {y} click {btn_num} 2>&1'
-                    ' || echo "gui_click fallback"'
-                )
-                res = manager.exec(machine_id, ["bash", "-lc", cmd], timeout_seconds=_timeout(name))
-                out = (res.stdout or res.stderr or "").strip()[:500]
+                button = {"left": 1, "middle": 2, "right": 3}.get(str(args.get("button") or "left"), 1)
+                clicks = max(1, min(3, int(args.get("clicks") or 1)))
+                client.click(x, y, button=button, clicks=clicks)
+                out = f"clicked {x},{y}"
             elif name == "gui_type":
-                txt = str(args.get("text") or "")[:2000]
-                enter = bool(args.get("enter"))
-                b64 = base64.b64encode(txt.encode("utf-8", errors="ignore")).decode("ascii")
-                press = "; import pyautogui as p; p.press('enter')" if enter else ""
-                cmd = (
-                    'DISPLAY=:0 python3 -c "import base64,sys; t=base64.b64decode(sys.argv[1]).decode();'
-                    f' import pyautogui as p; p.typewrite(t){press}" {shlex.quote(b64)}'
-                    ' 2>&1 || echo "gui_type fallback"'
-                )
-                res = manager.exec(machine_id, ["bash", "-lc", cmd], timeout_seconds=_timeout(name))
-                out = (res.stdout or res.stderr or "").strip()[:500]
+                text = str(args.get("text") or "")[:2000]
+                client.type_text(text)
+                if args.get("enter"):
+                    client.key("Return")
+                out = f"typed {len(text)} characters"
             elif name == "gui_scroll":
                 dx = int(args.get("dx") or 0)
                 dy = int(args.get("dy") or 0)
                 if not (-3000 <= dx <= 3000 and -3000 <= dy <= 3000):
                     return "gui_scroll amount out of range"
-                if dy != 0:
-                    clicks = max(1, min(50, abs(dy) // 120))
-                    btn = "4" if dy < 0 else "5"
-                    cmd = (
-                        f'DISPLAY=:0 xdotool click --repeat {clicks} {btn} 2>&1'
-                        f' || DISPLAY=:0 python3 -c "import pyautogui; pyautogui.scroll({dy})" 2>&1'
-                        ' || echo "scroll fallback"'
-                    )
-                else:
-                    cmd = 'DISPLAY=:0 xdotool click --repeat 1 6 2>&1 || echo "scroll"'
-                res = manager.exec(machine_id, ["bash", "-lc", cmd], timeout_seconds=_timeout(name))
-                out = (res.stdout or res.stderr or "").strip()[:500]
+                steps = max(1, min(50, abs(dy) // 120)) if dy else 1
+                client.scroll(int(args.get("x") or 0), int(args.get("y") or 0),
+                              steps if dy >= 0 else -steps)
+                out = f"scrolled {dy}"
             else:
                 out = ""
             shot = vm.capture_screen()
