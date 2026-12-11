@@ -39,10 +39,11 @@ runtime and the websocket protocol.
 ## Why the bridge could not boot before
 
 The bridge imports its contract packages (`background_worker`, `activity_journal`,
-`desktop_store`, and the rest) from `src/micro/<name>/src`. A bridge started from
-a harness, a test or `python src/bridge/aira_backend.py` had no `PYTHONPATH`
-that covered them and died on the first import with
-`ModuleNotFoundError: No module named 'background_worker'`.
+`desktop_store`, and the rest) from `src/micro/<name>/src`. The launcher,
+`aira.py`, builds `PYTHONPATH` for the bridge it spawns (`build_python_path`),
+but the bridge started any other way (a harness, a test,
+`python src/bridge/aira_backend.py`) had no way to find them and died on the
+first import with `ModuleNotFoundError: No module named 'background_worker'`.
 
 `aira_backend.py` now bootstraps those paths itself
 (`_bootstrap_contract_packages`) for both the source layout
