@@ -78,6 +78,10 @@ class _ProviderHandler(BaseHTTPRequestHandler):
     status = 200
     #: Seconds to hold each answer, so a suite can catch work in flight.
     delay = 0.0
+    #: One tool call to emit before answering, as {"name": ..., "arguments": {...}}.
+    #: A suite that needs the agent loop to run a real tool sets this, and the
+    #: follow-up request that carries the tool result gets the plain answer.
+    tool_call: dict | None = None
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -86,8 +90,35 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             _ProviderHandler.requests.append(json.loads(raw))
         except ValueError:
             _ProviderHandler.requests.append({})
+        body = _ProviderHandler.requests[-1] if _ProviderHandler.requests else {}
+        wants_tool = (
+            _ProviderHandler.tool_call is not None
+            and isinstance(body, dict)
+            and bool(body.get("tools"))
+            and not any(
+                isinstance(message, dict) and message.get("role") == "tool"
+                for message in (body.get("messages") or [])
+            )
+        )
         if _ProviderHandler.delay:
             time.sleep(_ProviderHandler.delay)
+        if wants_tool:
+            call = _ProviderHandler.tool_call or {}
+            arguments = json.dumps(call.get("arguments") or {})
+            chunks = [
+                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_live_1",'
+                '"type":"function","function":{%s,"arguments":%s}}]}}]}\n\n'
+                % (json.dumps({"name": str(call.get("name") or "")}), json.dumps(arguments)),
+                'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+                "data: [DONE]\n\n",
+            ]
+            encoded = "".join(chunks).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+            return
         if _ProviderHandler.status != 200:
             body = json.dumps({"error": {"message": "the fake provider refused this request"}}).encode()
             self.send_response(_ProviderHandler.status)
@@ -234,7 +265,13 @@ def _wait_for_bridge(base_url: str, token_path: Path, deadline: float) -> str:
 
 
 @contextlib.contextmanager
-def boot(prefix: str = "aira-live-", answer: str = ANSWER, provider_status: int = 200, provider_delay: float = 0.0):
+def boot(
+    prefix: str = "aira-live-",
+    answer: str = ANSWER,
+    provider_status: int = 200,
+    provider_delay: float = 0.0,
+    tool_call: dict | None = None,
+):
     """Start the bridge on a free port with its own data directory.
 
     Raises RuntimeError when it cannot be started here, which a suite turns into
@@ -256,6 +293,7 @@ def boot(prefix: str = "aira-live-", answer: str = ANSWER, provider_status: int 
         _ProviderHandler.answer = answer
         _ProviderHandler.status = provider_status
         _ProviderHandler.delay = provider_delay
+        _ProviderHandler.tool_call = tool_call
         _ProviderHandler.requests = []
         try:
             provider_server = ThreadingHTTPServer(("127.0.0.1", 0), _ProviderHandler)

@@ -13,7 +13,10 @@ back through the same API.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +25,56 @@ from bridge_process import Checks, boot, skip  # noqa: E402
 
 PATH = "/profile/preferences/tea.md"
 SCOPE = "profile"
+PROPOSED_PATH = "/profile/preferences/brew.md"
+TOOL_CALL = {
+    "name": "memory_save",
+    "arguments": {
+        "path": PROPOSED_PATH,
+        "scope": SCOPE,
+        "kind": "note",
+        "content": "Brews loose leaf tea at 80 degrees.",
+    },
+}
+
+
+def agent_run(bridge, chat_id: str, text: str, on_block=None) -> list[dict]:
+    """One agentic run over the socket, answering a confirm block as it arrives.
+
+    The person's side of a memory consent card is a `block_answer` frame, so the
+    suite answers exactly the way a window does instead of approving over REST.
+    """
+    import websockets
+
+    async def run() -> list[dict]:
+        frames: list[dict] = []
+        async with websockets.connect(f"ws://127.0.0.1:{bridge.port}/ws", open_timeout=20) as client:
+            await client.send(json.dumps({"type": "authenticate", "token": bridge.token}))
+            await client.send(json.dumps({"type": "message", "text": text, "chat_id": chat_id}))
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                try:
+                    frame = json.loads(await asyncio.wait_for(client.recv(), timeout=5))
+                except asyncio.TimeoutError:
+                    continue
+                frames.append(frame)
+                if frame.get("type") == "block" and on_block is not None:
+                    answer = on_block(frame)
+                    if answer is not None:
+                        block_id = str((frame.get("block") or {}).get("id") or "")
+                        await client.send(
+                            json.dumps({"type": "block_answer", "block_id": block_id, "answer": answer})
+                        )
+                if frame.get("type") == "message" and frame.get("final"):
+                    break
+                # An agent run ends at agent_finished; an error ends it too. Without
+                # these the loop would wait out its whole deadline on a failed run.
+                if frame.get("type") in {"agent_finished", "message_failed", "error"}:
+                    if frame.get("type") == "agent_finished":
+                        continue
+                    break
+            return frames
+
+    return asyncio.run(run())
 
 
 def flatten(entries: object) -> list[dict]:
@@ -38,7 +91,7 @@ def flatten(entries: object) -> list[dict]:
 def main() -> int:
     check = Checks()
     try:
-        with boot(prefix="aira-live-memory-") as bridge:
+        with boot(prefix="aira-live-memory-", tool_call=TOOL_CALL) as bridge:
             # --- the preference gate: writes are opt-in, so the panel cannot
             # capture memory behind a person's back on a fresh install.
             status, payload = bridge.post(
@@ -166,6 +219,66 @@ def main() -> int:
             check("approving an unknown node is a 404", status == 404, f"{status} {payload}"[:200])
             status, payload = bridge.get("/api/memory/node-that-does-not-exist/history")
             check("the history of an unknown node is a 404", status == 404, f"{status} {payload}"[:200])
+
+            # --- the model proposes, the person approves. This is the path the
+            # panel's approve button exists for, and the only one where a node
+            # starts unapproved.
+            status, payload = bridge.post("/api/conversations", {"title": "New chat"})
+            chat_id = str(((payload.get("conversation") or {}) if isinstance(payload, dict) else {}).get("id") or "")
+            check("a conversation exists for the agent run", bool(chat_id), f"{status} {payload}"[:200])
+
+            seen: dict[str, object] = {}
+
+            def on_block(frame: dict) -> dict | None:
+                block = frame.get("block") or {}
+                block_id = str(block.get("id") or "")
+                if not block_id.startswith("memory-consent-"):
+                    return None
+                status, payload = bridge.get(f"/api/memory?q={PROPOSED_PATH.rsplit('/', 1)[-1].split('.')[0]}")
+                results = payload.get("results", []) if isinstance(payload, dict) else []
+                node = next(
+                    (item for item in results if str(item.get("path") or "") == PROPOSED_PATH),
+                    {},
+                )
+                seen["proposed_state"] = str(node.get("consent_state") or "")
+                seen["proposed_id"] = str(node.get("node_id") or "")
+                seen["prompt"] = str(((block.get("payload") or {}) if isinstance(block.get("payload"), dict) else {}).get("prompt") or "")
+                return {"decision": "approved"}
+
+            frames = agent_run(bridge, chat_id, "/agent remember how I brew tea", on_block=on_block)
+            kinds = [str(frame.get("type")) for frame in frames]
+            tool_calls = [frame for frame in frames if frame.get("type") == "tool_call"]
+            check(
+                "the agent loop ran the memory tool the model asked for",
+                any(str(call.get("name")) == "memory_save" for call in tool_calls),
+                str(tool_calls)[:300],
+            )
+            check(
+                "the person was asked before the memory was saved",
+                "memory-consent-" in str(seen.get("prompt") or ""),
+                str(seen.get("prompt"))[:200],
+            )
+            check(
+                "a model-proposed node waits unapproved",
+                str(seen.get("proposed_state") or "") == "proposed",
+                str(seen.get("proposed_state")),
+            )
+            status, payload = bridge.get(f"/api/memory?q=brew")
+            results = payload.get("results", []) if isinstance(payload, dict) else []
+            approved_node = next(
+                (item for item in results if str(item.get("path") or "") == PROPOSED_PATH),
+                {},
+            )
+            check(
+                "answering the card approves the node it proposed",
+                str(approved_node.get("consent_state") or "") == "approved",
+                f"{str(approved_node)[:300]} frames={kinds[-6:]}",
+            )
+            check(
+                "the tool result came back to the run",
+                any(frame.get("type") == "tool_result" for frame in frames),
+                str(kinds[-8:]),
+            )
 
             # --- and the gate closes again
             bridge.put("/api/settings", {"values": {"memory.write_enabled": False}})
