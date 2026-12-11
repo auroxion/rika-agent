@@ -244,6 +244,37 @@ def _post_multipart(
     return decoded if isinstance(decoded, dict) else {}
 
 
+def _media_call_target(
+    profile: ProviderProfile, resolve_credential: CredentialResolver
+) -> tuple[str, str]:
+    """The credential and base URL every media call needs, resolved once."""
+    return resolve_credential(profile.credential_reference), base_url_for(profile).rstrip("/")
+
+
+def _gemini_text(reply: Mapping[str, Any]) -> str:
+    """The text of a generateContent reply, which Gemini and Vertex share."""
+    candidates = reply.get("candidates")
+    if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
+        content = candidates[0].get("content")
+        parts = content.get("parts") if isinstance(content, Mapping) else None
+        if isinstance(parts, list):
+            return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping)).strip()
+    return ""
+
+
+def _anthropic_text(reply: Mapping[str, Any]) -> str:
+    blocks = reply.get("content")
+    if isinstance(blocks, list):
+        return "".join(str(block.get("text", "")) for block in blocks if isinstance(block, Mapping)).strip()
+    return ""
+
+
+def _ollama_text(reply: Mapping[str, Any]) -> str:
+    message = reply.get("message") if isinstance(reply.get("message"), Mapping) else {}
+    text = message.get("content") if isinstance(message, Mapping) else None
+    return str(text or "").strip()
+
+
 def _data_url(media_type: str, image: bytes) -> str:
     return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
 
@@ -284,8 +315,7 @@ def describe_image(
             provider_id=profile.provider_id,
             model_id=model_id,
         )
-    credential = resolve_credential(profile.credential_reference)
-    base = base_url_for(profile).rstrip("/")
+    credential, base = _media_call_target(profile, resolve_credential)
     encoded = base64.b64encode(image).decode("ascii")
 
     if protocol in {
@@ -311,9 +341,7 @@ def describe_image(
     if protocol is ProviderProtocol.OLLAMA:
         body = {"model": model_id, "messages": [{"role": "user", "content": prompt, "images": [encoded]}], "stream": False}
         reply = _post(profile, model_id, f"{base}/api/chat", body, credential, opener, timeout_seconds)
-        message = reply.get("message") if isinstance(reply.get("message"), Mapping) else {}
-        text = message.get("content") if isinstance(message, Mapping) else None
-        return str(text or "").strip()
+        return _ollama_text(reply)
 
     if protocol is ProviderProtocol.ANTHROPIC_MESSAGES:
         body = {
@@ -330,10 +358,7 @@ def describe_image(
             ],
         }
         reply = _post(profile, model_id, f"{base}/v1/messages", body, credential, opener, timeout_seconds)
-        blocks = reply.get("content")
-        if isinstance(blocks, list):
-            return "".join(str(block.get("text", "")) for block in blocks if isinstance(block, Mapping)).strip()
-        return ""
+        return _anthropic_text(reply)
 
     # Gemini and Vertex share the generateContent shape.
     body = {
@@ -351,13 +376,7 @@ def describe_image(
         f"{base}/publishers/google/models/{model_id}:generateContent"
     )
     reply = _post(profile, model_id, url, body, credential, opener, timeout_seconds)
-    candidates = reply.get("candidates")
-    if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
-        content = candidates[0].get("content")
-        parts = content.get("parts") if isinstance(content, Mapping) else None
-        if isinstance(parts, list):
-            return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping)).strip()
-    return ""
+    return _gemini_text(reply)
 
 
 def describe_audio(
@@ -390,8 +409,7 @@ def describe_audio(
             provider_id=profile.provider_id,
             model_id=model_id,
         )
-    credential = resolve_credential(profile.credential_reference)
-    base = base_url_for(profile).rstrip("/")
+    credential, base = _media_call_target(profile, resolve_credential)
     encoded = base64.b64encode(audio).decode("ascii")
 
     if protocol in {ProviderProtocol.OPENAI_CHAT, ProviderProtocol.AZURE_OPENAI}:
@@ -496,13 +514,7 @@ def describe_audio(
         f"{base}/publishers/google/models/{model_id}:generateContent"
     )
     reply = _post(profile, model_id, url, body, credential, opener, timeout_seconds)
-    candidates = reply.get("candidates")
-    if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
-        content = candidates[0].get("content")
-        parts = content.get("parts") if isinstance(content, Mapping) else None
-        if isinstance(parts, list):
-            return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping)).strip()
-    return ""
+    return _gemini_text(reply)
 
 
 def generate_image(

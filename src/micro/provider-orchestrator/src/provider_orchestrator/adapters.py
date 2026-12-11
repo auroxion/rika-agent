@@ -296,6 +296,59 @@ class _HTTPClient:
             if isinstance(decoded, Mapping):
                 yield dict(decoded)
 
+    def _post(self, url: str, payload: Mapping[str, Any], headers: Mapping[str, str]) -> Request:
+        """One JSON POST request, built the same way by every shape."""
+        return Request(
+            url,
+            data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            headers=dict(headers),
+            method="POST",
+        )
+
+    def _stream(
+        self,
+        profile: ProviderProfile,
+        model_id: str,
+        url: str,
+        payload: Mapping[str, Any],
+        headers: Mapping[str, str],
+        decode: Callable[[Mapping[str, Any]], Iterator[ProviderChunk]],
+        *,
+        reader: Callable[[Any], Iterator[dict[str, Any]]] | None = None,
+        empty_stream_fallback: Callable[[], Iterator[ProviderChunk]] | None = None,
+    ) -> Iterator[ProviderChunk]:
+        """The one streaming walk every shape shares.
+
+        A shape supplies what genuinely differs: the payload it builds, the
+        headers it needs, the reader that turns the response body into frames
+        (SSE by default, newline-delimited JSON for Ollama), and a decoder that
+        turns one frame into chunks. Everything else - building the request,
+        opening it, classifying failures, noticing the end of the stream and
+        stopping at the first finished chunk - happens here once.
+        """
+        request = self._post(url, payload, headers)
+        read_frames = reader or self._sse_lines
+        with self._open(request, profile, model_id) as response:
+            first = True
+            for frame in read_frames(response):
+                if frame.get("_done"):
+                    # Some networks and gateways drop a chunked stream before the
+                    # first frame. A shape that can answer without streaming gets
+                    # the chance to; the rest simply finish.
+                    if first and empty_stream_fallback is not None:
+                        yield from empty_stream_fallback()
+                    else:
+                        yield ProviderChunk("", finished=True)
+                    return
+                first = False
+                for chunk in decode(frame):
+                    yield chunk
+                    if chunk.finished:
+                        return
+
+    def _health(self, profile: ProviderProfile, url: str, headers: Mapping[str, str]) -> bool:
+        return self._health_request(url, headers, self._opener, self._timeout_seconds)
+
     @staticmethod
     def _health_request(url: str, headers: Mapping[str, str], opener: UrlOpener, timeout_seconds: float) -> bool:
         request = Request(url, headers=dict(headers), method="GET")
@@ -316,61 +369,57 @@ class OpenAICompatibleClient(_HTTPClient):
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
-        url_request = Request(f"{self._base_url(profile)}/chat/completions", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         pending: dict[int, dict[str, str]] = {}
-        emitted = 0
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                emitted += 1
-                if emitted == 1 and frame.get("_done"):
-                    # Empty SSE body: some networks and gateways silently drop
-                    # chunked streams. Fall back to one non-streaming request
-                    # and synthesize the same chunk sequence.
-                    yield from self._non_streaming_round(profile, model_id, request, credential)
-                    return
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                usage = self._usage(frame.get("usage"), input_keys=("prompt_tokens",), output_keys=("completion_tokens",))
-                choice = (frame.get("choices") or [{}])[0]
-                if not isinstance(choice, Mapping):
+        return self._stream(
+            profile,
+            model_id,
+            f"{self._base_url(profile)}/chat/completions",
+            payload,
+            headers,
+            lambda frame: self._decode(frame, pending),
+            empty_stream_fallback=lambda: self._non_streaming_round(profile, model_id, request, credential),
+        )
+
+    def _decode(self, frame: Mapping[str, Any], pending: dict[int, dict[str, str]]) -> Iterator[ProviderChunk]:
+        usage = self._usage(frame.get("usage"), input_keys=("prompt_tokens",), output_keys=("completion_tokens",))
+        choice = (frame.get("choices") or [{}])[0]
+        if not isinstance(choice, Mapping):
+            return
+        delta = choice.get("delta") or {}
+        content = delta.get("content", "") if isinstance(delta, Mapping) else ""
+        fragments = delta.get("tool_calls") if isinstance(delta, Mapping) else None
+        if isinstance(fragments, list):
+            for fragment in fragments:
+                if not isinstance(fragment, Mapping):
                     continue
-                delta = choice.get("delta") or {}
-                content = delta.get("content", "") if isinstance(delta, Mapping) else ""
-                fragments = delta.get("tool_calls") if isinstance(delta, Mapping) else None
-                if isinstance(fragments, list):
-                    for fragment in fragments:
-                        if not isinstance(fragment, Mapping):
-                            continue
-                        index = int(fragment.get("index", 0))
-                        slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                        if isinstance(fragment.get("id"), str):
-                            slot["id"] += fragment["id"]
-                        function = fragment.get("function")
-                        if isinstance(function, Mapping):
-                            if isinstance(function.get("name"), str):
-                                slot["name"] += function["name"]
-                            if isinstance(function.get("arguments"), str):
-                                slot["arguments"] += function["arguments"]
-                finished = choice.get("finish_reason") is not None
-                if finished and pending:
-                    calls = tuple(
-                        ToolCall(call_id=slot["id"] or f"call_{index}", name=slot["name"], arguments=slot["arguments"] or "{}")
-                        for index, slot in sorted(pending.items())
-                    )
-                    pending = {}
-                    yield ProviderChunk(content if isinstance(content, str) else "", finished=finished, usage=usage, tool_calls=calls)
-                    return
-                if isinstance(content, str) and (content or finished or usage is not None):
-                    yield ProviderChunk(content, finished=finished, usage=usage)
+                index = int(fragment.get("index", 0))
+                slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                if isinstance(fragment.get("id"), str):
+                    slot["id"] += fragment["id"]
+                function = fragment.get("function")
+                if isinstance(function, Mapping):
+                    if isinstance(function.get("name"), str):
+                        slot["name"] += function["name"]
+                    if isinstance(function.get("arguments"), str):
+                        slot["arguments"] += function["arguments"]
+        finished = choice.get("finish_reason") is not None
+        if finished and pending:
+            calls = tuple(
+                ToolCall(call_id=slot["id"] or f"call_{index}", name=slot["name"], arguments=slot["arguments"] or "{}")
+                for index, slot in sorted(pending.items())
+            )
+            pending.clear()
+            yield ProviderChunk(content if isinstance(content, str) else "", finished=finished, usage=usage, tool_calls=calls)
+            return
+        if isinstance(content, str) and (content or finished or usage is not None):
+            yield ProviderChunk(content, finished=finished, usage=usage)
 
     def _non_streaming_round(self, profile: ProviderProfile, model_id: str, request: ProviderRequest, credential: str) -> Iterator[ProviderChunk]:
         payload = _sampling(self._body(profile, {"model": model_id, "messages": _openai_messages(request), "stream": False}), request)
         if request.tools:
             payload["tools"] = _tool_definitions(request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "application/json", "Idempotency-Key": request.idempotency_key})
-        url_request = Request(f"{self._base_url(profile)}/chat/completions", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
+        with self._open(self._post(f"{self._base_url(profile)}/chat/completions", payload, headers), profile, model_id) as response:
             body = json.loads(response.read().decode("utf-8"))
         choice = (body.get("choices") or [{}])[0]
         if not isinstance(choice, Mapping):
@@ -398,7 +447,7 @@ class OpenAICompatibleClient(_HTTPClient):
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
-        return self._health_request(f"{self._base_url(profile)}/models", self._headers(profile, {"Authorization": f"Bearer {credential}", "Accept": "application/json"}), self._opener, self._timeout_seconds)
+        return self._health(profile, f"{self._base_url(profile)}/models", self._headers(profile, {"Authorization": f"Bearer {credential}", "Accept": "application/json"}))
 
 
 class OpenAIResponsesClient(_HTTPClient):
@@ -416,24 +465,28 @@ class OpenAIResponsesClient(_HTTPClient):
         if request.system:
             payload["instructions"] = request.system
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
-        url_request = Request(f"{self._base_url(profile)}/responses", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                event_type = frame.get("type")
-                if event_type == "response.output_text.delta":
-                    delta = frame.get("delta")
-                    if isinstance(delta, str) and delta:
-                        yield ProviderChunk(delta)
-                elif event_type in {"response.completed", "response.failed", "response.incomplete"}:
-                    response_data = frame.get("response") if isinstance(frame.get("response"), Mapping) else {}
-                    usage = self._usage(response_data.get("usage"), input_keys=("input_tokens",), output_keys=("output_tokens",))
-                    if event_type == "response.completed":
-                        yield ProviderChunk("", finished=True, usage=usage)
-                    elif event_type == "response.failed":
-                        raise AiraError(ErrorCode.INTERNAL, "The provider response failed.", "provider", False, provider_id=profile.provider_id, model_id=model_id)
+        return self._stream(
+            profile,
+            model_id,
+            f"{self._base_url(profile)}/responses",
+            payload,
+            headers,
+            lambda frame: self._decode(frame, profile, model_id),
+        )
+
+    def _decode(self, frame: Mapping[str, Any], profile: ProviderProfile, model_id: str) -> Iterator[ProviderChunk]:
+        event_type = frame.get("type")
+        if event_type == "response.output_text.delta":
+            delta = frame.get("delta")
+            if isinstance(delta, str) and delta:
+                yield ProviderChunk(delta)
+        elif event_type in {"response.completed", "response.failed", "response.incomplete"}:
+            response_data = frame.get("response") if isinstance(frame.get("response"), Mapping) else {}
+            usage = self._usage(response_data.get("usage"), input_keys=("input_tokens",), output_keys=("output_tokens",))
+            if event_type == "response.completed":
+                yield ProviderChunk("", finished=True, usage=usage)
+            elif event_type == "response.failed":
+                raise AiraError(ErrorCode.INTERNAL, "The provider response failed.", "provider", False, provider_id=profile.provider_id, model_id=model_id)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         return OpenAICompatibleClient.health_check(self, profile)
@@ -454,48 +507,51 @@ class AnthropicClient(_HTTPClient):
         if tools:
             payload["tools"] = tools
         headers = self._headers(profile, {"x-api-key": credential, "anthropic-version": str(profile.configuration.get("anthropic_version", "2023-06-01")), "Content-Type": "application/json", "Accept": "text/event-stream"})
-        url_request = Request(f"{self._base_url(profile)}/messages", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         pending: dict[int, dict[str, str]] = {}
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                event_type = frame.get("type")
-                if event_type == "content_block_start":
-                    block = frame.get("content_block") or {}
-                    if isinstance(block, Mapping) and block.get("type") == "tool_use":
-                        index = int(frame.get("index", 0))
-                        pending[index] = {"id": str(block.get("id", "")), "name": str(block.get("name", "")), "arguments": ""}
-                elif event_type == "content_block_delta":
-                    delta = frame.get("delta") or {}
-                    if isinstance(delta, Mapping) and delta.get("type") == "input_json_delta":
-                        index = int(frame.get("index", 0))
-                        slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                        partial = delta.get("partial_json")
-                        if isinstance(partial, str):
-                            slot["arguments"] += partial
-                        continue
-                    text = delta.get("text", "") if isinstance(delta, Mapping) else ""
-                    if isinstance(text, str) and text:
-                        yield ProviderChunk(text)
-                elif event_type == "content_block_stop":
-                    index = int(frame.get("index", -1))
-                    if index in pending:
-                        slot = pending.pop(index)
-                        yield ProviderChunk("", tool_calls=(ToolCall(call_id=slot["id"], name=slot["name"], arguments=slot["arguments"] or "{}"),))
-                elif event_type in {"message_start", "message_delta"}:
-                    message = frame.get("message") if isinstance(frame.get("message"), Mapping) else frame
-                    usage = self._usage(message.get("usage"), input_keys=("input_tokens",), output_keys=("output_tokens",))
-                    if usage is not None:
-                        yield ProviderChunk("", usage=usage)
-                elif event_type == "message_stop":
-                    yield ProviderChunk("", finished=True)
-                    return
+        return self._stream(
+            profile,
+            model_id,
+            f"{self._base_url(profile)}/messages",
+            payload,
+            headers,
+            lambda frame: self._decode(frame, pending),
+        )
+
+    def _decode(self, frame: Mapping[str, Any], pending: dict[int, dict[str, str]]) -> Iterator[ProviderChunk]:
+        event_type = frame.get("type")
+        if event_type == "content_block_start":
+            block = frame.get("content_block") or {}
+            if isinstance(block, Mapping) and block.get("type") == "tool_use":
+                index = int(frame.get("index", 0))
+                pending[index] = {"id": str(block.get("id", "")), "name": str(block.get("name", "")), "arguments": ""}
+        elif event_type == "content_block_delta":
+            delta = frame.get("delta") or {}
+            if isinstance(delta, Mapping) and delta.get("type") == "input_json_delta":
+                index = int(frame.get("index", 0))
+                slot = pending.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                partial = delta.get("partial_json")
+                if isinstance(partial, str):
+                    slot["arguments"] += partial
+                return
+            text = delta.get("text", "") if isinstance(delta, Mapping) else ""
+            if isinstance(text, str) and text:
+                yield ProviderChunk(text)
+        elif event_type == "content_block_stop":
+            index = int(frame.get("index", -1))
+            if index in pending:
+                slot = pending.pop(index)
+                yield ProviderChunk("", tool_calls=(ToolCall(call_id=slot["id"], name=slot["name"], arguments=slot["arguments"] or "{}"),))
+        elif event_type in {"message_start", "message_delta"}:
+            message = frame.get("message") if isinstance(frame.get("message"), Mapping) else frame
+            usage = self._usage(message.get("usage"), input_keys=("input_tokens",), output_keys=("output_tokens",))
+            if usage is not None:
+                yield ProviderChunk("", usage=usage)
+        elif event_type == "message_stop":
+            yield ProviderChunk("", finished=True)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
-        return self._health_request(f"{self._base_url(profile)}/models", self._headers(profile, {"x-api-key": credential, "anthropic-version": str(profile.configuration.get("anthropic_version", "2023-06-01"))}), self._opener, self._timeout_seconds)
+        return self._health(profile, f"{self._base_url(profile)}/models", self._headers(profile, {"x-api-key": credential, "anthropic-version": str(profile.configuration.get("anthropic_version", "2023-06-01"))}))
 
 
 class GoogleGeminiClient(_HTTPClient):
@@ -510,31 +566,30 @@ class GoogleGeminiClient(_HTTPClient):
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"x-goog-api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream"})
-        url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                usage = self._usage(frame.get("usageMetadata"), input_keys=("promptTokenCount",), output_keys=("candidatesTokenCount",))
-                candidates = frame.get("candidates") or []
-                candidate = candidates[0] if candidates and isinstance(candidates[0], Mapping) else {}
-                content = candidate.get("content") if isinstance(candidate.get("content"), Mapping) else {}
-                parts = content.get("parts") if isinstance(content, Mapping) else []
-                text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping))
-                finished = candidate.get("finishReason") is not None
-                if text or finished or usage is not None:
-                    yield ProviderChunk(text, finished=finished, usage=usage)
-                    if finished:
-                        return
+        return self._stream(profile, model_id, self._endpoint(profile, model_id), payload, headers, self._decode)
+
+    def _decode(self, frame: Mapping[str, Any]) -> Iterator[ProviderChunk]:
+        usage = self._usage(frame.get("usageMetadata"), input_keys=("promptTokenCount",), output_keys=("candidatesTokenCount",))
+        candidates = frame.get("candidates") or []
+        candidate = candidates[0] if candidates and isinstance(candidates[0], Mapping) else {}
+        content = candidate.get("content") if isinstance(candidate.get("content"), Mapping) else {}
+        parts = content.get("parts") if isinstance(content, Mapping) else []
+        text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping))
+        finished = candidate.get("finishReason") is not None
+        if text or finished or usage is not None:
+            yield ProviderChunk(text, finished=finished, usage=usage)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
-        return self._health_request(f"{self._base_url(profile)}/models", self._headers(profile, {"x-goog-api-key": credential}), self._opener, self._timeout_seconds)
+        return self._health(profile, f"{self._base_url(profile)}/models", self._headers(profile, {"x-goog-api-key": credential}))
 
 
 class VertexAIClient(GoogleGeminiClient):
-    """Vertex Gemini adapter using an externally refreshed OAuth access-token reference."""
+    """Vertex Gemini adapter using an externally refreshed OAuth access-token reference.
+
+    The request shape, the frame decoding and the streaming walk are Gemini's; only
+    the endpoint (project and location in the path) and the health check differ.
+    """
 
     def _endpoint(self, profile: ProviderProfile, model_id: str) -> str:
         project = profile.configuration.get("project")
@@ -550,26 +605,7 @@ class VertexAIClient(GoogleGeminiClient):
         if request.system:
             payload["systemInstruction"] = {"parts": [{"text": request.system}]}
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
-        url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            yield from self._gemini_response(response)
-
-    def _gemini_response(self, response: Any) -> Iterator[ProviderChunk]:
-        for frame in self._sse_lines(response):
-            if frame.get("_done"):
-                yield ProviderChunk("", finished=True)
-                return
-            usage = self._usage(frame.get("usageMetadata"), input_keys=("promptTokenCount",), output_keys=("candidatesTokenCount",))
-            candidates = frame.get("candidates") or []
-            candidate = candidates[0] if candidates and isinstance(candidates[0], Mapping) else {}
-            content = candidate.get("content") if isinstance(candidate.get("content"), Mapping) else {}
-            parts = content.get("parts") if isinstance(content, Mapping) else []
-            text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping))
-            finished = candidate.get("finishReason") is not None
-            if text or finished or usage is not None:
-                yield ProviderChunk(text, finished=finished, usage=usage)
-                if finished:
-                    return
+        return self._stream(profile, model_id, self._endpoint(profile, model_id), payload, headers, self._decode)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
@@ -578,7 +614,7 @@ class VertexAIClient(GoogleGeminiClient):
         if not isinstance(project, str) or not isinstance(location, str):
             return False
         url = f"https://{location}-aiplatform.googleapis.com/v1/projects/{quote(project, safe='')}/locations/{quote(location, safe='')}/publishers/google/models"
-        return self._health_request(url, self._headers(profile, {"Authorization": f"Bearer {credential}"}), self._opener, self._timeout_seconds)
+        return self._health(profile, url, self._headers(profile, {"Authorization": f"Bearer {credential}"}))
 
 
 class AzureOpenAIClient(_HTTPClient):
@@ -595,23 +631,20 @@ class AzureOpenAIClient(_HTTPClient):
         credential = self._credential(profile)
         payload = _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"api-key": credential, "Content-Type": "application/json", "Accept": "text/event-stream", "Idempotency-Key": request.idempotency_key})
-        url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                usage = self._usage(frame.get("usage"), input_keys=("prompt_tokens",), output_keys=("completion_tokens",))
-                choice = (frame.get("choices") or [{}])[0]
-                delta = choice.get("delta") if isinstance(choice, Mapping) else {}
-                text = delta.get("content", "") if isinstance(delta, Mapping) else ""
-                finished = isinstance(choice, Mapping) and choice.get("finish_reason") is not None
-                if isinstance(text, str) and (text or finished or usage is not None):
-                    yield ProviderChunk(text, finished=finished, usage=usage)
+        return self._stream(profile, model_id, self._endpoint(profile, model_id), payload, headers, self._decode)
+
+    def _decode(self, frame: Mapping[str, Any]) -> Iterator[ProviderChunk]:
+        usage = self._usage(frame.get("usage"), input_keys=("prompt_tokens",), output_keys=("completion_tokens",))
+        choice = (frame.get("choices") or [{}])[0]
+        delta = choice.get("delta") if isinstance(choice, Mapping) else {}
+        text = delta.get("content", "") if isinstance(delta, Mapping) else ""
+        finished = isinstance(choice, Mapping) and choice.get("finish_reason") is not None
+        if isinstance(text, str) and (text or finished or usage is not None):
+            yield ProviderChunk(text, finished=finished, usage=usage)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
-        return self._health_request(self._base_url(profile), self._headers(profile, {"api-key": credential}), self._opener, self._timeout_seconds)
+        return self._health(profile, self._base_url(profile), self._headers(profile, {"api-key": credential}))
 
 
 class OllamaClient(_HTTPClient):
@@ -628,28 +661,38 @@ class OllamaClient(_HTTPClient):
         if credential:
             headers["Authorization"] = f"Bearer {credential}"
         payload = _ollama_sampling(self._body(profile, {"model": model_id, "messages": _openai_history(request), "stream": True}), request)
-        url_request = Request(f"{self._base_url(profile)}/api/chat", data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=self._headers(profile, headers), method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            for raw_line in response:
-                try:
-                    frame = json.loads(raw_line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(frame, Mapping):
-                    continue
-                message = frame.get("message") if isinstance(frame.get("message"), Mapping) else {}
-                text = message.get("content", "") if isinstance(message, Mapping) else ""
-                finished = frame.get("done") is True
-                usage = {"input_tokens": int(frame.get("prompt_eval_count", 0)), "output_tokens": int(frame.get("eval_count", 0))} if finished else None
-                if isinstance(text, str) and (text or finished):
-                    yield ProviderChunk(text, finished=finished, usage=usage)
-                    if finished:
-                        return
+        return self._stream(
+            profile,
+            model_id,
+            f"{self._base_url(profile)}/api/chat",
+            payload,
+            self._headers(profile, headers),
+            self._decode,
+            reader=self._ndjson_lines,
+        )
+
+    @staticmethod
+    def _ndjson_lines(response: Any) -> Iterator[dict[str, Any]]:
+        for raw_line in response:
+            try:
+                frame = json.loads(raw_line.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(frame, Mapping):
+                yield dict(frame)
+
+    def _decode(self, frame: Mapping[str, Any]) -> Iterator[ProviderChunk]:
+        message = frame.get("message") if isinstance(frame.get("message"), Mapping) else {}
+        text = message.get("content", "") if isinstance(message, Mapping) else ""
+        finished = frame.get("done") is True
+        usage = {"input_tokens": int(frame.get("prompt_eval_count", 0)), "output_tokens": int(frame.get("eval_count", 0))} if finished else None
+        if isinstance(text, str) and (text or finished):
+            yield ProviderChunk(text, finished=finished, usage=usage)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential_or_empty(profile)
         headers = {"Authorization": f"Bearer {credential}"} if credential else {}
-        return self._health_request(f"{self._base_url(profile)}/api/tags", self._headers(profile, headers), self._opener, self._timeout_seconds)
+        return self._health(profile, f"{self._base_url(profile)}/api/tags", self._headers(profile, headers))
 
 
 class CloudflareWorkersAIClient(_HTTPClient):
@@ -665,29 +708,29 @@ class CloudflareWorkersAIClient(_HTTPClient):
         credential = self._credential(profile)
         payload = _sampling(self._body(profile, {"messages": _openai_history(request), "stream": True}), request)
         headers = self._headers(profile, {"Authorization": f"Bearer {credential}", "Content-Type": "application/json", "Accept": "text/event-stream"})
-        url_request = Request(self._endpoint(profile, model_id), data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
-        with self._open(url_request, profile, model_id) as response:
-            for frame in self._sse_lines(response):
-                if frame.get("_done"):
-                    yield ProviderChunk("", finished=True)
-                    return
-                text = frame.get("response", frame.get("text", ""))
-                finished = frame.get("done") is True
-                if isinstance(text, str) and (text or finished):
-                    yield ProviderChunk(text, finished=finished)
-                    if finished:
-                        return
+        return self._stream(profile, model_id, self._endpoint(profile, model_id), payload, headers, self._decode)
+
+    def _decode(self, frame: Mapping[str, Any]) -> Iterator[ProviderChunk]:
+        text = frame.get("response", frame.get("text", ""))
+        finished = frame.get("done") is True
+        if isinstance(text, str) and (text or finished):
+            yield ProviderChunk(text, finished=finished)
 
     def health_check(self, profile: ProviderProfile) -> bool:
         credential = self._credential(profile)
         account_id = profile.configuration.get("account_id")
         if not isinstance(account_id, str):
             return False
-        return self._health_request(f"{self._base_url(profile)}/accounts/{quote(account_id, safe='')}/ai/models/search", self._headers(profile, {"Authorization": f"Bearer {credential}"}), self._opener, self._timeout_seconds)
+        return self._health(profile, f"{self._base_url(profile)}/accounts/{quote(account_id, safe='')}/ai/models/search", self._headers(profile, {"Authorization": f"Bearer {credential}"}))
 
 
 class AWSBedrockClient(_HTTPClient):
-    """Bedrock Converse Stream adapter using bearer tokens or stdlib SigV4 signing."""
+    """Bedrock Converse Stream adapter using bearer tokens or stdlib SigV4 signing.
+
+    This one keeps its own stream walk: the response is an AWS event stream, not
+    SSE, and the request is signed, so neither the reader nor the headers fit the
+    shared shape.
+    """
 
     def _base_url(self, profile: ProviderProfile) -> str:
         configured = profile.configuration.get("base_url")
@@ -737,6 +780,8 @@ class AWSBedrockClient(_HTTPClient):
             return error.code in {400, 401, 403, 404, 405}
         except (URLError, AiraError):
             return False
+
+
 
 
 def _sampling(payload: dict[str, Any], request: ProviderRequest) -> dict[str, Any]:
