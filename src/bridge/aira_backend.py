@@ -1777,6 +1777,32 @@ app = FastAPI(title="Aira Desktop Artifact Bridge", lifespan=_bridge_lifespan)
 #: at, so they land in its log; a handful, so a busy runtime stays quiet.
 _FIRST_REQUESTS_LOGGED = 0
 _FIRST_REQUESTS_LIMIT = 10
+#: A failure is recorded whatever that budget says. The ten requests a window makes
+#: while it loads spend the budget before anyone can press anything, which is how a
+#: provider call that failed two minutes later left no trace in the log at all.
+#: Bounded per route and in total, so a page stuck in a retry loop cannot fill it.
+_FAILED_REQUESTS_LOGGED: dict[tuple[str, str, int], int] = {}
+_FAILED_REQUESTS_PER_ROUTE = 3
+_FAILED_REQUESTS_LIMIT = 40
+
+
+def _note_failed_request(method: str, path: str, status: int, request: Request) -> None:
+    if status < 400:
+        return
+    key = (method, path, status)
+    if _FAILED_REQUESTS_LOGGED.get(key, 0) >= _FAILED_REQUESTS_PER_ROUTE:
+        return
+    if sum(_FAILED_REQUESTS_LOGGED.values()) >= _FAILED_REQUESTS_LIMIT:
+        return
+    _FAILED_REQUESTS_LOGGED[key] = _FAILED_REQUESTS_LOGGED.get(key, 0) + 1
+    _LOG.warning(
+        "request_failed %s %s -> %s origin=%s token=%s",
+        method,
+        path,
+        status,
+        (request.headers.get("origin") or "(none)")[:120],
+        "yes" if request.headers.get("x-aira-bridge-token") else "no",
+    )
 
 
 def _note_first_request(method: str, path: str, status: int, request: Request) -> None:
@@ -1802,6 +1828,7 @@ def _note_first_request(method: str, path: str, status: int, request: Request) -
 async def _log_first_requests(request: Request, call_next):
     response = await call_next(request)
     _note_first_request(request.method, request.url.path, response.status_code, request)
+    _note_failed_request(request.method, request.url.path, response.status_code, request)
     return response
 
 # The web frontend runs on its own origin (vite dev server, later the Tauri shell),
