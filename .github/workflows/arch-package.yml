@@ -257,8 +257,17 @@ jobs:
               echo "the packaged bridge started as an unprivileged user with a clean home"
               pid=$(ss -ltnp "sport = :8791" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
               echo "the process behind the port runs as: $(ps -o user= -p "${pid:-0}" 2>/dev/null | tr -d ' ')"
+              # Leave no bridge of our own behind: the next step finds the app's
+              # runtime by asking which loopback port answers /health, and a
+              # leftover here would answer for it.
               kill "$pid" 2>/dev/null || true
-              exit 0
+              pkill -f 'uvicorn aira_backend:app --host 127.0.0.1 --port 8791' 2>/dev/null || true
+              for _ in $(seq 1 20); do
+                ss -ltn 2>/dev/null | grep -q ':8791 ' || exit 0
+                sleep 0.5
+              done
+              echo "port 8791 is still listening after killing the test bridge" >&2
+              exit 1
             fi
             sleep 1
           done
@@ -266,7 +275,7 @@ jobs:
 
       - name: Start the installed app and wait for the bundled interpreter's /health
         run: |
-          set -o pipefail
+          set -euo pipefail
           # The bridge starting on its own is not the app starting: this launches
           # the installed shell the way a desktop session does, then reads the
           # process behind the port to prove it is the interpreter the package
