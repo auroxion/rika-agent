@@ -766,14 +766,51 @@ def test_two_people_in_a_group_get_their_own_conversation() -> None:
     host.record = make_record(owner_ids=(42, 43))
 
     async def scenario() -> None:
-        await host._on_message(_group_message("hi from 42", sender=42))  # noqa: SLF001
-        await host._on_message(_group_message("hi from 43", sender=43))  # noqa: SLF001
+        await host._on_message(_group_message("@aira_test_bot hi from 42", sender=42))  # noqa: SLF001
+        await host._on_message(_group_message("@aira_test_bot hi from 43", sender=43))  # noqa: SLF001
 
     asyncio.run(scenario())
     chats = [chat_id for chat_id, _ in runner.turns]
     assert chats == ["bot-bot-test-555-42", "bot-bot-test-555-43"]
+    # The mention is a ping, not part of what the agent is asked.
+    assert [text for _, text in runner.turns] == ["hi from 42", "hi from 43"]
     # replies still land in the group, never in a private chat
     assert {call[1]["chat_id"] for call in api.calls if call[0] == "sendMessage"} == {555}
+
+
+def test_a_group_message_between_people_is_not_a_request() -> None:
+    """With privacy mode off the bot hears everything; it must not answer it all."""
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    host.record = make_record(owner_ids=(42, 43))
+
+    async def scenario() -> None:
+        await host._on_message(_group_message("are we still on for lunch", sender=42))  # noqa: SLF001
+
+    asyncio.run(scenario())
+    assert runner.turns == []
+    assert api.calls == []
+
+
+def test_a_group_reply_to_the_bot_is_a_request() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    host.record = make_record(owner_ids=(42, 43))
+    message = _group_message("and what about tomorrow", sender=42)
+    message["reply_to_message"] = {"message_id": 7, "from": {"id": 9001, "is_bot": True, "username": "aira_test_bot"}}
+
+    asyncio.run(host._on_message(message))  # noqa: SLF001
+    assert [text for _, text in runner.turns] == ["and what about tomorrow"]
+
+
+def test_a_group_command_is_a_request_without_a_mention() -> None:
+    runner = FakeRunner()
+    host = _host_with(FakeApi(), runner)
+    host.record = make_record(owner_ids=(42, 43))
+
+    asyncio.run(host._on_message(_group_message("/whoami", sender=42)))  # noqa: SLF001
+    assert runner.turns == []
 
 
 def test_a_private_chat_keeps_one_conversation_per_chat() -> None:

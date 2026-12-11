@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import tempfile
 from uuid import uuid4
 from dataclasses import dataclass, field
@@ -214,6 +215,15 @@ class BotHost:
             # Same contract as rika's auth gate: strangers learn nothing.
             self.logger.info("bot_owner_gate_rejected", extra={"bot_id": self.record.bot_id, "sender": sender_id})
             return
+
+        if is_group:
+            if not self._addressed_in_group(message, text):
+                # Two people talking to each other in a group is not a request.
+                # The bot answers when it is named, when someone replies to one
+                # of its messages, or when the message is a command.
+                self.logger.info("bot_group_not_addressed", extra={"bot_id": self.record.bot_id, "chat": telegram_chat_id})
+                return
+            text = _strip_mention(text, self.record.username)
 
         command = _command_name(text)
         if command and await self._dispatch_command(command, text, telegram_chat_id, sender_id, chat_id):
@@ -631,6 +641,24 @@ class BotHost:
         return target
 
     # -- helpers ------------------------------------------------------------
+    def _addressed_in_group(self, message: dict[str, Any], text: str) -> bool:
+        """Whether a group message is meant for the bot.
+
+        A bot added to a group hears everything once its privacy mode is off or
+        it is an admin, so answering every message would have it reply to two
+        colleagues talking to each other. Being named, being replied to, or being
+        commanded are the three ways a person actually addresses it.
+        """
+        username = (self.record.username or "").lower()
+        if username and f"@{username}" in text.lower():
+            return True
+        reply = message.get("reply_to_message")
+        if isinstance(reply, dict):
+            author = reply.get("from") if isinstance(reply.get("from"), dict) else {}
+            if bool(author.get("is_bot")) and str(author.get("username") or "").lower() == username:
+                return True
+        return text.startswith("/")
+
     def _chat_id(self, telegram_chat_id: int, sender_id: int = 0, *, group: bool = False) -> str:
         """The Aira conversation a Telegram message belongs to.
 
@@ -699,6 +727,14 @@ def _with(status: BotStatus, **changes: Any) -> BotStatus:
 def _command_failed(name: str, error: Exception) -> str:
     """One line for a command the runtime could not answer, never a traceback."""
     return f"/{escape_html(name)} is not available right now ({escape_html(type(error).__name__)})."
+
+
+def _strip_mention(text: str, username: str) -> str:
+    """Drop the bot's own @name, so the agent reads the sentence and not the ping."""
+    if not username:
+        return text
+    stripped = re.sub(rf"@{re.escape(username)}\b", " ", text, flags=re.IGNORECASE)
+    return " ".join(stripped.split())
 
 
 def _command_name(text: str) -> str:
