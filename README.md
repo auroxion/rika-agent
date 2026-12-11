@@ -314,11 +314,22 @@ alongside it. Before calling a release stable, the project still needs:
   workspace isolation, recovery, and interrupted operations.
 - A successful full AppImage build and smoke test on a clean supported Linux
   environment, followed by testing on additional distributions.
-- A contributor-facing test strategy for the whole app. The suites that exist are
-  in the tree and runnable: `src/micro/*/tests` (store, provider orchestrator,
-  bot hosts), `src/bridge/tests` (the live bridge harness and the capability
-  probe), and `src/external/desktopbox/tests` (the sandbox, which needs an
-  engine). There is no single command that runs all of them yet.
+- Coverage, not a way to run what exists. One command runs every suite in the
+  tree:
+
+  ```bash
+  python3 check.py            # unit, live, static and web checks
+  python3 check.py --slow     # also the sandbox suites, which boot a container
+  python3 check.py --list     # what would run, and what would be skipped
+  python3 check.py --only bot # suites whose name contains "bot"
+  ```
+
+  It exits non-zero on any failure, and every suite it cannot run here is listed
+  as skipped with the reason (no container engine, no cargo toolchain, no built
+  frontend) instead of quietly dropping out of the run. The suites it finds are
+  `src/micro/*/tests` (store migrations, provider adapters, bot hosts),
+  `src/bridge/tests` (the live bridge harness and the capability probe) and
+  `src/external/desktopbox/tests` (the sandbox).
 
 Chat-app bots run on the same Aira runtime as the desktop window: a Telegram bot
 conversation drives the same router, provider stream, agent loop, tools and

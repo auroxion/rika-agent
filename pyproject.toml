@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-testpaths = [".work/tests"]
+testpaths = ["src/micro", "src/bridge", "src/external"]
 python_files = ["test_*.py"]
 addopts = "-ra"
 
