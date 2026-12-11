@@ -180,6 +180,17 @@ paste that cannot work. Text over 1 MiB is refused with its size rather than tru
 something that pastes wrong. `src/bridge/tests/check_host_clipboard.py` proves both directions
 against a fake tool, including the refusals.
 
+Installing software: the image is small on purpose, so a task that needs a PDF tool, a font or a
+viewer adds one. `sandbox_install` asks the image which package manager it has (apt, dnf, apk,
+pacman or zypper) rather than assuming apt, quotes the install without running it, and puts the
+packages, the manager and the approximate download size in the same confirm card the other
+permission prompts use. Only after a yes does it install, as root *inside* the container, which is
+the sandbox's own root and not the machine's. A refusal is final: the tool fails as denied with the
+words to say what could not be done, and the skill that ships with it (`sandbox-packages`) tells the
+agent not to ask again or work around it. Where a manager cannot say what a download costs, the card
+says the size is unknown instead of inventing one. `capability_install` uses the same path now: it
+used to shell out to `sudo apt-get`, and this image has no sudo, so it failed before it started.
+
 `screenshot` is the agent's eyes, not a resolution report: the frame goes through the same vision
 model that describes an attached picture, and the agent gets words about the screen it is driving
 (windows and titles, dialogs, the text that matters, where the focus is). A request cannot carry

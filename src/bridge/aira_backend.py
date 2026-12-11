@@ -201,6 +201,7 @@ from workspace_service import WorkspaceService, WorkspaceSelection
 from workspace_service.search import SearchPolicy, search_text_files
 # Container sandbox replaces the QEMU guest. The names below are the same ones the
 # VM backend exposed, so the call sites in this file are unchanged.
+from desktopbox import packages as sandbox_packages
 from desktopbox.compat import (
     AccelerationMode,
     EngineError,
@@ -7160,6 +7161,31 @@ _AGENT_TOOLS = (
         parameters={"type": "object", "properties": {"capability_id": {"type": "string"}}, "required": ["capability_id"]},
     ),
     ToolSpec(
+        name="sandbox_install",
+        description=(
+            "Install packages inside this chat's sandbox container. The sandbox image ships "
+            "little on purpose, so a task that needs a PDF tool, a font or a viewer adds one "
+            "here. The user is always asked first, and the prompt shows the packages, the "
+            "package manager and the approximate download size. A refusal is final: report "
+            "what could not be done instead of working around it. Nothing touches the host."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "packages": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Package names for the sandbox's own package manager, such as ['poppler-utils'].",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why the task needs them, shown to the user in the prompt.",
+                },
+            },
+            "required": ["packages"],
+        },
+    ),
+    ToolSpec(
         name="read_file",
         description="Return the text contents of one file inside the sandbox.",
         parameters={
@@ -7773,6 +7799,10 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("read_file", timeout_seconds=60, category="guest"),
         AgentToolMetadata("capability_check", timeout_seconds=30, category="guest"),
         AgentToolMetadata("capability_install", timeout_seconds=600, category="guest", mutates=True),
+        # An install waits on the person's answer and then on a download, so its
+        # budget is the whole exchange rather than one command's.
+        AgentToolMetadata("sandbox_install", timeout_seconds=900, category="guest", mutates=True,
+                          approval="ask"),
         AgentToolMetadata("list_dir", timeout_seconds=60, category="guest"),
         AgentToolMetadata("write_file", timeout_seconds=60, category="guest", mutates=True),
         # A screenshot now waits on a vision model, so its budget is a request's
@@ -8276,6 +8306,78 @@ def _agent_tool_executor(
             return f"capability check failed: {result.stderr.strip()}"
         return f"{capability.title} ({capability.capability_id})\n{result.stdout.strip()}"
 
+    def _install_in_sandbox(packages: list[str], *, reason: str = "") -> str:
+        """Install packages in the container, after the person says yes.
+
+        Shared by `sandbox_install` and by a capability's own installer, because
+        they are the same act: adding software to the sandbox. Two rules hold on
+        both paths. The package manager is whatever the image actually has, not
+        an assumption about apt, and an install waits for an explicit yes that
+        carries what it would download. Root inside the sandbox is the sandbox's
+        own root: the container is the boundary, the host is never touched.
+        """
+        if machine_id is None:
+            return "install: this chat has no sandbox machine"
+
+        def run(argv: list[str], *, user: str | None = None, timeout_seconds: float = 900.0):
+            return manager.exec(machine_id, argv, timeout_seconds=timeout_seconds, user=user)
+
+        try:
+            package_manager = sandbox_packages.detect(run)
+        except Exception as error:
+            return f"install: could not ask the sandbox for its package manager: {error}"
+        if package_manager is None:
+            return ("install: this sandbox image has no package manager, so nothing can be added "
+                    "to it. Say what you could not do instead of working around it.")
+        try:
+            estimate = sandbox_packages.quote(package_manager, run, packages)
+        except Exception as error:
+            return f"install: could not work out what this would download: {error}"
+        prompt = estimate.describe()
+        if reason.strip():
+            prompt = f"Needed for: {reason.strip()[:300]}. {prompt}"
+        try:
+            _wait_for_user_block(
+                {
+                    "id": f"install-{uuid4().hex[:12]}",
+                    "type": "confirm",
+                    "payload": {
+                        "prompt": prompt,
+                        "confirm_label": "Install in sandbox",
+                        "cancel_label": "Do not install",
+                    },
+                },
+                require_approval=True,
+                timeout_seconds=600,
+            )
+        except ToolExecutionError as error:
+            if error.code == ToolErrorCode.DENIED:
+                raise ToolExecutionError(
+                    "the user declined to install " + ", ".join(packages) + " in the sandbox; "
+                    "nothing was installed. Do not ask again for this task: say what you could "
+                    "not do without it.",
+                    code=ToolErrorCode.DENIED,
+                ) from error
+            raise
+        try:
+            completed = sandbox_packages.install(package_manager, run, packages)
+        except Exception as error:
+            return f"install failed: {error}"
+        output = f"{getattr(completed, 'stdout', '')}{getattr(completed, 'stderr', '')}".strip()
+        tail = "\n".join(output.splitlines()[-15:])
+        if getattr(completed, "exit_code", 1) != 0:
+            return (f"install failed: {package_manager.kind} exited {completed.exit_code} installing "
+                    f"{', '.join(packages)}\n{tail}")[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
+        return (f"installed {', '.join(packages)} in the sandbox with {package_manager.kind}. "
+                f"{estimate.describe()}\n{tail}")[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
+
+    def handler_sandbox_install(name: str, args: dict[str, Any]) -> str:
+        try:
+            packages = sandbox_packages.validate_packages(args.get("packages"))
+        except sandbox_packages.PackageError as error:
+            raise ToolExecutionError(str(error), code=ToolErrorCode.INVALID_ARGUMENTS) from error
+        return _install_in_sandbox(packages, reason=str(args.get("reason") or ""))
+
     def handler_capability_install(name: str, args: dict[str, Any]) -> str:
         try:
             capability = resolve_capability(str(args.get("capability_id", "")))
@@ -8290,12 +8392,11 @@ def _agent_tool_executor(
                 raise ToolExecutionError("Guest Python dependency installation failed; inspect guest pip/network configuration.", code=ToolErrorCode.INTERNAL)
             results.append("Python packages installed: " + ", ".join(capability.pip_packages))
         if capability.apt_packages:
-            packages = " ".join(shlex.quote(package) for package in capability.apt_packages)
-            result = manager.exec_iter(machine_id, ["bash", "-lc", f"sudo apt-get update && sudo apt-get install -y {packages}"], timeout_seconds=_timeout(name))
-            final = next((item for item in reversed(list(result)) if not item.running), None)
-            if final is None or final.exit_code != 0:
-                raise ToolExecutionError("Guest system dependency installation failed; check guest package manager/network.", code=ToolErrorCode.INTERNAL)
-            results.append("System packages installed: " + ", ".join(capability.apt_packages))
+            # It used to shell out to `sudo apt-get`, and this image has no sudo:
+            # the installer failed before it started. Same install path as
+            # sandbox_install now, including the person's approval.
+            system = sandbox_packages.validate_packages(list(capability.apt_packages))
+            results.append(_install_in_sandbox(system, reason=f"the {capability.title} capability"))
         if not results:
             return f"{capability.title} has no automated installer."
         return "\n".join(results) + "\nRun capability_check to verify."
@@ -9254,6 +9355,7 @@ def _agent_tool_executor(
         "read_file": handler_read_file,
         "capability_check": handler_capability_check,
         "capability_install": handler_capability_install,
+        "sandbox_install": handler_sandbox_install,
         "list_dir": handler_list_dir,
         "write_file": handler_write_file,
         "screenshot": handler_screenshot,

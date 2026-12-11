@@ -400,11 +400,11 @@ class ContainerMachineManager:
 
     # -- execution ------------------------------------------------------
     def exec(self, machine_id: str, argv: list[str], *, timeout_seconds: float = 300.0,
-             cwd: str | None = None) -> CommandResult:
+             cwd: str | None = None, user: str | None = None) -> CommandResult:
         machine = self._machines.get(machine_id)
         if machine is None:
             raise KeyError(machine_id)
-        return machine.run(argv, timeout_seconds=timeout_seconds, cwd=cwd)
+        return machine.run(argv, timeout_seconds=timeout_seconds, cwd=cwd, user=user)
 
     def exec_iter(self, machine_id: str, argv: list[str], *,
                   timeout_seconds: float = 300.0) -> Iterator[tuple[str, str]]:

@@ -237,6 +237,16 @@ def plan(slow: bool) -> list[Suite]:
                 timeout=120,
             )
         )
+    installer = ROOT / "src" / "bridge" / "tests" / "check_sandbox_install.py"
+    if installer.is_file():
+        suites.append(
+            Suite(
+                name="static:sandbox-install",
+                group="static",
+                argv=[sys.executable, str(installer)],
+                timeout=120,
+            )
+        )
     shell = ROOT / "packaging" / "check_desktop_shell.py"
     if shell.is_file():
         dist = ROOT / "web" / "dist"

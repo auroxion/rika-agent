@@ -309,9 +309,11 @@ class ContainerMachine:
         return self._client
 
     # -- commands -------------------------------------------------------
-    def run(self, argv: list[str], *, timeout_seconds: float = 300.0, cwd: str | None = None) -> CommandResult:
+    def run(self, argv: list[str], *, timeout_seconds: float = 300.0, cwd: str | None = None,
+            user: str | None = None) -> CommandResult:
         started = time.time()
-        exec_id = self.engine.exec_create(self.container_id, [str(part) for part in argv], working_dir=cwd)
+        exec_id = self.engine.exec_create(self.container_id, [str(part) for part in argv],
+                                          working_dir=cwd, user=user)
         stdout, stderr = self.engine.exec_start(exec_id, timeout=timeout_seconds)
         details = self.engine.exec_inspect(exec_id)
         exit_code = details.get("ExitCode")

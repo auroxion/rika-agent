@@ -303,8 +303,13 @@ class DockerEngine:
 
     # -- exec -----------------------------------------------------------
     def exec_create(self, container_id: str, argv: list[str], *, env: dict[str, str] | None = None,
-                    working_dir: str | None = None) -> str:
+                    working_dir: str | None = None, user: str | None = None) -> str:
         body: dict[str, Any] = {"AttachStdout": True, "AttachStderr": True, "Tty": False, "Cmd": list(argv)}
+        if user:
+            # Installing a package needs root *inside* the container, which is
+            # the sandbox's own root and not the machine's. The desktop itself
+            # keeps running as its unprivileged user; only this exec is root.
+            body["User"] = str(user)
         if env:
             body["Env"] = [f"{key}={value}" for key, value in env.items()]
         if working_dir:
