@@ -26,6 +26,7 @@ import threading
 import time
 import shlex
 import shutil
+import socket
 import signal
 import subprocess
 import sys
@@ -35,6 +36,44 @@ import urllib.request
 import web_search
 import stat
 from pathlib import Path as _BootstrapPath
+
+
+def sandbox_socket_report(socket_path: str | Path) -> tuple[bool, str]:
+    """Whether a live sandbox engine listens here, and what was actually found."""
+    path = str(socket_path or "")
+    if not path:
+        return False, "no sandbox socket is configured"
+    try:
+        if not Path(path).is_socket():
+            return False, f"no sandbox socket at {path}"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe_socket:
+            probe_socket.settimeout(1.0)
+            probe_socket.connect(path)
+        return True, f"sandbox engine reachable at {path}"
+    except OSError as error:
+        return False, f"sandbox engine did not answer at {path}: {error.strerror or error}"
+
+
+def sandbox_socket_available(socket_path: str | Path) -> bool:
+    """Whether a live sandbox engine is listening on this socket.
+
+    Capability discovery has to answer this honestly: every GUI tool (capture,
+    click, typing) runs through the sandbox, so a box without an engine cannot do
+    computer use even though the module is enabled. An existing socket file is not
+    enough, because a killed engine leaves one behind; a connect settles it.
+    """
+    path = str(socket_path or "")
+    if not path:
+        return False
+    try:
+        if not Path(path).is_socket():
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe_socket:
+            probe_socket.settimeout(1.0)
+            probe_socket.connect(path)
+        return True
+    except OSError:
+        return False
 
 
 def _bootstrap_contract_packages() -> None:
@@ -1411,6 +1450,28 @@ class DesktopRuntime:
             },
         ]
 
+    def sandbox_available(self) -> bool:
+        """Cached answer to "can this box do computer use right now"."""
+        now = time.monotonic()
+        cached = getattr(self, "_sandbox_probe", None)
+        if cached is not None and now - cached[0] < 10.0:
+            return cached[1]
+        available, _reason = sandbox_socket_report(self.machine_manager.socket_path)
+        self._sandbox_probe = (now, available)
+        return available
+
+    def sandbox_report(self) -> dict[str, Any]:
+        """The cached probe result, with the reason, for capability discovery."""
+        now = time.monotonic()
+        cached = getattr(self, "_sandbox_report", None)
+        if cached is not None and now - cached[0] < 10.0:
+            return dict(cached[1])
+        available, reason = sandbox_socket_report(self.machine_manager.socket_path)
+        report = {"available": available, "socket": str(self.machine_manager.socket_path), "reason": reason}
+        self._sandbox_report = (now, report)
+        self._sandbox_probe = (now, available)
+        return dict(report)
+
     def machine_status(self, chat_id: str) -> dict[str, Any]:
         managed = self.machines.get(chat_id)
         running = managed is not None and managed.vm.state is MachineState.RUNNING
@@ -1749,12 +1810,20 @@ async def health() -> dict[str, str | bool]:
 async def backend_capabilities() -> dict[str, Any]:
     """Stable capability discovery for alternate frontends and adapters."""
     modules = runtime.backend_config.get("modules", {})
+    sandbox = runtime.sandbox_available()
+    reported = {
+        name: bool(modules.get(name, True))
+        for name in ("mcp", "scheduler", "memory", "host_tools", "computer_use", "background_workers", "telegram")
+    }
+    # Computer use is the sandbox's: capture, clicks and typing all run inside it.
+    # Reporting it on a box with no engine would have a frontend offer a feature
+    # that can only fail, so the flag follows the engine rather than the config.
+    reported["computer_use"] = bool(reported["computer_use"] and sandbox)
     return {
         "contract_version": 1,
         "backend": "aira-artifact-bridge",
-        "modules": {name: bool(modules.get(name, True)) for name in (
-            "mcp", "scheduler", "memory", "host_tools", "computer_use", "background_workers", "telegram"
-        )},
+        "modules": reported,
+        "sandbox": runtime.sandbox_report(),
         "chat_modes": ["auto", "completion", "agent"],
     }
 

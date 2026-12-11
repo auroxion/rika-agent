@@ -202,6 +202,18 @@ def main() -> int:
         status, _ = call("GET", "/api/conversations")
         check("conversations are served", status == 200)
 
+        # Capability discovery has to describe this box: the fake engine is a live
+        # listener, so computer use is reported, and the sandbox field says why.
+        status, payload = call("GET", "/api/capabilities")
+        modules = payload.get("modules", {}) if isinstance(payload, dict) else {}
+        sandbox = payload.get("sandbox", {}) if isinstance(payload, dict) else {}
+        check(
+            "capabilities report computer use only when a sandbox engine answers",
+            status == 200 and modules.get("computer_use") is True and sandbox.get("available") is True
+            and "reachable" in str(sandbox.get("reason") or ""),
+            str(payload)[:300],
+        )
+
         status, payload = call("PUT", f"/api/providers/{PROVIDER_ID}", {
             "provider_id": PROVIDER_ID,
             "display_name": "Live harness provider",
