@@ -110,9 +110,18 @@ class ContainerMachineManager:
         self._specs[machine_id] = spec
         try:
             machine.wait_until_ready(timeout_seconds=180.0)
-        except Exception:
+        except Exception as error:
+            # The container is about to be removed, and its logs are the only
+            # account of why the desktop never came up. Keep them with the error
+            # instead of deleting the evidence with the container.
+            try:
+                tail = self.engine.logs(container_id, tail=40)
+            except EngineError:
+                tail = ""
             self.engine.remove(container_id, force=True)
             self._machines.pop(machine_id, None)
+            if tail.strip():
+                raise type(error)(f"{error}\n--- container said ---\n{tail.strip()[-4000:]}") from error
             raise
         return ManagedMachineRecord(machine_id, spec, container_id, machine)
 
