@@ -50,6 +50,7 @@
       "../src/external": "external",
       "../src/micro": "micro",
       "../src/skills": "skills",
+      "../resources/python-standalone": "python-runtime",
       "../resources/wheels/site-packages": "python"
     }
   },

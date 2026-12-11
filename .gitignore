@@ -19,6 +19,8 @@ node_modules/
 # Generated offline runtime wheelhouse (created by `aira --init` / build)
 resources/wheels/*
 !resources/wheels/.gitignore
+resources/python-standalone/*
+!resources/python-standalone/.gitkeep
 
 # Local-only working notes, test helpers, and scratch documentation
 .work/

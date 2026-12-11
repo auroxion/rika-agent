@@ -55,6 +55,22 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libxdo-dev
 
+      # The package carries its own interpreter so it does not depend on whichever
+      # Python the machine happens to have: site-packages are ABI-tagged, and a
+      # package built for 3.12 cannot import on 3.13. This is the relocatable
+      # standalone build, not a copy of the runner's python, and the launcher
+      # prefers it (src-tauri/src/bridge.rs).
+      - name: Fetch the standalone Python the package carries
+        env:
+          PY_STANDALONE: cpython-3.12.16+20261210-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+        run: |
+          mkdir -p resources/python-standalone
+          curl -fsSL -o /tmp/python-standalone.tar.gz \
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/${PY_STANDALONE}"
+          tar -xzf /tmp/python-standalone.tar.gz -C resources/python-standalone --strip-components=1
+          test -x resources/python-standalone/bin/python3
+          resources/python-standalone/bin/python3 -c 'import sys; print("bundled interpreter", sys.version.split()[0])'
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -147,6 +163,17 @@ jobs:
           name: aira-wheelhouse
           path: resources/wheels
 
+      - name: Fetch the standalone Python the package carries
+        env:
+          PY_STANDALONE: cpython-3.12.16+20261210-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+        run: |
+          mkdir -p resources/python-standalone
+          curl -fsSL -o /tmp/python-standalone.tar.gz \
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/${PY_STANDALONE}"
+          tar -xzf /tmp/python-standalone.tar.gz -C resources/python-standalone --strip-components=1
+          test -x resources/python-standalone/bin/python3
+          resources/python-standalone/bin/python3 -c 'import sys; print("bundled interpreter", sys.version.split()[0])'
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -230,19 +257,20 @@ jobs:
           test -d /usr/lib/aira-desktop/external/desktopbox
           test -d /usr/lib/aira-desktop/micro
           test ! -e /usr/share/aira-desktop
-          # The bundled site-packages are ABI-tagged, so they only import on the
-          # interpreter minor they were built for. Say that plainly here instead of
-          # letting the app fail with a traceback from pydantic_core.
-          python3 - <<'PY'
+          test -x /usr/lib/aira-desktop/python-runtime/bin/python3
+          /usr/lib/aira-desktop/python-runtime/bin/python3 - <<'PY'
           import pathlib, sys
           tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
           site = pathlib.Path('/usr/lib/aira-desktop/python')
           so = [p.name for p in site.rglob('*.so') if 'pydantic_core' in p.name]
           assert so, 'no pydantic_core extension in the bundle'
-          assert any(tag in name for name in so), f'the bundle is built for {so}, this python is {tag}'
-          print(f'bundled extensions match {tag}')
+          assert any(tag in name for name in so), f'the bundle is built for {so}, its interpreter is {tag}'
+          print(f'bundled extensions match the bundled interpreter, {tag}')
           PY
-          PYTHONPATH=/usr/lib/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
+          # The interpreter the package carries must import the deps it ships,
+          # with the system python kept out of the picture entirely.
+          PYTHONPATH=/usr/lib/aira-desktop/python PYTHONNOUSERSITE=1 \
+            /usr/lib/aira-desktop/python-runtime/bin/python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import on the bundled interpreter")'
 
       # The bridge finds its built-in skills at parents[1]/skills from its own
       # module, which in an installed package is /usr/lib/aira-desktop/skills. A

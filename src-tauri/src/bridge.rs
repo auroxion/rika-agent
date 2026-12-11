@@ -49,8 +49,24 @@ pub fn free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-fn python_command() -> String {
-    std::env::var("AIRA_BRIDGE_PYTHON").unwrap_or_else(|_| "python3".to_string())
+/// The interpreter that runs the bridge.
+///
+/// The package carries its own relocatable Python next to the bridge
+/// (`python-runtime`), because the site-packages beside it are ABI-tagged: a
+/// bundle built for 3.12 cannot import on a machine whose python3 is 3.13. The
+/// bundled interpreter is used whenever it is there, and the host's `python3` is
+/// the fallback for a source checkout or a package whose runtime is missing.
+fn python_command(directory: &Path) -> String {
+    if let Ok(explicit) = std::env::var("AIRA_BRIDGE_PYTHON") {
+        return explicit;
+    }
+    if let Some(share) = directory.parent() {
+        let bundled = share.join("python-runtime").join("bin").join("python3");
+        if bundled.is_file() {
+            return bundled.display().to_string();
+        }
+    }
+    "python3".to_string()
 }
 
 /// Where the bridge module lives: the packaged layout when installed, the source
@@ -143,7 +159,8 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
         python_path.push(existing);
     }
 
-    let mut child = Command::new(python_command())
+    let interpreter = python_command(&directory);
+    let mut child = Command::new(&interpreter)
         .current_dir(&directory)
         .arg("-m")
         .arg("uvicorn")
@@ -161,7 +178,7 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("could not start the bridge with {}: {error}", python_command()))?;
+        .map_err(|error| format!("could not start the bridge with {interpreter}: {error}"))?;
 
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
