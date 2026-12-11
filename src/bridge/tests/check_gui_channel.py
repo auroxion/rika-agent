@@ -77,6 +77,13 @@ for tool, param in (("gui_click", '"clicks"'), ("gui_scroll", '"x"'), ("gui_scro
     spec = spec_of(source, tool)
     check(f"{tool} offers {param} in its schema", param in spec)
 
+# A screenshot the agent cannot see is a tool that reports a resolution. The GUI
+# tools are advertised as needing vision, so the frame has to reach a model.
+screenshot = body_of(source, "handler_screenshot")
+check("screenshot asks a vision model to look at the frame", "describe_image(" in screenshot)
+check("screenshot says why it cannot describe the frame",
+      "no connected model can see images" in screenshot)
+
 # The clipboard used to be the sandbox's alone, so "copy and paste" only worked
 # when both sides were the same display. Both directions have to be wired.
 clipboard = body_of(source, "handler_clipboard")

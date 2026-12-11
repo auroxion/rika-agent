@@ -180,6 +180,13 @@ paste that cannot work. Text over 1 MiB is refused with its size rather than tru
 something that pastes wrong. `src/bridge/tests/check_host_clipboard.py` proves both directions
 against a fake tool, including the refusals.
 
+`screenshot` is the agent's eyes, not a resolution report: the frame goes through the same vision
+model that describes an attached picture, and the agent gets words about the screen it is driving
+(windows and titles, dialogs, the text that matters, where the focus is). A request cannot carry
+image bytes, which is why this is the only way a GUI-driving agent can see anything. With no vision
+model connected, or with picture description turned off in Settings, it says that instead of
+returning a bare size. The user keeps the live view in the GUI tab either way.
+
 `gui_observe` asks the window manager for its client list and returns the display size plus every
 window with its size and position, so a click is aimed at something rather than guessed from a
 picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`
