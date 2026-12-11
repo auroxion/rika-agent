@@ -32,10 +32,20 @@ env:
 jobs:
   check:
     name: cargo check and test
+    needs: wheelhouse
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      # bundle.resources names resources/wheels/site-packages, and the build script
+      # fails outright when a declared resource is missing, so the check job needs
+      # the wheelhouse as much as the bundle job does.
+      - name: Download the wheelhouse
+        uses: actions/download-artifact@v4
+        with:
+          name: aira-wheelhouse
+          path: resources/wheels
 
       - name: Install Tauri system dependencies
         run: |
