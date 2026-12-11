@@ -130,6 +130,15 @@ def main() -> int:
         "aira:bridge-down" in status_tsx and "restart_bridge" in status_tsx,
     )
 
+    startup_tsx = ROOT / "web" / "src" / "components" / "shell" / "RuntimeStartup.tsx"
+    check(
+        "a first launch that cannot start the runtime says why and offers a retry",
+        startup_tsx.is_file()
+        and "bridge_status" in startup_tsx.read_text()
+        and "restart_bridge" in startup_tsx.read_text()
+        and "RuntimeStartup" in (ROOT / "web" / "src" / "components" / "shell" / "AppShell.tsx").read_text(),
+    )
+
     # A packaged window has no browser chrome behind it, so the OS notification
     # has to come from the shell.
     notifications = (ROOT / "web" / "src" / "lib" / "bridge" / "notifications.ts").read_text()

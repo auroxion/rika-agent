@@ -5,9 +5,10 @@ import { applyDensity, useChatDensity } from '../../lib/bridge/density'
 import { useCustomization } from '../../lib/bridge/customization'
 import { useUi } from '../../lib/store/ui'
 import { Toasts } from '../common/Toasts'
-import { isDesktopShell } from '../../lib/desktop'
+import { desktopEndpoint, isDesktopShell } from '../../lib/desktop'
 import { TitleBar } from './TitleBar'
 import { BridgeStatus } from './BridgeStatus'
+import { RuntimeStartup } from './RuntimeStartup'
 import { CommandPalette } from './CommandPalette'
 import { Inspector } from './Inspector'
 import { SetupScreen } from './SetupScreen'
@@ -29,6 +30,11 @@ export function AppShell() {
 
   useEffect(() => void loadDensity(), [loadDensity])
   useEffect(() => applyDensity(density), [density])
+
+  // In the shell there is no runtime-less mode: the demo store is for a browser
+  // tab. No endpoint at all means the sidecar never started, and that is a
+  // failure worth naming rather than a demo worth showing.
+  if (isDesktopShell() && !desktopEndpoint()) return <RuntimeStartup />
 
   // First run is a page, not a dialog: nothing behind it is set up yet.
   if (!loaded || !setupDone) {

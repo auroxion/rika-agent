@@ -339,3 +339,32 @@
 }
 .bridge-down-btn:hover:not(:disabled) { background: var(--surface); }
 .bridge-down-btn:disabled { opacity: 0.6; cursor: default; }
+
+/* No runtime at all: the shell could not start it, so the window says why. */
+.runtime-startup {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px;
+  background: var(--paper);
+}
+.runtime-startup-card {
+  width: min(560px, 100%);
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.runtime-startup-title { margin: 0 0 10px; font-size: 20px; line-height: 1.3; color: var(--ink); }
+.runtime-startup-text { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
+.runtime-startup-reason {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--hl);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
