@@ -121,8 +121,8 @@ class DesktopClient:
     def key(self, combo: str) -> dict[str, Any]:
         return self.call("key", {"combo": combo})[0]
 
-    def scroll(self, x: int, y: int, amount: int = 3) -> dict[str, Any]:
-        return self.call("scroll", {"x": x, "y": y, "amount": amount})[0]
+    def scroll(self, x: int, y: int, amount: int = 3, *, horizontal: bool = False) -> dict[str, Any]:
+        return self.call("scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal})[0]
 
     def windows(self) -> list[dict[str, Any]]:
         return self.call("windows")[0].get("windows", [])

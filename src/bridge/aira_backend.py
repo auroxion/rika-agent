@@ -658,7 +658,7 @@ def _mcp_tool_approved(chat_id: str | None, server_id: str, tool_name: str) -> b
 
 
 def _chat_vm_workspace_id(chat_id: str) -> str:
-    """Stable workspace id for one chat's guest VM workspace (B02)."""
+    """Stable workspace id for one chat's sandbox workspace (B02)."""
     return f"vm-workspace-{DesktopRuntime._machine_id_for_chat(chat_id)}"
 
 
@@ -5389,7 +5389,7 @@ def _recovery_idle_or_error() -> None:
     if runtime.chat_runs.any_active():
         raise HTTPException(409, detail={"code": "busy", "message": "Finish or cancel active work before changing local recovery state."})
     if runtime.machines:
-        raise HTTPException(409, detail={"code": "busy", "message": "Stop active chat virtual machines before changing local recovery state."})
+        raise HTTPException(409, detail={"code": "busy", "message": "Stop active chat sandboxes before changing local recovery state."})
 
 
 _FULL_ARCHIVE_FORMAT = "aira-desktop-full-data-v1"
@@ -5409,7 +5409,7 @@ def _has_owned_default_data_root() -> bool:
 def _full_archive_idle_or_error() -> None:
     _recovery_idle_or_error()
     if runtime.machine_manager.list():
-        raise HTTPException(409, detail={"code": "busy", "message": "Stop every managed virtual machine before exporting or importing all Aira data."})
+        raise HTTPException(409, detail={"code": "busy", "message": "Stop every managed sandbox before exporting or importing all Aira data."})
 
 
 def _checked_local_path(value: Any, field: str) -> Path:
@@ -6929,7 +6929,7 @@ async def queue_background_provider_message(websocket: WebSocket, chat: ChatRunt
 _AGENT_TOOLS = (
     ToolSpec(
         name="shell",
-        description="Run a shell command inside this chat's virtual machine. Returns stdout, stderr, and the exit code.",
+        description="Run a shell command inside this chat's sandbox. Returns stdout, stderr, and the exit code.",
         parameters={
             "type": "object",
             "properties": {"command": {"type": "string", "description": "The shell command to execute."}},
@@ -6938,17 +6938,17 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="capability_check",
-        description="Check whether an optional runtime capability is installed in this chat's guest VM. Use a capability ID from the capability catalog.",
+        description="Check whether an optional runtime capability is installed in this chat's sandbox. Use a capability ID from the capability catalog.",
         parameters={"type": "object", "properties": {"capability_id": {"type": "string"}}, "required": ["capability_id"]},
     ),
     ToolSpec(
         name="capability_install",
-        description="Install the allowlisted dependencies for a capability inside this chat's guest VM. This never installs packages on the host.",
+        description="Install the allowlisted dependencies for a capability inside this chat's sandbox. This never installs packages on the host.",
         parameters={"type": "object", "properties": {"capability_id": {"type": "string"}}, "required": ["capability_id"]},
     ),
     ToolSpec(
         name="read_file",
-        description="Return the text contents of one file inside the virtual machine.",
+        description="Return the text contents of one file inside the sandbox.",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string", "description": "Absolute guest file path."}},
@@ -6957,7 +6957,7 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="list_dir",
-        description="List one directory inside the virtual machine.",
+        description="List one directory inside the sandbox.",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string", "description": "Absolute guest directory path."}},
@@ -6966,7 +6966,7 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="write_file",
-        description="Create or replace one file inside the virtual machine with UTF-8 text content.",
+        description="Create or replace one file inside the sandbox with UTF-8 text content.",
         parameters={
             "type": "object",
             "properties": {
@@ -6978,7 +6978,7 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="screenshot",
-        description="Capture the virtual machine display. The user can see it in the Agent Lens GUI surface; you receive the resolution.",
+        description="Capture the sandbox desktop. The user can see it in the Agent Lens GUI surface; you receive the resolution.",
         parameters={"type": "object", "properties": {}},
     ),
     ToolSpec(
@@ -7124,7 +7124,7 @@ _AGENT_TOOLS = (
         name="read_spill",
         description=(
             "List or read tool output that was spilled to oversized-output "
-            "storage inside the virtual machine. Without a path, lists the available spill files."
+            "storage inside the sandbox. Without a path, lists the available spill files."
         ),
         parameters={
             "type": "object",
@@ -7323,8 +7323,8 @@ _AGENT_TOOLS = (
     ToolSpec(
         name="gui_click",
         description=(
-            "Click at GUI coordinates inside the VM desktop (via "
-            "PyAutoGUI/xdotool). Use after screenshot observation. Returns new screenshot resolution."
+            "Click at GUI coordinates on the sandbox desktop, through the desktop's "
+            "own control channel. Use gui_observe first to see the windows and where they are."
         ),
         parameters={
             "type": "object",
@@ -7338,7 +7338,7 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="gui_type",
-        description="Type text into the VM desktop focused window.",
+        description="Type text into the sandbox desktop's focused window. The channel focuses the active window first, so this works without a click.",
         parameters={
             "type": "object",
             "properties": {
@@ -7350,7 +7350,7 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="gui_scroll",
-        description="Scroll the VM desktop (positive down, negative up).",
+        description="Scroll the sandbox desktop. dy scrolls down (positive) or up (negative), dx scrolls right or left, in pixels.",
         parameters={
             "type": "object",
             "properties": {"dx": {"type": "integer"}, "dy": {"type": "integer"}},
@@ -7358,10 +7358,25 @@ _AGENT_TOOLS = (
         },
     ),
     ToolSpec(
+        name="gui_key",
+        description=(
+            "Press a key or a chord in the sandbox desktop's focused window: Return, "
+            "Escape, Tab, ctrl+l, alt+F4. gui_type types text; this presses the keys that "
+            "are not text."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "combo": {"type": "string", "description": "Key or chord, such as Return or ctrl+l."}
+            },
+            "required": ["combo"],
+        },
+    ),
+    ToolSpec(
         name="gui_observe",
         description=(
-            "Capture VM display for GUI iteration (computer-observer). "
-            "Returns resolution and makes image available in GUI tab."
+            "Look at the sandbox desktop: the display size and every window on it with its "
+            "size and position, and refresh the image in the GUI tab. Use this before clicking."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
     ),    ToolSpec(
@@ -7475,6 +7490,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_click", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_type", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
+        AgentToolMetadata("gui_key", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
         AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
         AgentToolMetadata("clipboard", timeout_seconds=20, category="gui", mutates=True),
@@ -8294,7 +8310,7 @@ def _agent_tool_executor(
             )
             listing = (result.stdout or "").strip()
             if not listing:
-                return "no spilled tool output is stored in this virtual machine"
+                return "no spilled tool output is stored in this sandbox"
             return f"spilled files under {_AGENT_SPILL_DIR}:\n{listing}"[:_AGENT_MAX_TOOL_OUTPUT_CHARS]
         candidate = raw if raw.startswith("/") else f"{_AGENT_SPILL_DIR}/{Path(raw).name}"
         normalized = str(PurePosixPath(candidate))
@@ -8690,7 +8706,7 @@ def _agent_tool_executor(
         except Exception as error:
             return f"browser: {error}"
 
-    def handler_gui_click_gui_type_gui_scroll_gui_observe(name: str, args: dict[str, Any]) -> str:
+    def handler_gui_input(name: str, args: dict[str, Any]) -> str:
         """Pointer and keyboard input, through the desktop's own control channel.
 
         This used to shell out with a hardcoded ``DISPLAY=:0`` (the desktop runs
@@ -8725,10 +8741,49 @@ def _agent_tool_executor(
                 dy = int(args.get("dy") or 0)
                 if not (-3000 <= dx <= 3000 and -3000 <= dy <= 3000):
                     return "gui_scroll amount out of range"
-                steps = max(1, min(50, abs(dy) // 120)) if dy else 1
-                client.scroll(int(args.get("x") or 0), int(args.get("y") or 0),
-                              steps if dy >= 0 else -steps)
-                out = f"scrolled {dy}"
+                if not dx and not dy:
+                    return "gui_scroll needs dx or dy"
+                x = int(args.get("x") or 0)
+                y = int(args.get("y") or 0)
+                moved: list[str] = []
+                if dy:
+                    steps = max(1, min(50, abs(dy) // 120))
+                    client.scroll(x, y, steps if dy > 0 else -steps)
+                    moved.append(f"{abs(dy)} down" if dy > 0 else f"{abs(dy)} up")
+                if dx:
+                    # A horizontal delta used to be accepted and thrown away,
+                    # which read as a successful scroll that never happened.
+                    steps = max(1, min(50, abs(dx) // 120))
+                    client.scroll(x, y, steps if dx > 0 else -steps, horizontal=True)
+                    moved.append(f"{abs(dx)} right" if dx > 0 else f"{abs(dx)} left")
+                out = "scrolled " + " and ".join(moved)
+            elif name == "gui_key":
+                combo = str(args.get("combo") or "").strip()
+                if not combo:
+                    return "gui_key needs a combo such as Return or ctrl+l"
+                client.key(combo)
+                out = f"pressed {combo}"
+            elif name == "gui_observe":
+                # The point of observing is to know what is on the desktop, not
+                # just how big it is. The channel asks the window manager for
+                # its client list, so this reports what a person would see.
+                geometry = client.ping().get("geometry") or {}
+                entries = client.windows()
+                width = geometry.get("width") or 0
+                height = geometry.get("height") or 0
+                lines = [f"display {width}x{height}, {len(entries)} window(s)"]
+                for index, entry in enumerate(entries, 1):
+                    lines.append(
+                        f"{index}. {entry.get('name') or '(unnamed)'} "
+                        f"{entry.get('width')}x{entry.get('height')} "
+                        f"at {entry.get('x')},{entry.get('y')}"
+                    )
+                if not entries:
+                    lines.append(
+                        "nothing is mapped: the desktop is blank, so a click or a key "
+                        "would land on the root window"
+                    )
+                out = "\n".join(lines)
             else:
                 out = ""
             shot = vm.capture_screen()
@@ -8782,10 +8837,11 @@ def _agent_tool_executor(
         "host_run_command": handler_host_read_file_host_write_file_host_list_dir_host_run_command,
         "mcp_tool_execute": handler_mcp_tool_execute,
         "export_project": handler_export_project,
-        "gui_click": handler_gui_click_gui_type_gui_scroll_gui_observe,
-        "gui_type": handler_gui_click_gui_type_gui_scroll_gui_observe,
-        "gui_scroll": handler_gui_click_gui_type_gui_scroll_gui_observe,
-        "gui_observe": handler_gui_click_gui_type_gui_scroll_gui_observe,
+        "gui_click": handler_gui_input,
+        "gui_type": handler_gui_input,
+        "gui_scroll": handler_gui_input,
+        "gui_key": handler_gui_input,
+        "gui_observe": handler_gui_input,
         "browser": handler_browser,
         "clipboard": handler_clipboard,
     }

@@ -62,7 +62,8 @@ def test_local_tools_declare_no_machine():
 
 
 def test_machine_tools_still_declare_one():
-    for name in ("shell", "read_file", "write_file", "gui_click", "browser", "run_dev_server"):
+    for name in ("shell", "read_file", "write_file", "gui_click", "gui_key", "gui_observe",
+                 "browser", "run_dev_server"):
         assert bridge._tool_needs_machine(name) is True, name
 
 

@@ -2,7 +2,7 @@
 
 The registry is intentionally allowlisted: skill instructions may request a
 capability by ID, but never supply arbitrary package names or shell commands.
-Checks and installs execute inside the chat's guest VM, not on the host.
+Checks and installs execute inside the chat's sandbox, not on the host.
 """
 from __future__ import annotations
 

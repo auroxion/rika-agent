@@ -239,8 +239,14 @@ class Desktop:
                 d.sync()
                 time.sleep(0.02)
 
-    def scroll(self, x: int, y: int, amount: int) -> None:
-        button = 4 if amount > 0 else 5
+    def scroll(self, x: int, y: int, amount: int, horizontal: bool = False) -> None:
+        # X maps the wheel to buttons: 4/5 are up/down, 6/7 are left/right. A
+        # tool that accepts a horizontal delta and silently scrolls vertically
+        # is worse than one that does not accept it at all.
+        if horizontal:
+            button = 7 if amount > 0 else 6
+        else:
+            button = 4 if amount > 0 else 5
         with self._lock:
             d = self.display
             xtest.fake_input(d, X.MotionNotify, x=int(x), y=int(y))
@@ -495,8 +501,10 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             desktop.press(str(params["combo"]))
             return {"pressed": params["combo"]}, None
         if method == "scroll":
-            desktop.scroll(int(params["x"]), int(params["y"]), int(params.get("amount", 3)))
-            return {"scrolled": int(params.get("amount", 3))}, None
+            desktop.scroll(int(params["x"]), int(params["y"]), int(params.get("amount", 3)),
+                           bool(params.get("horizontal", False)))
+            return {"scrolled": int(params.get("amount", 3)),
+                    "horizontal": bool(params.get("horizontal", False))}, None
         if method == "windows":
             return {"windows": desktop.windows()}, None
         if method == "clipboard_get":

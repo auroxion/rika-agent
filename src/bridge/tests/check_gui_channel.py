@@ -40,7 +40,7 @@ def body_of(source: str, name: str) -> str:
 
 
 source = BACKEND.read_text()
-gui = body_of(source, "handler_gui_click_gui_type_gui_scroll_gui_observe")
+gui = body_of(source, "handler_gui_input")
 browser = body_of(source, "handler_browser")
 
 check("the GUI handler is still there", bool(gui))
@@ -52,11 +52,12 @@ code = "\n".join(
 check("the GUI handler does not set a display of its own", "DISPLAY=" not in code)
 check("the GUI handler does not mask a failed command", "|| echo" not in code)
 for call, tool in (("client.click(", "gui_click"), ("client.type_text(", "gui_type"),
-                   ("client.scroll(", "gui_scroll")):
+                   ("client.scroll(", "gui_scroll"), ("client.key(", "gui_key"),
+                   ("client.windows(", "gui_observe")):
     check(f"{tool} drives the desktop channel", call in gui)
 check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
 
-for tool in ("gui_click", "gui_type", "gui_scroll", "gui_observe", "browser"):
+for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_observe", "browser"):
     entry = re.search(rf'\n        "{tool}": (handler_\w+),', source)
     check(f"{tool} is registered", bool(entry), entry.group(1) if entry else "not registered")
 

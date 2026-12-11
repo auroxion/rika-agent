@@ -155,6 +155,16 @@ see: handshake, one text frame out, frames in until the reply with our id arrive
 `browser` tool is the caller: `targets`, `navigate`, `url`, `text`, `eval`. This is the difference
 between an agent that reads a page and one that guesses from a screenshot.
 
+What the agent can do with it: `shell`, `read_file` / `write_file` / `list_dir`, `screenshot`,
+`gui_observe`, `gui_click`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard` and `browser`.
+`gui_observe` asks the window manager for its client list and returns the display size plus every
+window with its size and position, so a click is aimed at something rather than guessed from a
+picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`
+takes dx and dy and scrolls horizontally with X buttons 6 and 7; it used to accept dx and throw it
+away, which read as a successful scroll that never happened. Typing and chords focus the active
+window first: XTEST keys follow input focus, and a channel that types with no focus reports success
+and delivers nothing.
+
 A restart replaces that socket inside the container, so a cached connection is dead while the
 machine is healthy. `ContainerMachine.client()` pings before it hands the channel out and
 reconnects once if the ping fails, and a channel error closes the connection so the next call
