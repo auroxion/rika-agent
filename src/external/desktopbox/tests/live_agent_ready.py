@@ -23,6 +23,7 @@ usage: live_agent_ready.py <engine.sock> <image>
 from __future__ import annotations
 
 import enum
+import json
 import os
 import struct
 import sys
@@ -269,7 +270,7 @@ try:
     # before navigation says whether loading the page changed anything at all.
     check("the page is drawn, not a blank root", colours > 1, detail)
     check("loading the page changed the display", drawn != shot,
-          "the screenshot is byte for byte the one taken before navigation")
+          "the screenshot is identical to the one taken before navigation")
     clicked = client.cdp("Runtime.evaluate", {
         "expression": "(() => { const el = document.getElementById('marker');"
                       " el.click(); return el.tagName + ':' + el.id; })()",
@@ -277,11 +278,38 @@ try:
     })
     check("CDP clicks by element", clicked.get("result", {}).get("value") == "H1:marker",
           str(clicked.get("result", {}))[:80])
-    # Input has to reach the desktop the screenshots come from. The typing goes
-    # through the control channel; the page reports what it received.
-    evaluate(client, "document.getElementById('box').focus()")
+    # Input has to reach the desktop the screenshots come from, and a browser
+    # keeps keyboard focus in its own address bar until the page is clicked.
+    # Focusing the element in the DOM is not enough: the first version of this
+    # check did that, typed, and read an empty box while the text went into the
+    # omnibox (the screenshot it saved showed "agen" in the address bar). The
+    # click is what moves the browser's focus into the page, which is also what a
+    # person does. The typing itself goes through the control channel.
+    geometry = evaluate(client, "(() => { const r = document.getElementById('box').getBoundingClientRect();"
+                                " return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2}); })()")
+    try:
+        centre = json.loads(geometry or "{}")
+    except ValueError:
+        centre = {}
+    check("the page reports where its input is", isinstance(centre.get("x"), (int, float)),
+          geometry[:80] or "no geometry")
+    if isinstance(centre.get("x"), (int, float)):
+        client.cdp("Page.bringToFront")
+        for event in ("mousePressed", "mouseReleased"):
+            client.cdp("Input.dispatchMouseEvent", {
+                "type": event, "x": centre["x"], "y": centre["y"],
+                "button": "left", "clickCount": 1,
+            })
     client.type_text("agent123")
-    typed = evaluate(client, "document.getElementById('box').value")
+    # Keys reach the page through X, on the browser's own event loop, so the value
+    # is read until it arrives rather than once, immediately after the last key.
+    typed = ""
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        typed = evaluate(client, "document.getElementById('box').value")
+        if typed == "agent123":
+            break
+        time.sleep(0.25)
     check("the channel types into the desktop", typed == "agent123", f"box={typed!r}")
     typed_shot, _ = client.screenshot()
     save_shot("after-typing.png", typed_shot)

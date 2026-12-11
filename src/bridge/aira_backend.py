@@ -7776,7 +7776,13 @@ _AGENT_TOOLS = (
     ),
     ToolSpec(
         name="gui_type",
-        description="Type text into the sandbox desktop's focused window. The channel focuses the active window first, so this works without a click.",
+        description=(
+            "Type text into the sandbox desktop's focused window. The channel focuses the active "
+            "window first, so this works without clicking the window, but focus inside an "
+            "application stays the application's: in a browser the address bar holds it until the "
+            "page itself is clicked, and text typed before that goes into the address bar. Click "
+            "the field with gui_click first when the target is a page."
+        ),
         parameters={
             "type": "object",
             "properties": {
