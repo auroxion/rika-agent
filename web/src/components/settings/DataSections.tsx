@@ -47,7 +47,10 @@ export function SkillsSection() {
   return (
     <Panel title="Skills" intro="Skills are saved instructions you call with @ in the message box.">
       <Group>
-        <Row title="Allow skills" hint="When off, the @ menu stays closed and no skill is applied.">
+        <Row
+          title="Allow skills"
+          hint="Hides the @ menu in this app. The runtime applies a skill only when a message carries one, so this switch decides what you can pick here, not what the runtime accepts."
+        >
           <Switch label="Allow skills" checked={enabled} onChange={(v) => patch('skills', { enabled: v })} />
         </Row>
       </Group>
