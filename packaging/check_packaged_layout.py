@@ -4,11 +4,11 @@
 Every other check runs the bridge from the source tree, where its modules are
 next to it and its dependencies are whatever the developer installed. A package
 is a different world: one directory of copied files, one site-packages tree, and
-no source checkout to fall back on. build-appimage.sh shipped only
-aira_backend.py and web_search.py until tonight, which would have produced an
+no source checkout to fall back on. The old AppImage builder shipped only
+aira_backend.py and web_search.py until it was replaced, which would have produced an
 AppImage that dies on ``from backend_config import ...`` while every test passed.
 
-So this assembles the packaged Python layout the way build-appimage.sh does,
+So this assembles the packaged Python layout the way the bundles do,
 verifies it with verify_release_surface.py, then runs the live bridge harness
 *from inside the layout*: the harness resolves the bridge from its own directory,
 so a turn that completes here is a turn that completed on packaged files only.
@@ -21,7 +21,7 @@ wheelhouse, a missing interpreter); it never skips.
 
 The GTK runtime, the AppImage container and the desktop app itself are outside
 what this can prove: they need meson, ninja and a GTK 4.22.4 build this host
-does not have. packaging/build-appimage.sh stops there with its own message.
+does not have. packaging/the bundle stops there with its own message.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def assemble() -> None:
-    """Copy what build-appimage.sh copies, and nothing else."""
+    """Copy what the bundle copies, and nothing else."""
     if not WHEELHOUSE.is_dir():
         raise SystemExit(
             f"no prepared wheelhouse at {WHEELHOUSE}: run "
@@ -79,7 +79,7 @@ def assemble() -> None:
 
 def _reviewed_packages() -> list[str]:
     """The reviewed package list, read from the builder so the two cannot drift."""
-    text = (ROOT / "packaging" / "build-appimage.sh").read_text()
+    text = (ROOT / "packaging" / "the bundle").read_text()
     block = text.split("AIRA_RUNTIME_WHEEL_NAMES=(", 1)[1].split(")", 1)[0]
     return [line.strip().strip('"') for line in block.splitlines() if line.strip().strip('"')]
 

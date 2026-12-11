@@ -601,7 +601,7 @@ def main() -> int:
     parser.add_argument("--web", action="store_true", help="start the backend and React Web UI (alias for the web command)")
     sub = parser.add_subparsers(dest="command")
 
-    run_parser = sub.add_parser("run", help="start the backend and open GTK when available")
+    run_parser = sub.add_parser("run", help="start the backend and open the web UI")
     run_parser.add_argument("--debug", action="store_true", help="enable redacted diagnostics")
     run_parser.add_argument("--demo", action="store_true", help="run the GTK frontend in in-memory demo mode")
     run_parser.add_argument("--reset", action="store_true", help="clear local app data before starting (app must be closed)")
@@ -609,15 +609,13 @@ def main() -> int:
     backend_parser = sub.add_parser("backend", help="run the local API backend without a graphical frontend")
     backend_parser.add_argument("--debug", action="store_true", help="enable redacted diagnostics")
 
-    gtk_parser = sub.add_parser("gtk", help="open the optional GTK frontend")
-    gtk_parser.add_argument("--debug", action="store_true", help="enable redacted diagnostics")
-    gtk_parser.add_argument("--demo", action="store_true", help="use in-memory demo state")
+    sub.add_parser("gtk", help="removed: the GTK frontend is gone")
 
     web_parser = sub.add_parser("web", help="start the local bridge and React/Vite Web UI")
     web_parser.add_argument("--debug", action="store_true", help="enable redacted diagnostics")
     web_parser.add_argument("--no-open", action="store_true", help="do not open a browser automatically")
 
-    init_parser = sub.add_parser("init", help="prepare development tools, GTK runtime, wheels, and AppImage builder")
+    init_parser = sub.add_parser("init", help="prepare development tools, the wheelhouse and the web dependencies")
     init_parser.add_argument("--python", help="Python interpreter for dependency preparation (default: .venv/bin/python)")
     init_parser.add_argument("--version", help="version to display in the suggested AppImage build command")
     init_parser.add_argument("--skip-dev", action="store_true", help="do not create .venv or install requirements-dev.txt")
@@ -626,8 +624,7 @@ def main() -> int:
     init_parser.add_argument("--skip-gtk-runtime", action="store_true", help="do not build the pinned GTK runtime")
     init_parser.add_argument("--skip-appimagetool", action="store_true", help="do not download appimagetool")
 
-    build_parser = sub.add_parser("build-appimage", help="prepare missing dependencies and build the GTK AppImage")
-    build_parser.add_argument("--version", required=True, help="semantic release version, e.g. 0.2.1")
+    sub.add_parser("build-appimage", help="removed: the bundles are built by the desktop workflow")
 
     sub.add_parser("status", help="show whether the local backend is responding")
     logs_parser = sub.add_parser("logs", help="show recent backend log output")
@@ -651,15 +648,15 @@ def main() -> int:
     command = args.command or "run"
     if command == "init":
         return _initialize_repository(args)
-    if command == "build-appimage":
-        version = args.version.strip()
-        import re
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?", version):
-            parser.error("--version must be semantic versioning, e.g. 0.2.1")
-        env = os.environ.copy()
-        env["AIRA_VERSION"] = version
-        subprocess.run(["bash", str(_HERE.parent / "packaging" / "build-appimage.sh")], cwd=_HERE.parent, env=env, check=True)
-        return 0
+    if command in {"gtk", "build-appimage"}:
+        # The GTK frontend and its AppImage builder were removed with src/gtk. Saying
+        # so is the point: a command that silently did nothing would be worse.
+        print(
+            "The GTK frontend was removed. The desktop app is the Tauri shell in src-tauri "
+            "(CI builds the deb, the AppImage and the release binary), and `aira.py web` "
+            "still runs the bridge with the web UI in a browser."
+        )
+        return 2
 
     if command == "status":
         if health_ready():

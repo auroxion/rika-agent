@@ -42,14 +42,14 @@
           "python3",
           "xdg-utils"
         ],
-        "desktopTemplate": "../packaging/aira-desktop.desktop",
-        "files": {
-          "/usr/share/aira-desktop/bridge": "../src/bridge",
-          "/usr/share/aira-desktop/external": "../src/external",
-          "/usr/share/aira-desktop/micro": "../src/micro",
-          "/usr/share/aira-desktop/python": "../resources/wheels/site-packages"
-        }
+        "desktopTemplate": "../packaging/aira-desktop.desktop"
       }
+    },
+    "resources": {
+      "../src/bridge": "bridge",
+      "../src/external": "external",
+      "../src/micro": "micro",
+      "../resources/wheels/site-packages": "python"
     }
   },
   "mainBinaryName": "aira-desktop"

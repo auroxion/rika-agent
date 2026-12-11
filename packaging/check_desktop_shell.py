@@ -170,16 +170,11 @@ def main() -> int:
     )
 
     deb = config["bundle"]["linux"]["deb"]
-    files = deb.get("files", {})
+    resources = config["bundle"].get("resources", {})
     check(
-        "the deb carries the bridge, its siblings and its dependencies",
-        all(target in files for target in (
-            "/usr/share/aira-desktop/bridge",
-            "/usr/share/aira-desktop/external",
-            "/usr/share/aira-desktop/micro",
-            "/usr/share/aira-desktop/python",
-        )),
-        ", ".join(sorted(files)),
+        "every bundle carries the bridge, its siblings and its dependencies",
+        {"bridge", "external", "micro", "python"} <= set(resources.values()),
+        ", ".join(f"{source} -> {target}" for source, target in resources.items()),
     )
     check(
         "the deb declares what the app actually needs at runtime",
@@ -189,9 +184,7 @@ def main() -> int:
     )
     check(
         "installed paths have no spaces in them",
-        " " not in config["productName"]
-        and all(" " not in target for target in files)
-        and " " not in str(config.get("mainBinaryName", "")),
+        " " not in config["productName"] and " " not in str(config.get("mainBinaryName", "")),
         config["productName"],
     )
 
