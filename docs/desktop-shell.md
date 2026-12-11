@@ -90,6 +90,18 @@ derived from the executable (`/usr/bin/aira-desktop` gives `/usr/share/aira-desk
 the layout `packaging/check_packaged_layout.py` builds and verifies), then the source
 tree for a dev build.
 
+### What the deb carries
+
+`bundle.linux.deb` installs `share/aira-desktop/bridge`, `external` and `micro`
+from `src/`, and declares `python3` and `xdg-utils` next to the WebKit, GTK and
+appindicator libraries. The product name is `aira-desktop` (no space) with
+`mainBinaryName` set, so the binary, the launcher and `/usr/lib/aira-desktop`
+are all space-free; `packaging/aira-desktop.desktop` names the window class
+`io.github.airadesktop`. The bridge's Python dependencies are not in the deb yet:
+the wheelhouse `packaging/prepare-wheelhouse.sh` builds is not in the tree, so CI
+installs them with pip to prove the installed app starts its runtime and answers
+`/health`.
+
 ## Bridge sidecar
 
 The shell starts the bridge and points the web at it.

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Aira Desktop",
+  "productName": "aira-desktop",
   "version": "0.2.0",
   "identifier": "io.github.airadesktop",
   "build": {
@@ -37,9 +37,19 @@
       "deb": {
         "depends": [
           "libwebkit2gtk-4.1-0",
-          "libgtk-3-0"
-        ]
+          "libgtk-3-0",
+          "libayatana-appindicator3-1",
+          "python3",
+          "xdg-utils"
+        ],
+        "desktopTemplate": "packaging/aira-desktop.desktop",
+        "files": {
+          "/usr/share/aira-desktop/bridge": "../src/bridge",
+          "/usr/share/aira-desktop/external": "../src/external",
+          "/usr/share/aira-desktop/micro": "../src/micro"
+        }
       }
     }
-  }
+  },
+  "mainBinaryName": "aira-desktop"
 }

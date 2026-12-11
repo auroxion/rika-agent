@@ -147,3 +147,58 @@ jobs:
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
           retention-days: 14
+
+  install:
+    name: install the deb and start its runtime
+    needs: bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: aira-desktop-linux
+          path: bundle
+
+      - name: Install what the package declares
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 python3-pip xdg-utils xvfb \
+            libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1
+          sudo dpkg -i bundle/*.deb || (sudo apt-get install -f -y && sudo dpkg -i bundle/*.deb)
+
+      # The bridge is not a Debian package, so its Python deps are installed the
+      # same way prepare-wheelhouse.sh collects them. Bundling them is the next
+      # step; this run proves the installed app finds its bridge and starts it.
+      - name: Install the bridge's Python dependencies
+        run: |
+          names=$(python3 - <<'PY'
+          import re, pathlib
+          text = pathlib.Path('packaging/prepare-wheelhouse.sh').read_text()
+          block = text.split('AIRA_RUNTIME_WHEEL_NAMES=(', 1)[1].split(')', 1)[0]
+          print(' '.join(line.strip().strip('"') for line in block.splitlines() if line.strip().strip('"')))
+          PY
+          )
+          python3 -m pip install --break-system-packages $names
+
+      - name: The packaged bridge is where the shell looks for it
+        run: test -f /usr/share/aira-desktop/bridge/aira_backend.py
+
+      # The check that would have caught a deb with no bridge in it: install it,
+      # start it the way a desktop session does, and wait for the runtime's own
+      # health route to answer.
+      - name: Start the installed app and wait for /health
+        run: |
+          set -o pipefail
+          xvfb-run -a aira-desktop > /tmp/app.log 2>&1 &
+          for i in $(seq 1 90); do
+            port=$(ss -ltnp 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\([0-9]*\) .*/\1/p' | sort -u | while read -r candidate; do
+              if curl -fsS "http://127.0.0.1:${candidate}/health" 2>/dev/null | grep -q '"status":"ok"'; then echo "$candidate"; break; fi
+            done | head -1)
+            if [ -n "$port" ]; then echo "the installed app's runtime answered /health on ${port}"; exit 0; fi
+            sleep 2
+          done
+          echo "no /health answer from the installed app"; tail -40 /tmp/app.log; exit 1

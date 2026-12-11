@@ -34,7 +34,11 @@ def main() -> int:
     cargo = (TAURI / "Cargo.toml").read_text()
     main_rs = (TAURI / "src" / "main.rs").read_text()
 
-    check("the config parses and names the app", config["productName"] == "Aira Desktop", config["productName"])
+    check(
+        "the config parses and names the app without a space in its paths",
+        config["productName"] == "aira-desktop" and config.get("mainBinaryName") == "aira-desktop",
+        f"{config['productName']} / {config.get('mainBinaryName')}",
+    )
     # Tauri refuses to bundle an identifier with anything but letters, digits,
     # dots and hyphens, which is why the shell cannot reuse the GTK app's id.
     identifier = config["identifier"]

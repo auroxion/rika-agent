@@ -130,6 +130,19 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
     let directory = bridge_dir(resource_dir)?;
     std::fs::create_dir_all(data_dir).map_err(|error| format!("data directory: {error}"))?;
 
+    // Dependencies the package ships sit next to the bridge, so the app does not
+    // depend on whatever the distribution's Python happens to have installed.
+    let mut python_path = Vec::new();
+    if let Some(share) = directory.parent() {
+        let bundled = share.join("python");
+        if bundled.is_dir() {
+            python_path.push(bundled.display().to_string());
+        }
+    }
+    if let Ok(existing) = std::env::var("PYTHONPATH") {
+        python_path.push(existing);
+    }
+
     let mut child = Command::new(python_command())
         .current_dir(&directory)
         .arg("-m")
@@ -142,6 +155,7 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
         .arg("--log-level")
         .arg("warning")
         .env("AIRA_DATA_DIR", data_dir)
+        .env("PYTHONPATH", python_path.join(":"))
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

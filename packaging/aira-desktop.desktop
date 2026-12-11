@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Development;
+Comment={{comment}}
+Exec={{exec}}
+Icon={{icon}}
+Name=Aira Desktop
+StartupWMClass=io.github.airadesktop
+Terminal=false
+Type=Application
