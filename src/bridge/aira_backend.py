@@ -2924,6 +2924,57 @@ def _fetch_provider_models(
     return None, last_error
 
 
+def _provider_model_urls(kind: str, base: str) -> list[str]:
+    """Where to ask one provider kind for its model list."""
+    if kind == "ollama":
+        root = base.replace("/v1", "").rstrip("/")
+        return [root + "/api/tags", base.rstrip("/") + "/models"]
+    return [base.rstrip("/") + "/models"]
+
+
+def _provider_model_headers(kind: str, credential: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {"Accept": "application/json", "User-Agent": "aira-desktop/0.1"}
+    if not credential:
+        return headers
+    if kind == "anthropic":
+        headers["x-api-key"] = credential
+        headers["anthropic-version"] = "2023-06-01"
+    elif kind in {"google", "google_gemini", "google-gemini"}:
+        headers["x-goog-api-key"] = credential
+    else:
+        headers["Authorization"] = f"Bearer {credential}"
+    return headers
+
+
+def _models_from_payload(data: Any) -> list[str]:
+    models: list[str] = []
+    if isinstance(data, dict):
+        raw = data.get("data") or data.get("models") or []
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    models.append(item["id"])
+                elif isinstance(item, dict) and isinstance(item.get("name"), str):
+                    models.append(item["name"].split("/")[-1])
+                elif isinstance(item, str):
+                    models.append(item)
+    return sorted(set(models))[:200]
+
+
+async def _fetch_provider_model_ids(kind: str, base: str, credential: str | None) -> list[str]:
+    """Ask a provider server what models it offers. Raises HTTPException(502)."""
+    ctx = ssl.create_default_context()
+    data, last_exc = await asyncio.to_thread(
+        _fetch_provider_models, _provider_model_urls(kind, base), _provider_model_headers(kind, credential), ctx
+    )
+    if data is None:
+        raise HTTPException(
+            502,
+            detail={"code": "provider_unavailable", "message": f"Could not fetch models: {last_exc}"},
+        ) from last_exc
+    return _models_from_payload(data)
+
+
 @app.get("/api/providers/{provider_id}/remote-models")
 async def get_remote_models_api(provider_id: str) -> dict[str, Any]:
     try:
@@ -2944,48 +2995,41 @@ async def get_remote_models_api(provider_id: str) -> dict[str, Any]:
             }.get(profile.kind.value, "") or {
                 "google-gemini": "https://generativelanguage.googleapis.com/v1beta",
             }.get(profile.kind.value, "")
-        # Build real fetch URL — ollama uses /api/tags, others use /models
-        if profile.kind.value == "ollama":
-            # Try Ollama native /api/tags first, then OpenAI compat /v1/models
-            base_root = base.replace("/v1", "").rstrip("/")
-            urls = [base_root + "/api/tags", base.rstrip("/") + "/models"]
-        else:
-            urls = [base.rstrip("/") + "/models"]
-        headers: dict[str, str] = {"Accept": "application/json", "User-Agent": "aira-desktop/0.1"}
-        if credential:
-            if profile.kind.value == "anthropic":
-                headers["x-api-key"] = credential
-                headers["anthropic-version"] = "2023-06-01"
-            elif profile.kind.value in {"google", "google_gemini", "google-gemini"}:
-                headers["x-goog-api-key"] = credential
-            else:
-                headers["Authorization"] = f"Bearer {credential}"
-        ctx = ssl.create_default_context()
-        data, last_exc = await asyncio.to_thread(_fetch_provider_models, urls, headers, ctx)
-        if data is None:
-            raise HTTPException(
-                502,
-                detail={
-                    "code": "provider_unavailable",
-                    "message": f"Could not fetch models: {last_exc}",
-                },
-            ) from last_exc
-        models: list[str] = []
-        if isinstance(data, dict):
-            raw = data.get("data") or data.get("models") or []
-            if isinstance(raw, list):
-                for item in raw:
-                    if isinstance(item, dict) and isinstance(item.get("id"), str):
-                        models.append(item["id"])
-                    elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                        models.append(item["name"].split("/")[-1])
-                    elif isinstance(item, str):
-                        models.append(item)
-        return {"provider_id": provider_id, "models": sorted(set(models))[:200], "base_url": base}
+        models = await _fetch_provider_model_ids(profile.kind.value, base, credential)
+        return {"provider_id": provider_id, "models": models, "base_url": base}
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(500, detail={"code": "internal", "message": str(exc)}) from exc
+
+
+@app.post("/api/providers/models-preview")
+async def preview_provider_models_api(payload: dict[str, Any]) -> dict[str, Any]:
+    """What models a provider would report, before any profile exists.
+
+    Adding a provider used to mean typing model ids into a textarea. The honest
+    list comes from the server itself, and asking for it has to work before the
+    profile is saved, so this takes the same base URL and key the dialog holds and
+    touches nothing: the key is used for this request and dropped.
+    """
+    kind = str(payload.get("kind") or "").strip()
+    entry = next(
+        (
+            value
+            for key, value in CATALOG.items()
+            if str(getattr(key, "value", key)) == kind or str(key) == kind
+        ),
+        None,
+    )
+    if entry is None:
+        raise HTTPException(400, detail={"code": "validation", "message": "Choose a provider kind."})
+    base = str(payload.get("base_url") or "").strip() or str(getattr(entry, "default_base_url", "") or "")
+    if not base:
+        raise HTTPException(400, detail={"code": "validation", "message": "This provider needs a base URL."})
+    key = payload.get("api_key")
+    credential = key.strip() if isinstance(key, str) and key.strip() else None
+    models = await _fetch_provider_model_ids(kind, base, credential)
+    return {"kind": kind, "base_url": base, "models": models}
 
 
 @app.put("/api/providers/{provider_id}")
