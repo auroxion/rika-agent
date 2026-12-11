@@ -1699,7 +1699,7 @@ runtime = DesktopRuntime()
 
 @asynccontextmanager
 async def _bridge_lifespan(_app: FastAPI):
-    """Release app-owned QEMU guests, stop loops, and seal encrypted data on shutdown."""
+    """Stop this app's sandboxes and loops, and seal encrypted data, on shutdown."""
     runtime.start_scheduler()
     await _start_bot_hosts()
     try:
@@ -4198,7 +4198,7 @@ async def record_mcp_approval_api(payload: dict[str, Any]) -> dict[str, Any]:
 
 @app.get("/api/machine/snapshots/{chat_id}")
 async def list_machine_snapshots_api(chat_id: str) -> dict[str, Any]:
-    """List internal QEMU snapshots of the chat's running machine."""
+    """List the filesystem snapshots the chat's running sandbox holds."""
     if not _KEY_NAME_PATTERN.fullmatch(chat_id):
         raise HTTPException(400, detail={"code": "validation", "message": "Chat identifier is invalid."})
     managed = runtime.machines.get(chat_id)
@@ -7224,10 +7224,12 @@ async def queue_background_provider_message(websocket: WebSocket, chat: ChatRunt
     if runtime.store.get_conversation(chat.chat_id) is None:
         runtime.store.create_conversation(chat.chat_id, _title_from_first_message(user_content or text))
     _record_pending_attachments(chat)
-    image_meta = await _transcribe_pending_images(chat)
-    audio_meta = await _transcribe_pending_audio(chat)
-    attachment_context, _attachment_meta = _attachment_context(chat)
-    _attachment_meta = {**_attachment_meta, **image_meta}
+    # The transcription is the point here: it sets each attachment's text, which
+    # _attachment_context folds into the queued request. A detached job has nowhere
+    # to report per-attachment metadata, so the maps it returns are not kept.
+    await _transcribe_pending_images(chat)
+    await _transcribe_pending_audio(chat)
+    attachment_context, _ = _attachment_context(chat)
     skill_context = runtime.skills.provider_context(
         chat.chat_id, chat.workspace_root, exclude_ids=_disabled_skill_ids()
     )
@@ -8414,7 +8416,7 @@ def _agent_tool_executor(
 
     def handler_shell(name: str, args: dict[str, Any]) -> str:
         command = str(args["command"])
-        # Async polling keeps the single virtio channel responsive for
+        # Async polling keeps the machine's control channel responsive for
         # terminal and preview operations while the command runs.
         final = None
         for status in manager.exec_iter(machine_id, ["bash", "-lc", command], timeout_seconds=_timeout(name)):
@@ -8912,7 +8914,11 @@ def _agent_tool_executor(
                     },
                 ),
             )
-        return f"dev server started pid={pid} on guest port {port}; host preview is unavailable until a QEMU hostfwd is configured. Guest URL: {guest_url}"
+        return (
+            f"dev server started pid={pid} on port {port} inside the sandbox. "
+            "The host has no route to that port, so open it from inside the sandbox "
+            f"at {guest_url}"
+        )
 
     def handler_read_spill(name: str, args: dict[str, Any]) -> str:
         raw = str(args.get("path") or "").strip()

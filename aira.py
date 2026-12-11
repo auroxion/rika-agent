@@ -128,6 +128,32 @@ else:
 _MICRO_DIRS = _resolve_micro_dirs(_BRIDGE_FILE)
 _SANDBOX_DIRS = _resolve_sandbox()
 
+def build_python_path() -> str:
+    """The import path the bridge and the sandbox packages expect.
+
+    `run`, `web` and `backend` spawn the bridge with this environment, so the
+    launcher does build a PYTHONPATH: the packaged layout puts the bridge and the
+    contract packages in different directories, and the child interpreter does not
+    inherit this process's `sys.path`.
+    """
+    entries: list[str] = []
+    if BRIDGE_DIR.is_dir():
+        entries.append(str(BRIDGE_DIR))
+    for d in _SANDBOX_DIRS:
+        if str(d) not in entries:
+            entries.append(str(d))
+    for micro_base in _MICRO_DIRS:
+        if micro_base.is_dir():
+            entries.append(str(micro_base))
+            for p in sorted(micro_base.iterdir()):
+                if (p / "src").is_dir():
+                    s = str(p / "src")
+                    if s not in entries:
+                        entries.append(s)
+    existing = os.environ.get("PYTHONPATH", "")
+    return ":".join([*entries, existing]) if existing else ":".join(entries)
+
+
 def _sandbox_report() -> dict[str, object]:
     """Readiness of the container sandbox: a socket that answers, an image, a start."""
     override = os.environ.get("AIRA_SANDBOX_SOCKET")
@@ -273,6 +299,50 @@ def start_backend(env: dict[str, str]) -> subprocess.Popen:
     tail = BACKEND_LOG.read_text(errors="replace")[-2000:]
     sys.stderr.write(tail)
     raise SystemExit("aira: the local bridge did not become healthy")
+
+
+def _wait_for_backend(env: dict[str, str], *, debug: bool = False) -> int:
+    """Run the bridge without requiring any graphical toolkit."""
+    if health_ready():
+        raise SystemExit("aira: backend is already responding; refusing to start a duplicate instance")
+    backend = start_backend(env)
+    print(f"aira: backend ready at http://127.0.0.1:{PORT}", file=sys.stderr)
+
+    def shutdown(signum=None, frame=None):
+        _stop_process(backend)
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        return backend.wait()
+    finally:
+        _stop_process(backend)
+
+
+def _wait_for_existing_backend() -> int:
+    """Keep the launcher attached to an already-running backend in headless mode."""
+    print(f"aira: backend already running at http://127.0.0.1:{PORT}; press Ctrl-C to detach", file=sys.stderr)
+
+    def detach(signum=None, frame=None):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGINT, detach)
+    signal.signal(signal.SIGTERM, detach)
+    while health_ready():
+        time.sleep(0.5)
+    return 0
+
+
+def _build_runtime_env(debug: bool = False) -> dict[str, str]:
+    """The environment the bridge and the web dev server are started with."""
+    env = dict(os.environ)
+    env["AIRA_PORT"] = str(PORT)
+    env["AIRA_DATA_DIR"] = str(DATA_ROOT)
+    env["PYTHONPATH"] = build_python_path()
+    if debug:
+        env["AIRA_DEBUG"] = "1"
+    return env
 
 
 def _require_bridge() -> None:

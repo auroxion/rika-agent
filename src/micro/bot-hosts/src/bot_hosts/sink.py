@@ -8,13 +8,12 @@ window does, with no second implementation of the runtime.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
-from .render import MAX_MESSAGE_CHARS, WorkBubble, escape_html, markdown_to_telegram_html, split_html
+from .render import MAX_MESSAGE_CHARS, WorkBubble, split_html
 from .telegram import TelegramBotApi, TelegramError
 
 STOP_CALLBACK = "stop"

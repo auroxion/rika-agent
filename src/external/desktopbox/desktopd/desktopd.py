@@ -26,7 +26,6 @@ import base64
 import json
 import os
 import pty
-import shlex
 import shutil
 import stat
 import socket
