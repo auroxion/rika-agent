@@ -150,6 +150,23 @@ the turn with the mention stripped. What you try there is what the group does.
 A bot's `groupReplyMode` is `addressed` (the default) or `every-message`; the API
 accepts and returns it in both camelCase and snake_case.
 
+## Verifying a change
+
+`src/micro/bot-hosts/tests/live_bots.py` drives the real bridge against three
+local fakes, a Docker Engine socket, an OpenAI-compatible provider and the Bot
+API, so nothing leaves the machine and no real bot is involved. It proves what
+the unit tests cannot: the poll loop runs, a stranger is ignored, one thinking
+message is edited in place, the answer comes back through a provider, the chat
+is stored as an ordinary Aira conversation, a group is answered only when
+someone addresses the bot, and switching the group mode takes effect without a
+restart. It exits 77 when the fakes cannot start here, which `python3 check.py`
+reports as a skip with the reason.
+
+The unit suite beside it, `tests/test_bot_hosts.py`, covers the pieces: chunking
+and HTML escaping, the owner gate, the command router and the retired commands,
+the confirm buttons, the second-message line, the manager's start and stop, and
+the group addressing rules.
+
 ## Parity with rika's Telegram bot
 
 Read this section to tell whether the port is finished without reading the tests.

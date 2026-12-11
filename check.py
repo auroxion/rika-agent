@@ -37,6 +37,9 @@ ENGINE_SOCKETS = (
     "/run/podman/podman.sock",
 )
 
+#: Exit status a suite uses to say it could not run here rather than failing.
+SKIP_EXIT = 77
+
 #: Modules the live harness and the bridge need. Probed once, so a run under a
 #: bare interpreter says which package is missing instead of failing a suite.
 BRIDGE_MODULES = ("fastapi", "uvicorn", "websockets")
@@ -184,20 +187,26 @@ def plan(slow: bool) -> list[Suite]:
             )
         )
 
-    # live: the bridge harness drives a real bridge, socket and turn
-    harness = ROOT / "src" / "bridge" / "tests" / "live_bridge.py"
-    if harness.is_file():
-        gap = missing_modules(interpreter, BRIDGE_MODULES)
+    # live: scripts that drive a real bridge, socket and turn against local
+    # fakes. The sandbox's live scripts need a container engine and are planned
+    # with that group further down.
+    live_scripts = [ROOT / "src" / "bridge" / "tests" / "live_bridge.py"]
+    live_scripts += sorted((ROOT / "src" / "micro").glob("*/tests/live_*.py"))
+    gap = missing_modules(interpreter, BRIDGE_MODULES)
+    live_skip = (
+        f"{interpreter} cannot import {', '.join(gap)} (pip install -r requirements.txt)" if gap else ""
+    )
+    for script in live_scripts:
+        if not script.is_file():
+            continue
+        package = script.parent.parent.name
+        name = "live:bridge-harness" if script.parent.parent.name == "bridge" else f"live:{package}"
         suites.append(
             Suite(
-                name="live:bridge-harness",
+                name=name,
                 group="live",
-                argv=[interpreter, str(harness)],
-                skip=(
-                    f"{interpreter} cannot import {', '.join(gap)} (pip install -r requirements.txt)"
-                    if gap
-                    else ""
-                ),
+                argv=[interpreter, str(script)],
+                skip=live_skip,
                 timeout=600,
             )
         )
@@ -347,6 +356,16 @@ def run_suite(suite: Suite, env: dict[str, str], verbose: bool) -> Result:
             note=f"timed out after {suite.timeout}s",
         )
     seconds = time.monotonic() - started
+    if completed.returncode == SKIP_EXIT:
+        reason = next(
+            (
+                line.removeprefix("SKIP:").strip()
+                for line in (completed.stdout or "").splitlines()
+                if line.startswith("SKIP:")
+            ),
+            "the suite reported that it could not run here",
+        )
+        return Result(suite, "skip", seconds, note=reason)
     if completed.returncode == 0:
         return Result(suite, "pass", seconds)
     body = "" if verbose else ((completed.stdout or "") + (completed.stderr or ""))
