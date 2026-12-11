@@ -205,10 +205,13 @@ jobs:
       # inside it, so nothing is installed with pip here.
       - name: The packaged bridge is where the shell looks for it
         run: |
-          test -f /usr/share/aira-desktop/bridge/aira_backend.py
-          test -d /usr/share/aira-desktop/python/fastapi
-          test -d /usr/share/aira-desktop/python/uvicorn
-          PYTHONPATH=/usr/share/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
+          test -f /usr/lib/aira-desktop/bridge/aira_backend.py
+          test -d /usr/lib/aira-desktop/python/fastapi
+          test -d /usr/lib/aira-desktop/python/uvicorn
+          test -d /usr/lib/aira-desktop/external/desktopbox
+          test -d /usr/lib/aira-desktop/micro
+          test ! -e /usr/share/aira-desktop
+          PYTHONPATH=/usr/lib/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
 
       # The check that would have caught a deb with no bridge in it: install it,
       # start it the way a desktop session does, and wait for the runtime's own

@@ -87,8 +87,9 @@ instead of starting a second bridge.
 
 In order: `AIRA_BRIDGE_DIR`, the Tauri resource directory, `<prefix>/share/aira-desktop/bridge`
 derived from the executable (`/usr/bin/aira-desktop` gives `/usr/share/aira-desktop/bridge`,
-the layout `packaging/check_packaged_layout.py` builds and verifies), then the source
-tree for a dev build.
+for a distribution package that installs there), then the source tree for a dev build.
+The deb and the AppImage put the bridge in the Tauri resource directory instead,
+`/usr/lib/aira-desktop/bridge`, which the resource-dir step above finds first.
 
 ### What the deb carries
 
@@ -101,7 +102,7 @@ are all space-free; `packaging/aira-desktop.desktop` names the window class
 `prepare-wheelhouse.sh` resolves them for the oldest supported interpreter (3.10,
 `x86_64-manylinux_2_28`) rather than the runner's, the bundle job copies
 `resources/wheels` in, and the deb installs `site-packages` at
-`/usr/share/aira-desktop/python`, which the shell puts on `PYTHONPATH`. The
+`/usr/lib/aira-desktop/python`, which the shell puts on `PYTHONPATH`. The
 install job then installs the deb, starts it under xvfb and waits for `/health`.
 
 ## Bridge sidecar
@@ -129,7 +130,8 @@ The shell starts the bridge and points the web at it.
 ### Packaging handoff
 
 The sandbox/packaging work owns the release layout. The shell expects the
-bridge sources at `<install root>/usr/share/aira-desktop/bridge`
+bridge sources at `<install root>/usr/lib/aira-desktop/bridge`, the resource
+directory Tauri derives from `/usr/bin/aira-desktop`
 (`aira_backend.py` and its package), which is what
 `packaging/check_packaged_layout.py` already describes, so a package that keeps
 that path needs no change here. `AIRA_BRIDGE_DIR` exists to point a package at
