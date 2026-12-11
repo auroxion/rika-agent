@@ -1,10 +1,13 @@
 # Build the package an Arch user actually installs, and prove it installs.
 #
 # The PKGBUILD in packaging/aur is the primary artifact for Arch (CachyOS
-# included). This builds it with makepkg on real Arch inside archlinux/base-devel,
-# uploads the .pkg.tar.zst, installs it into a clean Arch container and checks
-# that the installed layout is the reviewed one and that the launcher and the
-# bridge resolve out of /usr/share/aira-desktop rather than the source tree.
+# included). It carries the Tauri desktop shell from src-tauri, the Python
+# bridge the shell starts as a sidecar, and the reviewed micro contract
+# packages. This builds it with makepkg on real Arch inside
+# archlinux/base-devel, uploads the .pkg.tar.zst, installs it into a clean Arch
+# container and then checks what a user would get: the shell binary and its
+# shared libraries, the launcher entry and the icon it names, the reviewed
+# package layout, and the packaged bridge actually answering /health.
 name: arch package
 
 on:
@@ -15,7 +18,8 @@ on:
       - "src/bridge/**"
       - "src/micro/**"
       - "src/external/desktopbox/**"
-      - "aira.py"
+      - "src-tauri/**"
+      - "web/**"
       - ".github/workflows/arch-package.yml"
   pull_request:
     paths:
@@ -27,7 +31,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
-    timeout-minutes: 40
+    # The shell is a Rust build with webkit bindings; the first build has no
+    # cache in this container, so it gets the time a cold cargo build needs.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +55,14 @@ jobs:
           tar --exclude-vcs --transform 's,^\.,aira-desktop,' -czf "$work/aira-desktop/${pkgver}.tar.gz" .
           sed -i "s|^source=.*|source=(\"${pkgver}.tar.gz\")|" "$work/aira-desktop/PKGBUILD"
           sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" "$work/aira-desktop/PKGBUILD"
+          # makepkg --nodeps does not install makedepends, so install them here:
+          # rust and node build the shell, the webkit/gtk stack links it, and the
+          # python packages are what the bridge runs on.
+          pacman -S --noconfirm --needed \
+            rust cargo nodejs npm pkgconf \
+            webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg openssl \
+            python python-fastapi python-pydantic uvicorn python-websockets \
+            python-argon2-cffi python-cryptography python-yaml curl
           chown -R builder "$work"
           su builder -c "cd '$work/aira-desktop' && makepkg --noconfirm --nodeps --force"
           ls -l "$work/aira-desktop"/*.pkg.tar.zst
@@ -66,9 +80,20 @@ jobs:
           set -euo pipefail
           pacman -U --noconfirm --nodeps /tmp/*.pkg.tar.zst
           test -x /usr/bin/aira-desktop
+          # The shell, not the GTK client: a dynamically linked binary that
+          # links webkit and resolves every one of its libraries.
+          file /usr/bin/aira-desktop
+          ldd /usr/bin/aira-desktop > /tmp/ldd.txt
+          grep -q webkit2gtk /tmp/ldd.txt
+          if grep 'not found' /tmp/ldd.txt; then
+            echo "the installed shell cannot load a library it links against" >&2
+            exit 1
+          fi
           test -f /usr/share/aira-desktop/bridge/aira_backend.py
           test -f /usr/share/aira-desktop/external/desktopbox/desktopd/desktopd.py
           test -f /usr/share/applications/aira-desktop.desktop
+          # The GTK client is not part of this package.
+          test ! -d /usr/share/aira-desktop/gtk
           ls /usr/share/aira-desktop
           pacman -Ql aira-desktop | wc -l
 
@@ -79,26 +104,70 @@ jobs:
           # pacman, so the bundled-wheelhouse rule does not apply to it.
           python packaging/verify_release_surface.py --appdir / --no-wheelhouse
 
-      - name: The launcher and the bridge resolve out of the package
+      - name: The launcher entry names an icon and a window class that exist
         run: |
           set -euo pipefail
-          pacman -S --noconfirm --needed python-fastapi python-pydantic uvicorn \
-            python-websockets python-argon2-cffi python-cryptography python-yaml
-          /usr/bin/aira-desktop --version
-          # Import the bridge from the installed tree only: if the package is
-          # missing a module, this fails here rather than on the user's machine.
-          printf '%s\n' \
-            'import sys' \
-            'sys.path.insert(0, "/usr/share/aira-desktop/bridge")' \
-            'import aira_backend' \
-            'print("bridge imported from", aira_backend.__file__)' \
-            'assert aira_backend.__file__.startswith("/usr/share/aira-desktop/bridge/")' \
-            > /tmp/import_check.py
-          env -i PATH=/usr/bin:/bin HOME=/root AIRA_SHARE_DIR=/usr/share/aira-desktop \
-            python /tmp/import_check.py
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          desktop = Path("/usr/share/applications/aira-desktop.desktop").read_text()
+          icon = re.search(r"^Icon=(.+)$", desktop, re.M).group(1).strip()
+          wm_class = re.search(r"^StartupWMClass=(.+)$", desktop, re.M).group(1).strip()
+          identifier = json.loads(Path("src-tauri/tauri.conf.json").read_text())["identifier"]
+
+          installed = [p for p in Path("/usr/share/icons").rglob(icon + ".*")]
+          assert installed, f"the launcher names Icon={icon} but no icon by that name is installed"
+          assert wm_class == identifier, f"StartupWMClass={wm_class} but the shell bundles as {identifier}"
+          assert "AIRA_BRIDGE_DIR=/usr/share/aira-desktop/bridge" in desktop, "the launcher does not point the shell at the installed bridge"
+          print("launcher: icon", icon, "installed at", installed[0])
+          print("launcher: StartupWMClass", wm_class, "matches the shell identifier")
+          PY
+
+      - name: The packaged bridge boots and answers
+        run: |
+          set -euo pipefail
+          # Start it exactly the way the shell does: cwd is the installed bridge
+          # directory, uvicorn serves aira_backend:app, and the only environment
+          # it gets is a data directory. Importing the module proved the files
+          # are there; this proves the runtime works.
+          install -d /tmp/aira-home
+          cd /usr/share/aira-desktop/bridge
+          env -i PATH=/usr/bin:/bin HOME=/tmp/aira-home AIRA_DATA_DIR=/tmp/aira-home/data \
+            PYTHONUNBUFFERED=1 python -m uvicorn aira_backend:app \
+            --host 127.0.0.1 --port 8799 --log-level warning > /tmp/bridge.log 2>&1 &
+          echo $! > /tmp/bridge.pid
+          python - <<'PY'
+          import json, sys, time, urllib.request
+
+          last = None
+          for _ in range(90):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8799/health", timeout=1) as response:
+                      body = response.read().decode()
+                  payload = json.loads(body)
+                  assert payload.get("status") == "ok", payload
+                  print("health", response.status, body)
+                  sys.exit(0)
+              except Exception as error:  # not up yet, or not healthy
+                  last = error
+                  time.sleep(1)
+          print("the packaged bridge never answered /health:", repr(last))
+          raise SystemExit(1)
+          PY
+          pid=$(cat /tmp/bridge.pid)
+          kill "$pid" 2>/dev/null || true
+          for _ in $(seq 1 10); do
+            kill -0 "$pid" 2>/dev/null || exit 0
+            sleep 1
+          done
+          echo "the bridge ignored SIGTERM" >&2
+          exit 1
 
       - name: What the package said when something failed
         if: failure()
         run: |
           pacman -Q aira-desktop || true
           ls -R /usr/share/aira-desktop 2>/dev/null | head -50 || true
+          tail -50 /tmp/bridge.log 2>/dev/null || true
+          tail -60 /tmp/build/aira-desktop/src/aira-desktop/build/aira-desktop-*/pkgbuild.log 2>/dev/null || true

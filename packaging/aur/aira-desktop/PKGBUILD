@@ -1,17 +1,23 @@
 # Maintainer: Chafiq El IBRAHIMI <piratheon>
 # Contributor: Aira Desktop contributors
+#
+# The package carries the desktop shell he actually uses: the Tauri binary from
+# src-tauri, the Python bridge it starts as a sidecar, the reviewed micro
+# contract packages and the launcher entry. The GTK client is not packaged.
 
 pkgname=aira-desktop
 pkgver=0.2.0
 pkgrel=1
-pkgdesc='Local-first GTK4/libadwaita agentic workbench (native install)'
-arch=('any')
-url='https://github.com/piratheon/aira-desktop'
+pkgdesc='Local-first agentic workbench: Tauri shell, local bridge and web frontend'
+arch=('x86_64' 'aarch64')
+# COPYING in the repository is the Apache License 2.0. src-tauri/Cargo.toml
+# still says AGPL-3.0-or-later, which disagrees; the package follows COPYING.
+url='https://github.com/auroxion/rika-agent'
 license=('Apache-2.0')
 depends=(
-  'python' 'python-gobject' 'gtk4' 'libadwaita' 'vte4'
-  'python-fastapi' 'python-pydantic' 'uvicorn' 'python-websockets'
+  'python' 'python-fastapi' 'python-pydantic' 'uvicorn' 'python-websockets'
   'python-argon2-cffi' 'python-cryptography' 'python-yaml'
+  'webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'librsvg' 'openssl'
   'podman' 'curl'
 )
 optdepends=(
@@ -20,12 +26,22 @@ optdepends=(
   'docker: alternative container runtime (Docker Engine API)'
   'noto-fonts: recommended fonts inside the sandbox desktop'
 )
-makedepends=('git')
+makedepends=('git' 'rust' 'cargo' 'nodejs' 'npm' 'pkgconf')
 provides=('aira-desktop')
 conflicts=('aira-desktop-bin' 'aira-desktop-git')
-source=("${pkgname}::git+${url}.git#branch=main")
+# Build the branch this package is developed on. The previous source pointed at
+# a repository that answers 404, so a plain `makepkg` could not download it.
+source=("${pkgname}::git+${url}.git#branch=dev")
 sha256sums=('SKIP')
 options=('!strip')
+
+build() {
+  cd "${pkgname}"
+  # The shell loads web/dist at build time (frontendDist in tauri.conf.json).
+  npm ci --prefix web
+  npm run build --prefix web
+  cargo build --release --manifest-path src-tauri/Cargo.toml
+}
 
 package() {
   local share="$pkgdir/usr/share/aira-desktop"
@@ -36,10 +52,12 @@ package() {
   local pkg_root="packaging"
   [[ -d "aira/packaging/aur" ]] && pkg_root="aira/packaging"
 
-  # application code
-  install -d "$share"/{bridge,micro,gtk,external,resources}
+  # the desktop shell
+  install -Dm0755 src-tauri/target/release/aira-desktop "$pkgdir/usr/bin/aira-desktop"
+
+  # the bridge the shell starts, and the contract packages it imports
+  install -d "$share"/{bridge,micro,external}
   cp -r "$src_root/bridge/." "$share/bridge/"
-  cp -r "$src_root/gtk/." "$share/gtk/"
   # Only the reviewed contract packages, at the same path the AppImage uses:
   # shipping every directory in src/micro would install scaffolding stubs too.
   local reviewed=(
@@ -57,22 +75,30 @@ package() {
     cp -r "$source_dir" "$share/micro/$package"
   done
   cp -r "$src_root/external/desktopbox/." "$share/external/desktopbox/"
-  if [[ -d "$src_root/skills" ]]; then cp -r "$src_root/skills" "$share/skills"; fi
 
-  # launcher - support source at aira/aira.py or top-level aira.py
-  if [[ -f "aira/aira.py" ]]; then install -Dm0755 aira/aira.py "$pkgdir/usr/bin/aira-desktop"
-  elif [[ -f "aira.py" ]]; then install -Dm0755 aira.py "$pkgdir/usr/bin/aira-desktop"
-  else install -Dm0755 src/../aira.py "$pkgdir/usr/bin/aira-desktop"
+  # launcher entry: it points the shell at the installed bridge, because the
+  # shell looks for the bridge beside itself and this package installs it once,
+  # in /usr/share, for the shell and for anything else that speaks to it.
+  if [[ -f "$pkg_root/aur/aira-desktop/aira-desktop.desktop" ]]; then
+    install -Dm0644 "$pkg_root/aur/aira-desktop/aira-desktop.desktop" \
+      "$pkgdir/usr/share/applications/aira-desktop.desktop"
   fi
 
-  # desktop entry and icon
-  if [[ -f "$pkg_root/aur/aira-desktop/aira-desktop.desktop" ]]; then install -Dm0644 "$pkg_root/aur/aira-desktop/aira-desktop.desktop" "$pkgdir/usr/share/applications/aira-desktop.desktop"
-  elif [[ -f "$pkg_root/aur/aira-desktop.desktop" ]]; then install -Dm0644 "$pkg_root/aur/aira-desktop.desktop" "$pkgdir/usr/share/applications/aira-desktop.desktop"
-  fi
-  if [[ -f "aira/assets/aira-desktop.png" ]]; then install -Dm0644 "aira/assets/aira-desktop.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aira-desktop.png"
-  elif [[ -f "assets/aira-desktop.png" ]]; then install -Dm0644 "assets/aira-desktop.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aira-desktop.png"
-  fi
+  # The launcher names Icon=io.github.airadesktop, so install the shell's own
+  # icons under that name. Looking for assets/aira-desktop.png, which this
+  # repository does not have, installed no icon at all and left the launcher
+  # showing a generic one.
+  local size icon
+  for size in 32 128 256; do
+    case "$size" in
+      32) icon="src-tauri/icons/32x32.png" ;;
+      128) icon="src-tauri/icons/128x128.png" ;;
+      256) icon="src-tauri/icons/128x128@2x.png" ;;
+    esac
+    [[ -f "$icon" ]] || icon="aira/$icon"
+    install -Dm0644 "$icon" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.airadesktop.png"
+  done
 
-  # license
   install -Dm0644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }

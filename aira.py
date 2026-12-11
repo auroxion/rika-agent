@@ -590,7 +590,13 @@ def main() -> int:
         description="Aira — local-first agentic workbench",
         epilog="Commands: run (default), web, backend, gtk, init, build-appimage, status, logs, doctor, version, paths. GTK is optional; web runs the React/Vite development UI.",
     )
-    parser.add_argument("--version", action="version", version="Aira Desktop 0.1")
+    # Read the version the package and VERSION file already agree on. A
+    # hardcoded string here drifts: it said 0.1 while the package was 0.2.0.
+    parser.add_argument(
+        "--version",
+        action="version",
+        version="Aira Desktop " + (_VERSION_FILE.read_text(encoding="utf-8").strip() if _VERSION_FILE.is_file() else "unknown"),
+    )
     parser.add_argument("--init", action="store_true", help="prepare the repository for development, testing, and AppImage builds")
     parser.add_argument("--web", action="store_true", help="start the backend and React Web UI (alias for the web command)")
     sub = parser.add_subparsers(dest="command")
