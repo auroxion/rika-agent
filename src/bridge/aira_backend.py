@@ -8072,21 +8072,25 @@ def _agent_tool_executor(
         try:
             if scope == "all":
                 hits = runtime.store.search_messages(query, limit=limit)
+            elif scope == "project":
+                # Search each chat in the project, not this one and then filter:
+                # a search already narrowed to this conversation can never return
+                # another chat's message, so the project scope read nothing new.
+                conversation = runtime.store.get_conversation(chat_id)
+                project_id = getattr(conversation, "project_id", None) if conversation is not None else None
+                members = (
+                    [item.conversation_id for item in runtime.store.list_project_conversations(project_id)]
+                    if project_id
+                    else [chat_id]
+                )
+                hits = []
+                for member in members:
+                    hits.extend(runtime.store.search_messages(query, conversation_id=member, limit=limit))
             else:
-                widened = limit * 4 if scope == "project" else limit
-                hits = runtime.store.search_messages(query, conversation_id=chat_id, limit=widened)
+                hits = runtime.store.search_messages(query, conversation_id=chat_id, limit=limit)
         except DesktopStoreError as error:
             return f"conversation_search requires searchable keywords: {str(error)[:200]}"
-        if scope == "project":
-            # A project scope reads the chats that share this chat's project, so the
-            # wider search above is narrowed here.
-            conversation = runtime.store.get_conversation(chat_id)
-            project_id = getattr(conversation, "project_id", None) if conversation is not None else None
-            if project_id:
-                members = {item.conversation_id for item in runtime.store.list_project_conversations(project_id)}
-                hits = [hit for hit in hits if hit.conversation_id in members][:limit]
-            else:
-                hits = hits[:limit]
+        hits = hits[:limit]
         if not hits:
             return "(no matching messages)"
         lines = [f"- {hit.message_id} [{hit.role}] {hit.snippet}" for hit in hits]
