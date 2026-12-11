@@ -4704,6 +4704,21 @@ def _disabled_skill_ids() -> set[str]:
     return set()
 
 
+def _enabled_skill_entries(chat_workspace_root: Any) -> tuple[Any, int, int]:
+    """The model-visible skill catalog with the person's disabled skills removed.
+
+    Disabling a skill is a promise that the model can no longer use it, so the
+    filter has to sit on every path that shows a skill to the model: the prompt
+    catalog, skill_list and skill_read. Returns the catalog, the number of
+    entries the model can see, and how many it cannot (capped plus disabled).
+    """
+    catalog = runtime.skills.catalog(chat_workspace_root or None)
+    disabled = _disabled_skill_ids()
+    entries = [entry for entry in catalog.entries if entry.skill_id not in disabled]
+    hidden = catalog.omitted + (len(catalog.entries) - len(entries))
+    return catalog, entries, hidden
+
+
 def _set_skill_enabled(skill_id: str, enabled: bool) -> None:
     disabled = _disabled_skill_ids()
     if enabled:
@@ -6515,13 +6530,13 @@ def _chat_system_prompt(
             )
     sections.extend(extra_sections)
     try:
-        catalog = runtime.skills.catalog(chat.workspace_root or None)
+        catalog, visible, hidden = _enabled_skill_entries(chat.workspace_root)
     except (AiraError, OSError, ValueError) as error:
         _LOG.warning("skill catalog could not be assembled: %s", error)
-        catalog = None
-    if catalog is not None and catalog.entries:
-        lines = [f"- {entry.skill_id}: {entry.description}" for entry in catalog.entries]
-        note = f" ({catalog.omitted} more skills are installed but not listed here)" if catalog.omitted else ""
+        catalog, visible, hidden = None, [], 0
+    if catalog is not None and visible:
+        lines = [f"- {entry.skill_id}: {entry.description}" for entry in visible]
+        note = f" ({hidden} more skills are installed but not listed here)" if hidden else ""
         sections.append(
             PromptSection(
                 "skills_catalog",
@@ -6693,7 +6708,9 @@ async def _stream_provider_message_locked(
     image_meta = await _transcribe_pending_images(chat)
     attachment_context, attachment_meta = _attachment_context(chat)
     attachment_meta = {**attachment_meta, **image_meta}
-    skill_context = runtime.skills.provider_context(chat.chat_id, chat.workspace_root)
+    skill_context = runtime.skills.provider_context(
+        chat.chat_id, chat.workspace_root, exclude_ids=_disabled_skill_ids()
+    )
     provider_context = "\n\n".join(item for item in (attachment_context, skill_context) if item)
     max_preoutput_retries, retry_policy = _retry_policy_for_current_preferences()
     stored_conversation = runtime.store.get_conversation(chat.chat_id)
@@ -6843,7 +6860,9 @@ async def queue_background_provider_message(websocket: WebSocket, chat: ChatRunt
     image_meta = await _transcribe_pending_images(chat)
     attachment_context, _attachment_meta = _attachment_context(chat)
     _attachment_meta = {**_attachment_meta, **image_meta}
-    skill_context = runtime.skills.provider_context(chat.chat_id, chat.workspace_root)
+    skill_context = runtime.skills.provider_context(
+        chat.chat_id, chat.workspace_root, exclude_ids=_disabled_skill_ids()
+    )
     provider_context = "\n\n".join(item for item in (attachment_context, skill_context) if item)
     if plan_mode:
         provider_context = "\n\nPlan mode is active. Produce a concise, actionable plan before proposing execution. Do not claim that work has been performed." + (provider_context or "")
@@ -8286,20 +8305,25 @@ def _agent_tool_executor(
             chat_obj = runtime.chat(chat_id) if hasattr(runtime, "chat") else None
             root = getattr(chat_obj, "workspace_root", None)
         if name == "skill_list":
-            catalog = runtime.skills.catalog(root)
-            if not catalog.entries:
-                return "no local skills are installed"
-            lines = [f"- {entry.skill_id}: {entry.description}" for entry in catalog.entries]
-            note = f" ({catalog.omitted} more omitted)" if catalog.omitted else ""
+            catalog, visible, hidden = _enabled_skill_entries(root)
+            if not visible:
+                return "no local skills are available"
+            lines = [f"- {entry.skill_id}: {entry.description}" for entry in visible]
+            note = f" ({hidden} more omitted)" if hidden else ""
             shadow = (
                 f"; {len(catalog.shadowed)} id(s) shadowed by a higher-precedence scope" if catalog.shadowed else ""
             )
-            return (f"{len(catalog.entries)} skills available{note}{shadow}:\n" + "\n".join(lines))[
+            return (f"{len(visible)} skills available{note}{shadow}:\n" + "\n".join(lines))[
                 :_AGENT_MAX_TOOL_OUTPUT_CHARS
             ]
         skill_id = str(args.get("skill_id") or args.get("name") or "").strip()
         if not skill_id:
             return "skill_read requires skill_id"
+        if skill_id in _disabled_skill_ids():
+            return (
+                f"skill {skill_id!r} is disabled by the user, so it cannot be read. "
+                "Do not follow it; ask them to enable it if it is needed."
+            )
         try:
             loaded = runtime.skills.load(skill_id, root)
         except AiraError as exc:

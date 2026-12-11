@@ -30,6 +30,46 @@ def _tool_definitions(request: ProviderRequest) -> tuple[dict[str, Any], ...]:
     ]
 
 
+def _needs_prompt(messages: list[dict[str, Any]], prompt: str) -> bool:
+    """Whether the current user prompt still has to be appended to the wire messages.
+
+    The previous rule appended the prompt only when the request carried no history
+    at all, so from the second message of every conversation onward the model was
+    sent the earlier turns and never the new question. The rule now is: append the
+    prompt unless the conversation already ends with it, or unless the run is in
+    the middle of a tool loop, where the last wire message is the tool result the
+    model still has to answer.
+    """
+    if not messages:
+        return True
+    last = messages[-1]
+    role = last.get("role")
+    if role == "tool":
+        return False
+    content = last.get("content")
+    if role == "assistant" and isinstance(content, str) and content == prompt:
+        return False
+    if role == "assistant" and last.get("tool_calls"):
+        return False
+    if role == "assistant" and isinstance(content, list) and any(
+        isinstance(block, Mapping) and block.get("type") == "tool_use" for block in content
+    ):
+        return False
+    if role == "user" and isinstance(content, list) and content and all(
+        isinstance(block, Mapping) and block.get("type") == "tool_result" for block in content
+    ):
+        return False
+    if role == "user":
+        if isinstance(content, str) and content == prompt:
+            return False
+        if isinstance(content, list) and any(
+            isinstance(block, Mapping) and block.get("type") == "text" and block.get("text") == prompt
+            for block in content
+        ):
+            return False
+    return True
+
+
 def _openai_messages(request: ProviderRequest) -> list[dict[str, Any]]:
     """Translate normalized history into OpenAI chat wire messages."""
     messages: list[dict[str, Any]] = []
@@ -58,7 +98,7 @@ def _openai_messages(request: ProviderRequest) -> list[dict[str, Any]]:
             )
             continue
         messages.append({"role": role, "content": content})
-    if not any(message["role"] != "system" for message in messages):
+    if _needs_prompt(messages, request.prompt):
         messages.append({"role": "user", "content": request.prompt})
     return messages
 
@@ -94,7 +134,7 @@ def _anthropic_tools_and_messages(request: ProviderRequest) -> tuple[list[dict[s
             messages.append({"role": "assistant", "content": blocks})
             continue
         messages.append({"role": role, "content": content})
-    if not messages:
+    if _needs_prompt(messages, request.prompt):
         messages.append({"role": "user", "content": request.prompt})
     return tools, messages
 

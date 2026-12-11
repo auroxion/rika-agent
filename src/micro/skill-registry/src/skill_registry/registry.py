@@ -290,11 +290,24 @@ class SkillRegistry:
                 result.append(ActivatedSkill(conversation_id, skill_id, digest, scope))
         return tuple(sorted(result, key=lambda item: item.skill_id))
 
-    def provider_context(self, conversation_id: str, workspace_root: Path | None = None) -> str | None:
-        """Load only bounded, explicitly activated unchanged skills as provider context."""
+    def provider_context(
+        self,
+        conversation_id: str,
+        workspace_root: Path | None = None,
+        exclude_ids: frozenset[str] | set[str] | None = None,
+    ) -> str | None:
+        """Load only bounded, explicitly activated unchanged skills as provider context.
+
+        ``exclude_ids`` lets the caller withhold skills it has switched off: an
+        activated skill the person disabled must not be inlined either, or
+        "disabled" would only hide it from the catalog.
+        """
+        excluded = {str(item) for item in (exclude_ids or ())}
         sections: list[str] = []
         total = 0
         for active in self.active(conversation_id)[:_MAX_ACTIVE_SKILLS]:
+            if active.skill_id in excluded:
+                continue
             try:
                 loaded = self.load(active.skill_id, workspace_root)
             except AiraError:
