@@ -64,6 +64,7 @@ if [ "$(id -u)" = "0" ]; then
     echo "[aira-desktop] running as root; Chromium's sandbox is off because AIRA_ALLOW_ROOT_BROWSER=1" >&2
     SANDBOX_FLAG="--no-sandbox"
 fi
+start_chromium() {
 chromium \
     $SANDBOX_FLAG \
     --disable-gpu \
@@ -79,6 +80,29 @@ chromium \
     --window-position=0,0 \
     --start-maximized \
     "${AIRA_START_URL:-about:blank}" >/tmp/chromium.log 2>&1 &
+}
+
+start_chromium
+
+# Chromium's own sandbox needs unprivileged user namespaces. A runtime that
+# blocks them (docker's default seccomp profile on many hosts) kills the browser
+# at startup with "No usable sandbox", and the desktop then answers the control
+# channel while drawing nothing at all: a blank screen with a healthy socket.
+# Retry without Chromium's sandbox, loudly, and only when that is the reason.
+if [ -z "$SANDBOX_FLAG" ]; then
+    sleep 3
+    if ! pgrep -f 'chromium.*--remote-debugging-port' >/dev/null 2>&1; then
+        if grep -q "No usable sandbox" /tmp/chromium.log 2>/dev/null; then
+            echo "[aira-desktop] this runtime blocks unprivileged user namespaces, so Chromium's own sandbox is off inside the container; the container is the isolation boundary" >&2
+            SANDBOX_FLAG="--no-sandbox"
+            start_chromium
+            sleep 3
+        else
+            echo "[aira-desktop] chromium is not running; see /tmp/chromium.log" >&2
+            tail -5 /tmp/chromium.log >&2 || true
+        fi
+    fi
+fi
 
 echo "[aira-desktop] starting control agent on $SOCKET"
 exec python3 /opt/aira/desktopd.py --socket "$SOCKET" --display "$DISPLAY"
