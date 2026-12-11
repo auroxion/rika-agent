@@ -58,7 +58,12 @@ export interface ApiClient {
     createTelegram(input: NewTelegramBotInput): Promise<TelegramBot>
     update(
       id: string,
-      patch: Partial<Pick<TelegramBot, 'name' | 'username' | 'agentName' | 'prompt' | 'skillIds' | 'ownerIds' | 'enabled'>> & {
+      patch: Partial<
+        Pick<
+          TelegramBot,
+          'name' | 'username' | 'agentName' | 'prompt' | 'skillIds' | 'ownerIds' | 'groupReplyMode' | 'enabled'
+        >
+      > & {
         token?: string
       },
     ): Promise<TelegramBot>

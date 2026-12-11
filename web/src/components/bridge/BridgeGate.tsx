@@ -60,7 +60,7 @@ export function BridgeGate({ children }: { children: ReactNode }) {
       setPassword('')
       setState('ready')
     } catch (failure) {
-      setError(failure instanceof ApiError ? failure.message : 'Aira could not unlock the local data.')
+      setError(failure instanceof ApiError ? failure.message : 'Aira could not open the local data.')
     } finally {
       setBusy(false)
     }

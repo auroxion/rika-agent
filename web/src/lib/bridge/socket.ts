@@ -57,7 +57,7 @@ export class BridgeSocket {
           event.code === 4401
             ? 'The bridge rejected this connection. Check the bridge token.'
             : event.code === 4403
-              ? 'Unlock Aira before sending a message.'
+              ? 'Aira is locked. Open it before sending a message.'
               : 'The bridge closed this connection.'
         for (const handler of this.handlers) handler({ type: 'error', message })
       }

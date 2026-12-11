@@ -64,6 +64,7 @@ interface BridgeBot {
   prompt: string
   skillIds: string[]
   ownerIds: string[]
+  groupReplyMode?: string
   enabled: boolean
   status: {
     state: string
@@ -150,6 +151,8 @@ function toBot(record: BridgeBot): TelegramBot {
     prompt: record.prompt,
     skillIds: record.skillIds ?? [],
     ownerIds: record.ownerIds ?? [],
+    // An older bridge does not know the field; addressed is what it did anyway.
+    groupReplyMode: record.groupReplyMode === 'every-message' ? 'every-message' : 'addressed',
     enabled: record.enabled,
     status: { ...record.status, state: record.status?.state ?? 'stopped' },
     createdAt: time(record.createdAt),
@@ -587,6 +590,7 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
             prompt: input.prompt,
             skillIds: input.skillIds,
             ownerIds: input.ownerIds ?? [],
+            groupReplyMode: input.groupReplyMode ?? 'addressed',
           }),
         })
         return toBot(body.bot)

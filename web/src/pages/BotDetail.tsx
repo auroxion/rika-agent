@@ -5,7 +5,7 @@ import { ErrorState, NotFoundState, SkeletonRows } from '../components/common/St
 import { Icon } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
 import { ApiError } from '../lib/api'
-import type { BotLog, TelegramBot } from '../lib/api/types'
+import type { BotGroupReplyMode, BotLog, TelegramBot } from '../lib/api/types'
 import { formatTime } from '../lib/format'
 import { useLenis } from '../lib/hooks/useLenis'
 import { parseOwnerIds } from '../lib/api/local/telegram'
@@ -24,6 +24,7 @@ interface Fields {
   prompt: string
   skillIds: string[]
   ownerIds: string
+  groupReplyMode: BotGroupReplyMode
 }
 
 function BotForm({ bot }: { bot: TelegramBot | null }) {
@@ -41,6 +42,7 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
     prompt: bot?.prompt ?? '',
     skillIds: bot?.skillIds ?? [],
     ownerIds: (bot?.ownerIds ?? []).join('\n'),
+    groupReplyMode: bot?.groupReplyMode ?? 'addressed',
   })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
@@ -66,6 +68,7 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
           prompt: fields.prompt,
           skillIds: fields.skillIds,
           ownerIds: owners.ids.map(String),
+          groupReplyMode: fields.groupReplyMode,
           token: fields.token.trim() || undefined,
         })
         set('token', '')
@@ -79,6 +82,7 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
           prompt: fields.prompt,
           skillIds: fields.skillIds,
           ownerIds: owners.ids.map(String),
+          groupReplyMode: fields.groupReplyMode,
         })
         toast('Chatbot created. The token is now masked.')
         navigate(`/bots/${created.id}`, { replace: true })
@@ -128,6 +132,34 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
         <p className="field-hint">The name the agent uses inside the bot's conversations.</p>
         {fe('agentName')}
       </div>
+
+      <fieldset className="field">
+        <legend className="field-label">In group chats</legend>
+        <label className="check">
+          <input
+            type="radio"
+            name="groupReplyMode"
+            value="addressed"
+            checked={fields.groupReplyMode === 'addressed'}
+            onChange={() => set('groupReplyMode', 'addressed')}
+          />
+          <span>
+            Only when addressed. The bot answers when someone names it, replies to one of its messages, or sends a
+            command.
+          </span>
+        </label>
+        <label className="check">
+          <input
+            type="radio"
+            name="groupReplyMode"
+            value="every-message"
+            checked={fields.groupReplyMode === 'every-message'}
+            onChange={() => set('groupReplyMode', 'every-message')}
+          />
+          <span>Every message. The bot follows the whole group and answers each message it can.</span>
+        </label>
+        <p className="field-hint">In a direct chat it always answers either way.</p>
+      </fieldset>
 
       <div className="field">
         <label htmlFor="bot-owners">Owner Telegram ids</label>

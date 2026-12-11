@@ -209,7 +209,6 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--surface-raised, var(--surface));
-  box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
 }
 .agent-lens-live-head {
   display: flex; align-items: center; gap: 10px; min-height: 38px;

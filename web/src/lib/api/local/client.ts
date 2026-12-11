@@ -612,6 +612,7 @@ export function createLocalApiClient(): ApiClient {
           prompt: input.prompt,
           skillIds: input.skillIds,
           ownerIds: input.ownerIds ?? [],
+          groupReplyMode: input.groupReplyMode ?? 'addressed',
           enabled: true,
           // The demo client keeps bots in this browser only, so there is no host polling.
           status: { state: 'stopped', detail: 'Preview only. Connect the desktop app to run this bot.' },
@@ -633,6 +634,7 @@ export function createLocalApiClient(): ApiClient {
           agentName: patch.agentName ?? bot.agentName,
           skillIds: patch.skillIds ?? bot.skillIds,
           ownerIds: patch.ownerIds ?? bot.ownerIds,
+          groupReplyMode: patch.groupReplyMode ?? bot.groupReplyMode ?? 'addressed',
           enabled: patch.enabled ?? bot.enabled,
           updatedAt: now(),
         }

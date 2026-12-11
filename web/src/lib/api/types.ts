@@ -153,6 +153,11 @@ export interface TelegramBot {
   skillIds: string[]
   /** Telegram user ids allowed to talk to the bot. Empty means setup mode. */
   ownerIds: string[]
+  /**
+   * How the bot behaves in a group: `addressed` answers only when it is named,
+   * replied to or commanded, `every-message` follows the whole group.
+   */
+  groupReplyMode: BotGroupReplyMode
   enabled: boolean
   status: BotStatus
   createdAt: number
@@ -253,6 +258,8 @@ export interface NewSkillInput {
   format: SkillFormat
 }
 
+export type BotGroupReplyMode = 'addressed' | 'every-message'
+
 export interface NewTelegramBotInput {
   name: string
   username: string
@@ -261,4 +268,5 @@ export interface NewTelegramBotInput {
   prompt: string
   skillIds: string[]
   ownerIds?: string[]
+  groupReplyMode?: BotGroupReplyMode
 }

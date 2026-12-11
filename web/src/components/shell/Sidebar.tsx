@@ -18,7 +18,7 @@ import { duplicateChat } from '../../lib/bridge/chatTransfer'
 const DRAG_TYPE = 'application/x-relay-chat'
 
 function ChatRow({ chat, projects }: { chat: Chat; projects: Project[] }) {
-  const navigate = useNavigate()
+  const go = useNavigate()
   const location = useLocation()
   const rename = useChats((s) => s.rename)
   const remove = useChats((s) => s.remove)
@@ -49,7 +49,7 @@ function ChatRow({ chat, projects }: { chat: Chat; projects: Project[] }) {
       .map<MenuItem>((p) => ({ label: `Move to ${p.name}`, icon: 'folder', onSelect: () => void moveChat(p.id, chat.id) })),
     ...(chat.projectId ? [{ label: 'Remove from project', icon: 'close' as const, onSelect: () => void removeFromProject(chat.projectId as string, chat.id) }] : []),
     ...(bridgeConfig()
-      ? [{ label: 'Duplicate', icon: 'copy' as const, onSelect: () => void duplicateChat(chat.id).then((copy) => navigate(`/c/${copy.id}`)).catch((error: unknown) => toast(error instanceof Error ? error.message : 'That chat could not be duplicated.')) }]
+      ? [{ label: 'Duplicate', icon: 'copy' as const, onSelect: () => void duplicateChat(chat.id).then((copy) => go(`/c/${copy.id}`)).catch((error: unknown) => toast(error instanceof Error ? error.message : 'That chat could not be duplicated.')) }]
       : []),
     { label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirming(true) },
   ]
@@ -90,7 +90,7 @@ function ChatRow({ chat, projects }: { chat: Chat; projects: Project[] }) {
         onConfirm={async () => {
           setConfirming(false)
           const ok = await remove(chat.id)
-          if (ok && location.pathname === `/c/${chat.id}`) navigate('/')
+          if (ok && location.pathname === `/c/${chat.id}`) go('/')
         }}
       />
     </li>
@@ -150,7 +150,7 @@ export function Sidebar() {
   const setSidebarOpen = useUi((s) => s.setSidebarOpen)
   const setPalette = useUi((s) => s.setPaletteOpen)
   const defaultMode = useSettings((s) => s.generation.defaultMode)
-  const navigate = useNavigate()
+  const go = useNavigate()
   const [rootOver, setRootOver] = useState(false)
   const profileName = useCustomization((s) => s.profile.display_name)
   const avatar = useCustomization((s) => s.avatar)
@@ -184,7 +184,7 @@ export function Sidebar() {
             className="btn btn-primary new-chat"
             onClick={() => {
               setSidebarOpen(false)
-              navigate('/', { state: { mode: defaultMode } })
+              go('/', { state: { mode: defaultMode } })
             }}
           >
             <Icon name="plus" size={16} /> New chat

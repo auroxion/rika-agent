@@ -95,7 +95,7 @@ export function BridgeDataSection() {
             security === null
               ? 'Reading the store state from the bridge.'
               : security.encrypted
-                ? 'The store is encrypted. Locking it now closes the app until you unlock it again.'
+                ? 'The store is encrypted. Locking it now closes the app until you open it again.'
                 : 'Encrypt conversations, memory and settings with a password you keep. Aira cannot recover it for you.'
           }
         >
@@ -148,7 +148,7 @@ export function BridgeDataSection() {
               type="button"
               className="btn btn-sm"
               disabled={busy === 'lock'}
-              onClick={() => void run('lock', '/api/security/lock', {}, () => 'Store locked. Reload to unlock.').then(() => void readStatus())}
+              onClick={() => void run('lock', '/api/security/lock', {}, () => 'Store locked. Reload to open it.').then(() => void readStatus())}
             >
               Lock now
             </button>

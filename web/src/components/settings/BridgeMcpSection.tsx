@@ -151,7 +151,7 @@ export function BridgeMcpSection() {
 
       <Group title="Add a server">
         <form onSubmit={add}>
-          <Row title="Server id" hint="Letters, digits, dot, dash, colon or underscore." stacked>
+          <Row title="Server id" hint="Letters, digits, dot, dash, colon or _." stacked>
             <input className="input mono" aria-label="Server id" value={serverId} onChange={(event) => setServerId(event.target.value)} />
           </Row>
           <Row title="Display name" stacked>
