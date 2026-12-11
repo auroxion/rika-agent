@@ -245,25 +245,71 @@ class Desktop:
             d.sync()
 
     # -- observation ----------------------------------------------------
+    def _window_entry(self, window) -> dict[str, Any] | None:
+        try:
+            attributes = window.get_attributes()
+            if attributes.map_state != X.IsViewable:
+                return None
+            name = window.get_wm_name()
+            geometry = window.get_geometry()
+        except Exception:
+            return None
+        if not name:
+            return None
+        # A client window sits inside its manager's frame, so its own x/y are
+        # relative to the frame: walk up to the root for a real position.
+        x = y = 0
+        node = window
+        try:
+            root_id = self.display.screen().root.id
+            while node is not None and node.id != root_id:
+                geom = node.get_geometry()
+                x += geom.x
+                y += geom.y
+                node = node.query_tree().parent
+        except Exception:
+            pass
+        return {"name": str(name), "x": x, "y": y,
+                "width": geometry.width, "height": geometry.height}
+
     def windows(self) -> list[dict[str, Any]]:
+        """The desktop's top-level windows, mapped and named.
+
+        A window manager reparents every client into a frame window, so walking
+        the root's children finds the frames, not the applications: with openbox
+        running that walk reports an empty desktop while the browser is right
+        there. Ask the manager for its client list first, and walk the tree for
+        named mapped windows only when there is no manager to ask.
+        """
         with self._lock:
             d = self.display
             root = d.screen().root
             found: list[dict[str, Any]] = []
-            for window in root.query_tree().children:
+            try:
+                clients = root.get_full_property(d.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+            except Exception:
+                clients = None
+            if clients is not None and clients.value:
+                for window_id in clients.value:
+                    entry = self._window_entry(d.create_resource_object("window", window_id))
+                    if entry:
+                        found.append(entry)
+                return found
+
+            def walk(window, depth: int = 0) -> None:
+                if depth > 4:
+                    return
                 try:
-                    name = window.get_wm_name()
-                    geometry = window.get_geometry()
-                    attributes = window.get_attributes()
+                    children = window.query_tree().children
                 except Exception:
-                    continue
-                if not name or attributes.map_state != X.IsViewable:
-                    continue
-                found.append({
-                    "name": str(name),
-                    "x": geometry.x, "y": geometry.y,
-                    "width": geometry.width, "height": geometry.height,
-                })
+                    return
+                for child in children:
+                    entry = self._window_entry(child)
+                    if entry:
+                        found.append(entry)
+                    walk(child, depth + 1)
+
+            walk(root)
             return found
 
 
