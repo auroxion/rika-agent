@@ -90,14 +90,15 @@ fn hide_window(window: tauri::Window) {
 /// Whether the runtime behind the window is up. The web asks this on load and
 /// when it is told the bridge went down.
 #[tauri::command]
-fn bridge_status(shell: State<'_, Shell>) -> serde_json::Value {
-    let running = shell
+fn bridge_status(app: AppHandle) -> serde_json::Value {
+    let running = app
+        .state::<Shell>()
         .bridge
         .lock()
         .ok()
         .and_then(|mut guard| guard.as_mut().map(|process| process.is_alive()))
         .unwrap_or(false);
-    let error = shell.bridge_error.lock().ok().and_then(|slot| slot.clone());
+    let error = app.state::<Shell>().bridge_error.lock().ok().and_then(|slot| slot.clone());
     serde_json::json!({ "running": running, "error": error })
 }
 
@@ -112,10 +113,8 @@ fn start_bridge(app: &AppHandle) -> Result<(String, String), String> {
         // Replacing the old process drops it, which kills it.
         *guard = Some(process);
     }
-    {
-        if let Ok(mut slot) = shell.bridge_error.lock() {
-            *slot = None;
-        }
+    if let Ok(mut slot) = app.state::<Shell>().bridge_error.lock() {
+        *slot = None;
     }
     shell.generation.fetch_add(1, Ordering::SeqCst);
     Ok(pair)
@@ -139,12 +138,12 @@ fn watch_bridge(app: AppHandle) {
         let mut reported: Option<u64> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            let shell = app.state::<Shell>();
-            if shell.quitting.load(Ordering::SeqCst) {
+            if app.state::<Shell>().quitting.load(Ordering::SeqCst) {
                 return;
             }
-            let generation = shell.generation.load(Ordering::SeqCst);
-            let alive = shell
+            let generation = app.state::<Shell>().generation.load(Ordering::SeqCst);
+            let alive = app
+                .state::<Shell>()
                 .bridge
                 .lock()
                 .ok()
@@ -191,18 +190,22 @@ fn show_new_chat(app: &AppHandle) {
 }
 
 fn quit(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    shell.quitting.store(true, Ordering::SeqCst);
-    if let Ok(mut guard) = shell.bridge.lock() {
+    app.state::<Shell>().quitting.store(true, Ordering::SeqCst);
+    shutdown_bridge(app);
+    app.exit(0);
+}
+
+/// Kill the runtime. The guard borrows from the state, so it is created and
+/// dropped inside this one expression rather than held across statements.
+fn shutdown_bridge(app: &AppHandle) {
+    if let Ok(mut guard) = app.state::<Shell>().bridge.lock() {
         if let Some(process) = guard.as_mut() {
             process.shutdown();
         }
     }
-    app.exit(0);
 }
 
 fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
-    let shell = app.state::<Shell>();
     let Ok(position) = window.outer_position() else { return };
     let Ok(size) = window.inner_size() else { return };
     let maximized = window.is_maximized().unwrap_or(false);
@@ -213,16 +216,12 @@ fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
         height: size.height,
         maximized,
     };
-    {
-        // Scoped so the guard is released before `shell` goes out of scope.
-        if let Ok(mut guard) = shell.geometry.lock() {
-            *guard = Some(geometry);
-        }
+    if let Ok(mut guard) = app.state::<Shell>().geometry.lock() {
+        *guard = Some(geometry);
     }
 }
 
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
-    let shell = app.state::<Shell>();
     let directory = data_dir(app);
     let saved = window_state::load(&directory);
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -243,14 +242,19 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
 
     // The web is told where the bridge is before any of its own scripts run, so
     // the first render already has a live runtime rather than flashing the demo.
-    if let Ok(guard) = shell.bridge.lock() {
-        if let Some(process) = guard.as_ref() {
-            builder = builder.initialization_script(endpoint_script(
-                &process.base_url,
-                &process.token,
-                &shell.launch,
-            ));
-        }
+    // The guard borrows from the state, so the state is bound first and both
+    // live inside this block; the script it produces is owned.
+    let script = {
+        let shell = app.state::<Shell>();
+        let guard = shell.bridge.lock();
+        guard.ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|process| endpoint_script(&process.base_url, &process.token, &shell.launch))
+        })
+    };
+    if let Some(script) = script {
+        builder = builder.initialization_script(&script);
     }
 
     let window = builder.build()?;
@@ -339,17 +343,16 @@ pub fn run() {
             let resources = handle.path().resource_dir().ok();
             let process = bridge::start(resources.as_deref(), &directory.join("bridge-data"));
             {
-                let shell = handle.state::<Shell>();
                 match process {
                     Ok(started) => {
-                        *shell.bridge.lock().expect("bridge slot") = Some(started);
-                        shell.generation.fetch_add(1, Ordering::SeqCst);
+                        *handle.state::<Shell>().bridge.lock().expect("bridge slot") = Some(started);
+                        handle.state::<Shell>().generation.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(error) => {
                         // Not fatal: the window still opens and offers a restart,
                         // which is better than a blank window that never appears.
                         eprintln!("[aira] the bridge did not start: {error}");
-                        if let Ok(mut slot) = shell.bridge_error.lock() {
+                        if let Ok(mut slot) = handle.state::<Shell>().bridge_error.lock() {
                             *slot = Some(error);
                         }
                     }
@@ -365,17 +368,12 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::ExitRequested { .. } = event {
-            let shell = handle.state::<Shell>();
-            shell.quitting.store(true, Ordering::SeqCst);
-            let geometry = shell.geometry.lock().ok().and_then(|guard| *guard);
+            handle.state::<Shell>().quitting.store(true, Ordering::SeqCst);
+            let geometry = handle.state::<Shell>().geometry.lock().ok().and_then(|guard| *guard);
             if let Some(geometry) = geometry {
                 let _ = window_state::save(&data_dir(handle), geometry);
             }
-            if let Ok(mut guard) = shell.bridge.lock() {
-                if let Some(process) = guard.as_mut() {
-                    process.shutdown();
-                }
-            }
+            shutdown_bridge(handle);
         }
     });
 }
