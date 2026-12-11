@@ -138,6 +138,12 @@ try:
     # the socket side. What matters is that something is mapped to look at.
     mapped = machine.client().ping().get("windows")
     check("a window is mapped after the restart", bool(mapped), f"mapped windows={mapped}")
+    if not mapped:
+        probe = machine.run(["sh", "-c",
+                             "ps aux | grep -E '[o]penbox|[c]hromium' | cut -c1-120; echo ---; "
+                             "xwininfo -root -children 2>&1 | head -20; echo ---; "
+                             "xprop -root _NET_CLIENT_LIST 2>&1 | head -3"], timeout_seconds=30.0)
+        print("  desktop inside the sandbox:\n" + (probe.stdout or probe.stderr or "")[:3000])
     readiness = manager.readiness(NAME)
     check("readiness says when the display is blank",
           (readiness.windows != 0) or ("blank" in readiness.detail), readiness.detail)
