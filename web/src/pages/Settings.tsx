@@ -105,10 +105,17 @@ const GROUPS: Group[] = [
     label: 'Appearance',
     entries: [{ id: 'appearance', label: 'Appearance', icon: 'palette', element: AppearanceSection }],
   },
-  {
-    label: 'Demo settings',
-    entries: [{ id: 'demo', label: 'Demo settings', icon: 'flask', element: DemoSection }],
-  },
+  // The demo controls drive the simulated backend the pages fall back to with no
+  // bridge connected. With a bridge they change nothing, so the section is not
+  // offered rather than shown with controls that have no effect.
+  ...(bridgeConfig()
+    ? []
+    : [
+        {
+          label: 'Demo settings',
+          entries: [{ id: 'demo', label: 'Demo settings', icon: 'flask' as const, element: DemoSection }],
+        },
+      ]),
 ]
 
 const ALL = GROUPS.flatMap((g) => g.entries)
