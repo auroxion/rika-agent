@@ -144,5 +144,10 @@ package() {
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.airadesktop.png"
   done
 
+  # The diagnostic the support path names: one command, read-only, says why the
+  # runtime is not up. Installed so a user runs `aira-doctor` instead of being
+  # handed a script out of band.
+  install -Dm0755 "$pkg_root/aira-doctor.sh" "$pkgdir/usr/bin/aira-doctor"
+
   install -Dm0644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }

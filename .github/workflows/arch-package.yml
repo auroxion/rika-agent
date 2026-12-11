@@ -128,6 +128,10 @@ jobs:
           test -f /usr/lib/aira-desktop/bridge/aira_backend.py
           test -f /usr/lib/aira-desktop/external/desktopbox/desktopd/desktopd.py
           test -f /usr/share/applications/aira-desktop.desktop
+          # The support script must work on an installed system, not only in the
+          # source tree it came from.
+          test -x /usr/bin/aira-doctor
+          aira-doctor | tail -1
           # The interpreter and the dependencies the shell prefers over the
           # machine's python3. Their absence is silent: the app still starts, on
           # whatever python the distribution has, and imports fail at runtime.
