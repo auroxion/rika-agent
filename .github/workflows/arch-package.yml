@@ -75,7 +75,9 @@ jobs:
       - name: The installed layout is the reviewed one
         run: |
           set -euo pipefail
-          python packaging/verify_release_surface.py --appdir /
+          # No wheelhouse here: an Arch package takes its dependencies from
+          # pacman, so the bundled-wheelhouse rule does not apply to it.
+          python packaging/verify_release_surface.py --appdir / --no-wheelhouse
 
       - name: The launcher and the bridge resolve out of the package
         run: |

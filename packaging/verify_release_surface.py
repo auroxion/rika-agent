@@ -170,6 +170,9 @@ def appdir_external(appdir: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--appdir", type=Path, help="also verify installed Aira package directories in this AppDir")
+    parser.add_argument("--no-wheelhouse", action="store_true",
+                        help="skip the bundled wheelhouse check: a distro package takes its "
+                             "dependencies from the distro, not from resources/wheels")
     args = parser.parse_args(argv)
     imports = direct_bridge_imports()
     allowlist = builder_allowlist()
@@ -187,8 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             f"unexpected={sorted(allowlist - EXPECTED_RUNTIME_WHEELS)}"
         )
     missing_wheels = EXPECTED_RUNTIME_WHEELS - available
-    if missing_wheels:
+    if missing_wheels and not args.no_wheelhouse:
         raise AssertionError(f"verified runtime wheels are missing: {sorted(missing_wheels)}")
+    if missing_wheels:
+        print("wheelhouse check skipped on request: this package takes its dependencies "
+              f"from the distro ({len(missing_wheels)} wheels not bundled)")
     dormant = available - EXPECTED_RUNTIME_WHEELS
     builder_ships_whole_bridge()
     siblings = bridge_sibling_imports()

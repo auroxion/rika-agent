@@ -69,7 +69,6 @@ chromium \
     $SANDBOX_FLAG \
     --disable-gpu \
     --disable-dev-shm-usage \
-    --disable-software-rasterizer \
     --user-data-dir=/home/agent/.chromium \
     --remote-debugging-port="$CHROMIUM_PORT" \
     --remote-allow-origins='*' \
