@@ -1900,7 +1900,15 @@ def _public_http_error(error: HTTPException) -> AiraError:
             code = ErrorCode(str(raw_code))
         except ValueError:
             code = None
-        if code is not None and isinstance(raw_message, str) and 0 < len(raw_message) <= 800:
+        if isinstance(raw_message, str) and 0 < len(raw_message) <= 800:
+            if code is None:
+                # A route named its failure in its own vocabulary
+                # (``keyring_unavailable``, ``module_disabled``, ``provider_unavailable``).
+                # The code is normalized to the status, but the route's sentence is
+                # kept: dropping it is how a rejected provider key reached the user
+                # as "the local bridge encountered an unexpected error", which says
+                # nothing about the key and invites a retry that cannot help.
+                code = _http_error_code(status_code)
             retryable = bool(detail.get("retryable", code in {ErrorCode.NETWORK_UNAVAILABLE, ErrorCode.RATE_LIMITED}))
             return AiraError(code, str(redact(raw_message)), "bridge", retryable, http_status=status_code)
 
@@ -2936,19 +2944,99 @@ async def get_providers_api() -> dict[str, Any]:
     }
 
 
+class _ProviderFetchFailure(Exception):
+    """A provider that would not report its models, with the reason it gave.
+
+    A provider says different things through the same status code, and the only
+    part a person can act on is in the body: Gemini answers a rejected key with
+    HTTP 400 ``API key not valid`` where OpenAI answers 401, a wrong base URL is a
+    404, and some gateways answer plain text. A bare ``urllib`` call throws that
+    body away with the exception, which is how every one of those reached the
+    dialog as the same sentence about an unexpected error.
+    """
+
+    def __init__(self, url: str, status: int | None, message: str) -> None:
+        self.url = url
+        self.status = status
+        self.message = message
+        super().__init__(message)
+
+
+def _provider_error_message(body: bytes) -> str:
+    """The sentence a provider put in an error body, in the shapes they use.
+
+    OpenAI and Gemini nest it at ``error.message``, Anthropic puts a type beside
+    it, Ollama uses ``error`` alone, and a gateway may answer with plain text. A
+    JSON body in a shape none of those match returns nothing rather than the
+    body itself, because that body is not ours to show.
+    """
+    text = body.decode("utf-8", errors="ignore").strip()
+    if not text or text.startswith("<"):
+        return ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text[:300]
+    if isinstance(data, dict):
+        error = data.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"][:300]
+        if isinstance(error, str):
+            return error[:300]
+        if isinstance(data.get("message"), str):
+            return data["message"][:300]
+    return ""
+
+
+def _transport_reason(error: Exception) -> str:
+    """Why a request never reached the provider, in words a person can use.
+
+    The exception is where the answer is (``Errno -2`` is a host that does not
+    exist, ``Errno 111`` nothing listening) but its own spelling is not something
+    to put in a dialog beside a key field.
+    """
+    if isinstance(error, TimeoutError):
+        return "it did not answer in time"
+    reason = getattr(error, "reason", None)
+    code = getattr(reason, "errno", None)
+    if code in {-2, -3, -5, -8}:  # EAI_NONAME and its neighbours
+        return "that host could not be found"
+    if code == 111:  # ECONNREFUSED
+        return "nothing is listening on that address"
+    if code in {101, 113}:  # ENETUNREACH, EHOSTUNREACH
+        return "that address is not reachable from here"
+    if isinstance(reason, str) and reason:
+        return reason
+    if isinstance(error, OSError) and error.strerror:
+        return error.strerror
+    return f"{type(error).__name__}: {error}"
+
+
 def _fetch_provider_models(
     urls: list[str], headers: dict[str, str], context: ssl.SSLContext
-) -> tuple[Any, Exception | None]:
-    """Blocking provider model fetch against the first reachable URL; run in a thread."""
-    last_error: Exception | None = None
+) -> tuple[Any, str, _ProviderFetchFailure | None]:
+    """Blocking provider model fetch against the first URL that answers; run in a thread."""
+    failure: _ProviderFetchFailure | None = None
     for url in urls:
         request = urllib.request.Request(url, headers=headers, method="GET")
         try:
             with urllib.request.urlopen(request, context=context, timeout=12) as response:
-                return json.loads(response.read().decode("utf-8", errors="ignore")), None
-        except Exception as error:
-            last_error = error
-    return None, last_error
+                raw = response.read()
+        except urllib.error.HTTPError as error:
+            try:
+                body = error.read()
+            except Exception:  # noqa: BLE001 - a body that cannot be read must not cost us the status
+                body = b""
+            failure = _ProviderFetchFailure(url, error.code, _provider_error_message(body))
+            continue
+        except Exception as error:  # noqa: BLE001 - every transport failure has to become a sentence
+            failure = _ProviderFetchFailure(url, None, _transport_reason(error))
+            continue
+        try:
+            return json.loads(raw.decode("utf-8", errors="ignore")), url, None
+        except ValueError:
+            failure = _ProviderFetchFailure(url, None, "the answer was not JSON")
+    return None, "", failure
 
 
 def _provider_model_urls(kind: str, base: str) -> list[str]:
@@ -2973,33 +3061,120 @@ def _provider_model_headers(kind: str, credential: str | None) -> dict[str, str]
     return headers
 
 
+#: Providers whose model list is paginated and says so with ``nextPageToken``.
+_PAGED_MODEL_KINDS = frozenset({"google-gemini"})
+#: Gemini's own ceiling for one page, and a stop for a provider that never stops paging.
+_MODEL_PAGE_SIZE = 1000
+_MODEL_PAGES_MAX = 5
+
+
+def _model_list_page_url(url: str, page_token: str | None) -> str:
+    """One page of a paginated model list, big enough that most providers need only it."""
+    base, _, query = url.partition("?")
+    kept = [part for part in query.split("&") if part and not part.startswith(("pageSize=", "pageToken="))]
+    kept.append(f"pageSize={_MODEL_PAGE_SIZE}")
+    if page_token:
+        kept.append(f"pageToken={quote(page_token, safe='')}")
+    return f"{base}?{'&'.join(kept)}"
+
+
 def _models_from_payload(data: Any) -> list[str]:
-    models: list[str] = []
-    if isinstance(data, dict):
+    """The model ids in a provider's list answer, in the shapes they arrive in.
+
+    Gemini lists every model it serves, embeddings and audio included, and names
+    the methods each one supports, so an entry that supports no ``generateContent``
+    is left out instead of being offered in a chat provider's list. Providers that
+    do not name methods keep every entry.
+    """
+    if isinstance(data, list):
+        raw: Any = data
+    elif isinstance(data, dict):
         raw = data.get("data") or data.get("models") or []
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict) and isinstance(item.get("id"), str):
-                    models.append(item["id"])
-                elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                    models.append(item["name"].split("/")[-1])
-                elif isinstance(item, str):
-                    models.append(item)
+    else:
+        raw = []
+    models: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                models.append(item)
+                continue
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods")
+            if isinstance(methods, list) and "generateContent" not in methods:
+                continue
+            if isinstance(item.get("id"), str):
+                models.append(item["id"])
+            elif isinstance(item.get("name"), str):
+                models.append(item["name"].split("/")[-1])
     return sorted(set(models))[:200]
 
 
+def _provider_failure_answer(
+    base: str, failure: _ProviderFetchFailure, *, has_credential: bool
+) -> tuple[int, dict[str, Any]]:
+    """Turn a provider's refusal into an answer the dialog can act on.
+
+    The code has to be one the bridge's public vocabulary knows, because an
+    unknown code is normalized into a generic sentence on the way out. Every
+    branch keeps the provider's own words: that sentence names the fix (a valid
+    key, the right base URL, a later retry) where a status line does not. The
+    provider is called "the provider" rather than by name because the panel that
+    shows this is already titled with the one being added.
+    """
+    reason = failure.message or "it gave no reason"
+    if failure.status in {401, 403}:
+        if has_credential:
+            return 400, {"code": "authentication", "message": f"The provider rejected this key: {reason}"}
+        return 400, {"code": "authentication", "message": f"This provider needs an API key: {reason}"}
+    if failure.status in {400, 404, 405, 415, 422}:
+        return 400, {"code": "validation", "message": f"The provider refused the request to {base}: {reason}"}
+    if failure.status == 429:
+        return 429, {"code": "rate_limited", "message": f"The provider is limiting this key: {reason}"}
+    if failure.status is None:
+        return 502, {"code": "network_unavailable", "message": f"Could not reach {base}: {reason}"}
+    return 502, {"code": "network_unavailable", "message": f"The provider answered HTTP {failure.status}: {reason}"}
+
+
 async def _fetch_provider_model_ids(kind: str, base: str, credential: str | None) -> list[str]:
-    """Ask a provider server what models it offers. Raises HTTPException(502)."""
-    ctx = ssl.create_default_context()
-    data, last_exc = await asyncio.to_thread(
-        _fetch_provider_models, _provider_model_urls(kind, base), _provider_model_headers(kind, credential), ctx
-    )
-    if data is None:
-        raise HTTPException(
-            502,
-            detail={"code": "provider_unavailable", "message": f"Could not fetch models: {last_exc}"},
-        ) from last_exc
-    return _models_from_payload(data)
+    """Ask a provider server what models it offers.
+
+    Raises HTTPException carrying the provider's own reason, on a code the public
+    vocabulary knows, so a panel can say what went wrong instead of reporting an
+    unexpected error for a key the provider simply rejected.
+    """
+    context = ssl.create_default_context()
+    headers = _provider_model_headers(kind, credential)
+    urls = _provider_model_urls(kind, base)
+    if kind in _PAGED_MODEL_KINDS:
+        urls = [_model_list_page_url(url, None) for url in urls]
+    data, answered_url, failure = await asyncio.to_thread(_fetch_provider_models, urls, headers, context)
+    if failure is not None:
+        status, detail = _provider_failure_answer(base, failure, has_credential=bool(credential))
+        # The provider's own sentence is the diagnostic: it says which of a rejected
+        # key, a wrong base URL or a rate limit this was, and the status alone does not.
+        _LOG.warning(
+            "provider_models_refused kind=%s provider_status=%s detail=%s",
+            kind,
+            failure.status,
+            str(redact(detail["message"]))[:300],
+        )
+        raise HTTPException(status, detail=detail)
+    models = _models_from_payload(data)
+    page_token = data.get("nextPageToken") if isinstance(data, dict) else None
+    pages = 1
+    while kind in _PAGED_MODEL_KINDS and isinstance(page_token, str) and page_token and pages < _MODEL_PAGES_MAX:
+        page, _url, page_failure = await asyncio.to_thread(
+            _fetch_provider_models, [_model_list_page_url(answered_url, page_token)], headers, context
+        )
+        if page_failure is not None or not isinstance(page, dict):
+            # A later page that will not load is not a reason to throw away the
+            # models the first page already listed.
+            break
+        models = sorted(set(models) | set(_models_from_payload(page)))[:200]
+        page_token = page.get("nextPageToken")
+        pages += 1
+    return models
 
 
 @app.get("/api/providers/{provider_id}/remote-models")
@@ -3027,7 +3202,12 @@ async def get_remote_models_api(provider_id: str) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(500, detail={"code": "internal", "message": str(exc)}) from exc
+        # The exception text stays here: it can carry a credential, a local path or
+        # the provider's raw answer, and none of that belongs in a toast.
+        _LOG.error("provider_remote_models_failed kind=%s type=%s", profile.kind.value, type(exc).__name__)
+        raise HTTPException(
+            500, detail={"code": "internal", "message": "The provider's model list could not be read."}
+        ) from exc
 
 
 @app.post("/api/providers/models-preview")
