@@ -209,7 +209,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             python3 python3-pip xdg-utils xvfb \
             libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1
-           sudo dpkg -i bundle/deb/*.deb || (sudo apt-get install -f -y && sudo dpkg -i bundle/deb/*.deb)
+          # The artifact keeps the paths it was uploaded with, so the deb lands at
+          # bundle/bundle/deb/*.deb under the download directory. Find it instead of
+          # guessing the depth.
+          deb=$(find bundle -name '*.deb' -print -quit)
+          test -n "$deb" || { echo "no .deb in the artifact"; find bundle -maxdepth 3 | head -20; exit 1; }
+          sudo dpkg -i "$deb" || (sudo apt-get install -f -y && sudo dpkg -i "$deb")
 
       # The package is self-contained: the bridge and its dependencies are both
       # inside it, so nothing is installed with pip here.
