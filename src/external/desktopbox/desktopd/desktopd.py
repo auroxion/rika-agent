@@ -484,11 +484,14 @@ def clipboard_set(text: str) -> None:
     """Put text on the desktop's clipboard, owned by a process that stays alive."""
     tool = _clipboard_tool()
     command = [*tool, "-i"] if tool[0] == "xclip" else [*tool, "--input"]
+    # xclip forks a child to hold the selection and the parent exits; that child
+    # inherits any pipe we leave open, so waiting on one blocks until the timeout
+    # even though the write succeeded. Both streams go to devnull and the exit
+    # status is the report.
     completed = subprocess.run(command, input=text.encode(), stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE, timeout=10)
+                               stderr=subprocess.DEVNULL, timeout=10)
     if completed.returncode != 0:
-        raise RuntimeError(
-            f"clipboard write failed: {completed.stderr.decode('utf-8', errors='replace').strip()[:200]}")
+        raise RuntimeError(f"clipboard write failed: {tool[0]} exited {completed.returncode}")
 
 
 def _chromium_port() -> int:
