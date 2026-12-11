@@ -103,7 +103,7 @@ try:
 
     version = devtools_version(machine)
     check("DevTools answers inside the sandbox", "webSocketDebuggerUrl" in version,
-          version.splitlines()[-2][:100] if version else "no answer on 127.0.0.1:9222")
+          (version.splitlines() or [""])[0][:120] or "no answer on 127.0.0.1:9222")
 
     machine.client().put_file("/home/agent/page.html", PAGE.encode())
     check("a file goes in and comes back",
