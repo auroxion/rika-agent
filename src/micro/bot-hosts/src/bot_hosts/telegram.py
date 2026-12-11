@@ -280,6 +280,29 @@ class TelegramBotApi:
     async def adownload(self, remote_path: str, *, limit_bytes: int) -> bytes:
         return await asyncio.to_thread(self.download, remote_path, limit_bytes=limit_bytes)
 
+    async def get_chat_member_count(self, chat_id: int | str) -> int:
+        """How many members a group has, including the bot."""
+        result = await self.acall("getChatMemberCount", {"chat_id": chat_id})
+        return int(result or 0)
+
+    async def get_chat_administrators(self, chat_id: int | str) -> list[dict[str, Any]]:
+        """The group's creator and administrators.
+
+        The Bot API exposes admins and a member count, not the member list; that
+        is a Telegram limit, not a choice made here.
+        """
+        result = await self.acall("getChatAdministrators", {"chat_id": chat_id})
+        return [item for item in (result or []) if isinstance(item, dict)]
+
+    async def get_chat_member(self, chat_id: int | str, user_id: int) -> dict[str, Any]:
+        """One member's status, so the bot can tell whether someone is an admin."""
+        result = await self.acall("getChatMember", {"chat_id": chat_id, "user_id": user_id})
+        return result if isinstance(result, dict) else {}
+
+    async def leave_chat(self, chat_id: int | str) -> bool:
+        """Leave a group. The bot stops receiving its messages."""
+        return bool(await self.acall("leaveChat", {"chat_id": chat_id}))
+
     async def send_document(self, chat_id: int | str, path: Path, *, caption: str | None = None) -> Any:
         return await asyncio.to_thread(
             self.call,

@@ -76,10 +76,16 @@ about the bot.
 | `/cleanworkspace` | the host | Deletes them, after an inline confirmation |
 | `/history [count]` | the host | This conversation's own messages, the same ones the desktop window shows |
 | `/delete` | the host | Deletes the conversation and its history, after an inline confirmation |
+| `/admins` | the host | In a group: its size and everyone who runs it, read from Telegram live. Telegram exposes admins and a count, never the member list, and the reply says so |
+| `/whois <user id>` | the host | In a group: one person's role, so a permission question has an answer |
+| `/leave` | the host | Leaves the group, after an inline confirmation |
 | every other `/command` | Aira's command router | Exactly what the desktop composer does: `/agent`, `/plan`, `/model`, `/skills`, `/compact`, `/clear`, `/new`, `/export`, `/search` |
 
-Destructive commands never run from the text alone: `/cleanworkspace` and
-`/delete` send an inline keyboard and only act when the owner taps it.
+Destructive commands never run from the text alone: `/cleanworkspace`, `/delete`
+and `/leave` send an inline keyboard and only act when the owner taps it. The
+group commands answer in a private chat by saying where they belong, and a bot
+without admin rights says Telegram will not tell it about the group rather than
+reporting an empty list.
 
 ### Commands rika had that Aira answers differently
 
@@ -190,9 +196,10 @@ what is still missing.
 - **A second transport.** Records carry a `transport` field validated against
   `SUPPORTED_TRANSPORTS` in `bot_hosts.models`, so a webhook or Slack host would be
   a new module plus one entry there, not a change to the runtime path.
-- **Group administration.** A bot in a group does not read the member list, does
-  not know who is an admin, and does not leave or join. Addressing is decided from
-  the message alone.
+- **The full member list.** `/admins` reports the group's size and everyone who
+  runs it, but the Bot API exposes admins and a count, never the member list, so
+  the bot cannot name ordinary members. `/whois <id>` answers for one person when
+  you have their id.
 
 Everything else the port needs is in the runtime path itself: the engine, tools,
 approvals, memory and provider profiles are the desktop's, so a bot conversation

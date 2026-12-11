@@ -35,6 +35,7 @@ from bot_hosts import (
     split_html,
     validate_token,
 )
+from bot_hosts.commands import CONFIRM_PREFIX
 from bot_hosts.models import BotValidationError, mask_token
 from bot_hosts.render import escape_html
 from bot_hosts.sink import TelegramSink, stop_keyboard
@@ -88,6 +89,27 @@ class FakeApi:
 
     async def send_document(self, chat_id: int, path: Path, *, caption: str | None = None) -> None:
         self.calls.append(("sendDocument", {"chat_id": chat_id, "caption": caption}))
+
+    # -- group administration ------------------------------------------------
+    administrators: list[dict[str, Any]] = []
+    member_count: int = 0
+    member_status: dict[str, Any] = {}
+
+    async def get_chat_member_count(self, chat_id: int) -> int:
+        self.calls.append(("getChatMemberCount", {"chat_id": chat_id}))
+        return self.member_count
+
+    async def get_chat_administrators(self, chat_id: int) -> list[dict[str, Any]]:
+        self.calls.append(("getChatAdministrators", {"chat_id": chat_id}))
+        return self.administrators
+
+    async def get_chat_member(self, chat_id: int, user_id: int) -> dict[str, Any]:
+        self.calls.append(("getChatMember", {"chat_id": chat_id, "user_id": user_id}))
+        return self.member_status
+
+    async def leave_chat(self, chat_id: int) -> bool:
+        self.calls.append(("leaveChat", {"chat_id": chat_id}))
+        return True
 
 
 class FakeRunner:
@@ -1025,3 +1047,90 @@ def test_a_telegram_429_shortens_the_countdown_instead_of_deepening_it() -> None
     # 30 seconds at 1s per step would be 30 edits; skipping ahead by the asked 10
     # leaves three attempts.
     assert edits["n"] == 3, edits["n"]
+
+
+def test_admins_lists_the_people_who_run_the_group() -> None:
+    api = FakeApi()
+    api.member_count = 12
+    api.administrators = [
+        {"status": "creator", "user": {"id": 42, "first_name": "Sam", "username": "sam"}},
+        {"status": "administrator", "user": {"id": 43, "first_name": "Ada"}},
+    ]
+    host = _host_with(api, FakeRunner())
+    host.record = make_record(owner_ids=(42, 43))
+
+    asyncio.run(host._on_message(_group_message("/admins", sender=42)))  # noqa: SLF001
+    reply = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+    assert "Members: <code>12</code>" in reply
+    assert "Sam (@sam)" in reply and "creator" in reply
+    assert "Ada" in reply and "admin" in reply
+    # The bot says what it cannot see, instead of implying a full member list.
+    assert "administrators only" in reply
+
+
+def test_a_group_command_in_a_private_chat_says_where_it_belongs() -> None:
+    api = FakeApi()
+    host = _host_with(api, FakeRunner())
+
+    asyncio.run(host._on_message(message_update("/admins")["message"]))  # noqa: SLF001
+    reply = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+    assert "is a group command" in reply
+    assert not [call for call in api.calls if call[0] == "getChatAdministrators"]
+
+
+def test_whois_reports_one_persons_role() -> None:
+    api = FakeApi()
+    api.member_status = {"status": "administrator", "user": {"id": 43, "first_name": "Ada", "username": "ada"}}
+    host = _host_with(api, FakeRunner())
+    host.record = make_record(owner_ids=(42, 43))
+
+    asyncio.run(host._on_message(_group_message("/whois 43", sender=42)))  # noqa: SLF001
+    reply = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+    assert "Ada (@ada)" in reply and "administrator" in reply
+    # A bare /whois teaches the shape instead of guessing who was meant.
+    asyncio.run(host._on_message(_group_message("/whois", sender=42)))  # noqa: SLF001
+    hint = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+    assert "numeric Telegram id" in hint and "<code>42</code>" in hint
+
+
+def test_leave_asks_first_and_only_leaves_on_a_yes() -> None:
+    api = FakeApi()
+    host = _host_with(api, FakeRunner())
+    host.record = make_record(owner_ids=(42, 43))
+
+    async def scenario() -> None:
+        await host._on_message(_group_message("/leave", sender=42))  # noqa: SLF001
+        assert not [call for call in api.calls if call[0] == "leaveChat"]
+        question = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+        assert "Leave this group" in question
+        token = question_token(api)
+        await host._on_callback({  # noqa: SLF001
+            "id": "cb-leave",
+            "data": f"{CONFIRM_PREFIX}:{token}:yes",
+            "from": {"id": 42},
+            "message": {"message_id": 100, "chat": {"id": 555, "type": "supergroup"}},
+        })
+
+    asyncio.run(scenario())
+    assert [call for call in api.calls if call[0] == "leaveChat"] == [("leaveChat", {"chat_id": 555})]
+
+
+def question_token(api: FakeApi) -> str:
+    """The confirm token out of the last keyboard the host sent."""
+    keyboard = [call[1]["reply_markup"] for call in api.calls if call[0] == "sendMessage"][-1]
+    return str(keyboard["inline_keyboard"][0][0]["callback_data"]).split(":")[1]
+
+
+def test_a_bot_without_admin_rights_says_why_it_cannot_list_them() -> None:
+    api = FakeApi()
+
+    async def forbidden(chat_id: int) -> list[dict[str, Any]]:
+        raise TelegramError("getChatAdministrators", "Bad Request: not enough rights", code=403)
+
+    api.get_chat_administrators = forbidden  # type: ignore[method-assign]
+    host = _host_with(api, FakeRunner())
+    host.record = make_record(owner_ids=(42, 43))
+
+    asyncio.run(host._on_message(_group_message("/admins", sender=42)))  # noqa: SLF001
+    reply = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
+    assert "needs to be an administrator" in reply

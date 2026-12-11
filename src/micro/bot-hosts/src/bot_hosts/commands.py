@@ -43,6 +43,9 @@ BOT_COMMANDS: tuple[BotCommand, ...] = (
     BotCommand("cleanworkspace", "", "Delete this chat's workspace files", destructive=True),
     BotCommand("history", "[count]", "Show recent traffic for this chat"),
     BotCommand("delete", "", "Delete this conversation and its history", destructive=True),
+    BotCommand("admins", "", "Who runs this group, and how many members it has"),
+    BotCommand("whois", "<user id>", "Show one person's role in this group"),
+    BotCommand("leave", "", "Leave this group", destructive=True),
 )
 
 #: Commands rika answered that Aira deliberately does not, and why.

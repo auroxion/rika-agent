@@ -29,7 +29,15 @@ from .commands import (
     render_memory,
     render_retired,
 )
-from .render import WorkBubble, clamp_plain, escape_html, render_help, render_status
+from .render import (
+    WorkBubble,
+    clamp_plain,
+    escape_html,
+    render_administrators,
+    render_help,
+    render_member_status,
+    render_status,
+)
 from .sink import (
     RETRY_CALLBACK,
     MessageSink,
@@ -231,7 +239,9 @@ class BotHost:
             text = _strip_mention(text, self.record.username)
 
         command = _command_name(text)
-        if command and await self._dispatch_command(command, text, telegram_chat_id, sender_id, chat_id):
+        if command and await self._dispatch_command(
+            command, text, telegram_chat_id, sender_id, chat_id, is_group=is_group
+        ):
             return
 
         attachment = await self._attachment_for(message, telegram_chat_id, chat_id)
@@ -246,7 +256,7 @@ class BotHost:
 
     # -- commands -----------------------------------------------------------
     async def _dispatch_command(
-        self, command: str, text: str, telegram_chat_id: int, sender_id: int, chat_id: str
+        self, command: str, text: str, telegram_chat_id: int, sender_id: int, chat_id: str, *, is_group: bool = False
     ) -> bool:
         """Answer the commands that belong to the chat-app side.
 
@@ -254,6 +264,9 @@ class BotHost:
         exactly as it does in the desktop window.
         """
         argument = text.strip().partition(" ")[2].strip()
+        if command in {"admins", "whois", "leave"}:
+            await self._group_command(command, argument, telegram_chat_id, sender_id, is_group=is_group)
+            return True
         if command in {"start", "help"}:
             await self._reply(
                 telegram_chat_id,
@@ -372,6 +385,57 @@ class BotHost:
             return True
         return False
 
+    async def _group_command(
+        self, command: str, argument: str, telegram_chat_id: int, sender_id: int, *, is_group: bool
+    ) -> None:
+        """Who runs this group, who someone is, and how the bot leaves it.
+
+        A bot that cannot answer these is a bot the user has to go and fix by hand
+        in Telegram. Everything here is Telegram's own group state, read live, not
+        a copy the host keeps.
+        """
+        if not is_group:
+            await self._reply(
+                telegram_chat_id,
+                f"/{command} is a group command. Add this bot to a group and ask again.",
+            )
+            return
+        if command == "leave":
+            await self._ask_confirm(
+                telegram_chat_id,
+                "leave",
+                "Leave this group? The bot stops receiving its messages.",
+                yes="Leave",
+            )
+            return
+        try:
+            if command == "whois":
+                if not argument.isdigit():
+                    await self._reply(
+                        telegram_chat_id,
+                        "Give the person's numeric Telegram id: /whois 123456789. "
+                        f"Yours is <code>{sender_id}</code>.",
+                    )
+                    return
+                member = await self.api.get_chat_member(telegram_chat_id, int(argument))
+                await self._reply(telegram_chat_id, render_member_status(member))
+                return
+            members = await self.api.get_chat_administrators(telegram_chat_id)
+            try:
+                count = await self.api.get_chat_member_count(telegram_chat_id)
+            except TelegramError:
+                # The admins are still worth reporting without a count.
+                count = len(members)
+            await self._reply(telegram_chat_id, render_administrators(members, count))
+        except TelegramError as error:
+            if "not enough rights" in error.description.lower() or error.code == 403:
+                await self._reply(
+                    telegram_chat_id,
+                    "Telegram will not tell me about this group: the bot needs to be an administrator to read its members.",
+                )
+                return
+            await self._reply(telegram_chat_id, _command_failed(command, error))
+
     async def _memory_summary(self, telegram_chat_id: int, chat_id: str) -> dict[str, Any] | None:
         try:
             summary = await self.runner.memory(chat_id=chat_id)
@@ -430,6 +494,18 @@ class BotHost:
         action = pending[1]
         if parts[2] != "yes":
             await self._reply(telegram_chat_id, "Cancelled.")
+            return True
+        if action == "leave":
+            try:
+                left = await self.api.leave_chat(telegram_chat_id)
+            except TelegramError as error:
+                await self._reply(telegram_chat_id, _command_failed("leave", error))
+                return True
+            if left:
+                # Nothing more can be said in the chat it just left.
+                self._log("out", "leaveChat", {"chat_id": telegram_chat_id})
+            else:
+                await self._reply(telegram_chat_id, "Telegram did not let the bot leave this group.")
             return True
         if action == "cleanworkspace":
             try:

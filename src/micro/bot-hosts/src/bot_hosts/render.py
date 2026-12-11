@@ -273,3 +273,39 @@ def render_status(payload: dict[str, object]) -> str:
             continue
         lines.append(f"{label}: <code>{escape_html(str(value))}</code>")
     return "\n".join(lines)
+
+
+def render_administrators(members: list[dict[str, Any]], count: int, *, title: str = "This group") -> str:
+    """Who runs this group, and how big it is.
+
+    The Bot API gives admins and a member count, never the member list, so the
+    answer says that plainly instead of implying a list the bot cannot see.
+    """
+    lines = [f"<b>{escape_html(title)}</b>"]
+    lines.append(f"Members: <code>{count}</code>")
+    if not members:
+        lines.append("No administrators are visible to the bot.")
+        return "\n".join(lines)
+    lines.append("<b>Administrators</b>")
+    for member in members:
+        user = member.get("user") if isinstance(member.get("user"), dict) else {}
+        name = str(user.get("first_name") or "").strip()
+        handle = str(user.get("username") or "").strip()
+        label = escape_html(name or handle or str(user.get("id") or "unknown"))
+        if handle:
+            label += f" (@{escape_html(handle)})"
+        role = "creator" if str(member.get("status") or "") == "creator" else "admin"
+        lines.append(f"• {label} — <code>{role}</code>")
+    lines.append("<i>Telegram lists administrators only; the bot cannot enumerate everyone else.</i>")
+    return "\n".join(lines)
+
+
+def render_member_status(member: dict[str, Any]) -> str:
+    """One person's role in the group, for /whois or a permission question."""
+    user = member.get("user") if isinstance(member.get("user"), dict) else {}
+    handle = str(user.get("username") or "").strip()
+    label = escape_html(str(user.get("first_name") or handle or user.get("id") or "unknown"))
+    if handle:
+        label += f" (@{escape_html(handle)})"
+    status = str(member.get("status") or "unknown")
+    return f"{label} — <code>{escape_html(status)}</code>"
