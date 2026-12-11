@@ -167,6 +167,19 @@ between an agent that reads a page and one that guesses from a screenshot.
 What the agent can do with it: `shell`, `read_file` / `write_file` / `list_dir`, `screenshot`,
 `gui_observe`, `gui_focus`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard`
 and `browser`.
+The clipboard has two ends, and they are not the same clipboard. The sandbox's lives inside
+the container, so a copy made there is not a copy the person can paste into their own editor, and a
+copy they make on their desktop never reached the sandbox. The `clipboard` tool therefore takes a
+`target` (`sandbox` or `host`) and, more usefully, `action=sync` with a `direction`: `to_sandbox`
+takes what the person copied on their machine into the sandbox, `to_host` takes what was copied in
+the sandbox out to their machine, and neither passes the text through the conversation. The host
+side drives whichever tool the session provides (wl-clipboard on Wayland, xclip or xsel on X11) and
+refuses to pretend when there is none: a machine with xclip installed but no `DISPLAY` has no
+clipboard to reach, and `machine_status.host_clipboard` says exactly that instead of offering a
+paste that cannot work. Text over 1 MiB is refused with its size rather than truncated into
+something that pastes wrong. `src/bridge/tests/check_host_clipboard.py` proves both directions
+against a fake tool, including the refusals.
+
 `gui_observe` asks the window manager for its client list and returns the display size plus every
 window with its size and position, so a click is aimed at something rather than guessed from a
 picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`

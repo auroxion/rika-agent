@@ -92,7 +92,8 @@ def main() -> int:
     print(f"layout: {LAYOUT}")
     assemble()
     check("the packaged bridge carries its sibling modules",
-          {"aira_backend.py", "backend_config.py", "skill_capabilities.py", "web_search.py"}
+          {"aira_backend.py", "backend_config.py", "host_clipboard.py", "skill_capabilities.py",
+           "web_search.py"}
           <= {path.name for path in BACKEND.glob("*.py")},
           ", ".join(sorted(path.name for path in BACKEND.glob("*.py"))))
     check("the packaged sandbox sits at share/aira-desktop/external",

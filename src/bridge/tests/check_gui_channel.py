@@ -31,11 +31,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 def spec_of(source: str, tool: str) -> str:
     """The ToolSpec block for one tool: what the model is actually offered."""
-    match = re.search(rf'\n    ToolSpec\(\n        name="{tool}",', source)
+    match = re.search(rf'ToolSpec\(\s*name="{tool}",', source)
     if not match:
         return ""
     rest = source[match.end():]
-    following = re.search(r"\n    ToolSpec\(", rest)
+    following = re.search(r"ToolSpec\(", rest)
     return rest[: following.start()] if following else rest
 
 
@@ -72,9 +72,18 @@ check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
 # model cannot ask for it: double-click and the scroll position both existed in
 # the handler and nowhere a caller could see.
 for tool, param in (("gui_click", '"clicks"'), ("gui_scroll", '"x"'), ("gui_scroll", '"y"'),
-                    ("gui_drag", '"x1"'), ("gui_drag", '"y2"'), ("gui_drag", '"duration_ms"')):
+                    ("gui_drag", '"x1"'), ("gui_drag", '"y2"'), ("gui_drag", '"duration_ms"'),
+                    ("clipboard", '"target"'), ("clipboard", '"direction"')):
     spec = spec_of(source, tool)
     check(f"{tool} offers {param} in its schema", param in spec)
+
+# The clipboard used to be the sandbox's alone, so "copy and paste" only worked
+# when both sides were the same display. Both directions have to be wired.
+clipboard = body_of(source, "handler_clipboard")
+check("clipboard reads the host clipboard", "host_clipboard.read_text(" in clipboard)
+check("clipboard writes the host clipboard", "host_clipboard.write_text(" in clipboard)
+check("clipboard sync covers both directions",
+      '"to_sandbox"' in clipboard and '"to_host"' in clipboard)
 
 # The other half of the same failure: a tool that calls a channel method the
 # container's own agent does not implement fails only at the far end, on a real
@@ -93,7 +102,7 @@ for client_method, agent_method in (("click", "click"), ("type_text", "type_text
 check("the control agent dispatches drag", 'method == "drag"' in desktopd)
 
 for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_focus",
-             "gui_observe", "browser"):
+             "gui_observe", "browser", "clipboard"):
     entry = re.search(rf'\n        "{tool}": (handler_\w+),', source)
     check(f"{tool} is registered", bool(entry), entry.group(1) if entry else "not registered")
 

@@ -227,6 +227,16 @@ def plan(slow: bool) -> list[Suite]:
                 timeout=300,
             )
         )
+    host_clipboard = ROOT / "src" / "bridge" / "tests" / "check_host_clipboard.py"
+    if host_clipboard.is_file():
+        suites.append(
+            Suite(
+                name="static:host-clipboard",
+                group="static",
+                argv=[sys.executable, str(host_clipboard)],
+                timeout=120,
+            )
+        )
     shell = ROOT / "packaging" / "check_desktop_shell.py"
     if shell.is_file():
         dist = ROOT / "web" / "dist"

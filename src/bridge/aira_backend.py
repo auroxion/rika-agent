@@ -33,6 +33,7 @@ import sys
 import tarfile
 import urllib.request
 
+import host_clipboard
 import web_search
 import stat
 from pathlib import Path as _BootstrapPath
@@ -1549,6 +1550,10 @@ class DesktopRuntime:
             "network": getattr(getattr(managed, "vm", None), "network_report", None) if managed else None,
             "network_fallback": self._network_fallback(),
             "ignored_settings": self._ignored_settings(),
+            # Whether a copy can leave the sandbox at all: the host side needs a
+            # clipboard tool the session provides, and saying so is better than
+            # a paste button that fails when pressed.
+            "host_clipboard": host_clipboard.available(),
             "machine_running": running,
             "machine_id": managed.machine_id if running and managed is not None else None,
             "effective_configuration": {
@@ -7581,17 +7586,35 @@ _AGENT_TOOLS = (
             "size and position, and refresh the image in the GUI tab. Use this before clicking."
         ),
         parameters={"type": "object", "properties": {}, "required": []},
-    ),    ToolSpec(
+    ),
+    ToolSpec(
         name="clipboard",
         description=(
-            "Read or write the sandbox desktop's clipboard. Use it to hand text between "
-            "the agent and an application on the desktop, or to paste into a field that "
-            "cannot be typed into reliably."
+            "Copy text between the sandbox and the real machine. target=sandbox is the "
+            "desktop inside the container; target=host is the person's own desktop. "
+            "action=sync moves text across without it passing through the conversation: "
+            "direction=to_sandbox takes what the person copied on their machine into the "
+            "sandbox, direction=to_host takes what was copied in the sandbox out to their "
+            "machine. Use it to paste into a field that cannot be typed into reliably."
         ),
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["get", "set"], "description": "Read or write."},
+                "action": {
+                    "type": "string",
+                    "enum": ["get", "set", "sync"],
+                    "description": "Read a clipboard, write one, or move text between the two sides.",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["sandbox", "host"],
+                    "description": "Which clipboard get and set act on. Defaults to sandbox.",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["to_sandbox", "to_host"],
+                    "description": "For action=sync: which way the text moves.",
+                },
                 "text": {"type": "string", "description": "Text for action=set."},
             },
             "required": ["action"],
@@ -8807,19 +8830,58 @@ def _agent_tool_executor(
         return f"exported {path} size {size} at {guest_tar} (artifact pending)"
 
     def handler_clipboard(name: str, args: dict[str, Any]) -> str:
-        """The desktop's clipboard: what a person would copy and paste."""
+        """Copy text between the sandbox's clipboard and the real machine's.
+
+        The sandbox clipboard lives inside the container, so a copy there is not
+        a copy the person can paste into their own editor, and a copy they make
+        on their desktop never reached the sandbox. `target` picks the side;
+        `sync` moves text across without it passing through the conversation,
+        which matters because clipboard contents are exactly the kind of thing
+        that should not be repeated in a transcript.
+        """
         action = str(args.get("action") or "get")
-        if machine_id is None:
-            return "clipboard: this chat has no sandbox machine"
+        target = str(args.get("target") or "sandbox")
+        if target not in {"sandbox", "host"}:
+            return f"clipboard: unknown target {target!r}; use sandbox or host"
+
+        def sandbox_client():
+            if machine_id is None:
+                raise RuntimeError("this chat has no sandbox machine")
+            return manager.get(machine_id).machine.client()
+
         try:
-            client = manager.get(machine_id).machine.client()
+            if action == "sync":
+                direction = str(args.get("direction") or "to_sandbox")
+                if direction == "to_sandbox":
+                    text, source = host_clipboard.read_text()
+                    if not text:
+                        return "clipboard: the host clipboard is empty, nothing to copy in"
+                    sandbox_client().clipboard_set(text)
+                    return (f"copied {len(text)} characters from the host clipboard "
+                            f"({source}) into the sandbox")
+                if direction == "to_host":
+                    text = sandbox_client().clipboard_get()
+                    if not text:
+                        return "clipboard: the sandbox clipboard is empty, nothing to copy out"
+                    tool = host_clipboard.write_text(text)
+                    return (f"copied {len(text)} characters from the sandbox to the host "
+                            f"clipboard ({tool})")
+                return f"clipboard: unknown direction {direction!r}; use to_sandbox or to_host"
             if action == "get":
-                return client.clipboard_get()[:20000]
+                if target == "host":
+                    text, _source = host_clipboard.read_text()
+                    return text[:20000]
+                return sandbox_client().clipboard_get()[:20000]
             if action == "set":
                 text = str(args.get("text") or "")
-                client.clipboard_set(text)
-                return f"clipboard set to {len(text)} characters"
+                if target == "host":
+                    tool = host_clipboard.write_text(text)
+                    return f"host clipboard set to {len(text)} characters ({tool})"
+                sandbox_client().clipboard_set(text)
+                return f"sandbox clipboard set to {len(text)} characters"
             return f"clipboard: unknown action {action!r}"
+        except host_clipboard.HostClipboardError as error:
+            return f"clipboard: {error}"
         except Exception as error:
             return f"clipboard: {error}"
 
