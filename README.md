@@ -54,8 +54,8 @@ Tauri shell above is the only desktop app now; `aira.py gtk` says so and exits.
 
 - Provider profiles and model selection, with remote model discovery where the
   adapter supports it.
-- API keys go to the OS keyring. Aira stores a reference to the credential, never
-  the key itself, in its own settings.
+- API keys go to the OS keyring, through `secret-tool` from libsecret. Aira
+  stores a reference to the credential, never the key itself, in its own settings.
 - No inference of its own: you bring a provider, or a local endpoint that speaks
   the same API.
 
