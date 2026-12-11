@@ -10,7 +10,7 @@ pkgver=0.2.0
 # Every content change gets a new pkgrel: two packages that behave differently
 # must not both call themselves 0.2.0-1, because then neither pacman nor the user
 # can tell which one is installed.
-pkgrel=10
+pkgrel=11
 pkgdesc='Local-first agentic workbench: Tauri shell, local bridge and web frontend'
 # The pinned interpreter is an x86_64 build, so the package is x86_64 only:
 # listing aarch64 would produce a package whose shell cannot start its bridge.
