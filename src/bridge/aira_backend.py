@@ -9188,14 +9188,17 @@ def _agent_tool_executor(
             problems = detail.get("fields") or {}
             described = "; ".join(f"{key}: {value}" for key, value in problems.items()) or "some fields need attention"
             return f"the skill was not saved ({described})."
+        # The card names the skill, says what it does in the skill's own words, and
+        # names the trigger to type. The description is whatever the skill carries,
+        # so it is closed with a full stop rather than bent into a sentence.
+        summary = _description_for(fields).strip()
+        if not summary.endswith((".", "!", "?")):
+            summary = f"{summary}."
         proposal = {
             "id": f"skill-save-{uuid4().hex[:8]}",
             "type": "confirm",
             "payload": {
-                "prompt": (
-                    f"Save this as a skill? {fields['name']}: {_description_for(fields)} "
-                    f"You would call it with @{trigger}."
-                ),
+                "prompt": f'Save "{fields["name"]}" as a skill? {summary} Call it with @{trigger}.',
                 "confirm_label": "Save skill",
                 "cancel_label": "No",
             },
