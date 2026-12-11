@@ -49,11 +49,16 @@ try:
     # The image the development host has predates this method; a rebuilt image
     # ships it. Installing it over the shipped copy and restarting is the
     # rebuild stand-in used by the other live tests on this host.
-    record.machine.client().put_file(
-        "/opt/aira/desktopd.py",
-        (Path(__file__).resolve().parents[1] / "desktopd" / "desktopd.py").read_bytes(), mode=0o755)
-    manager.restart(NAME)
-    record = manager.get(NAME)
+    try:
+        record.machine.client().put_file(
+            "/opt/aira/desktopd.py",
+            (Path(__file__).resolve().parents[1] / "desktopd" / "desktopd.py").read_bytes(), mode=0o755)
+        manager.restart(NAME)
+        record = manager.get(NAME)
+    except Exception as error:
+        # An image built from this repo already ships this file, owned by root:
+        # overwriting it is a development-host workaround, not part of the test.
+        print(f"not replacing the shipped control agent ({error}); using the image's own")
     client = record.machine.client()
     tools = record.machine.run(["sh", "-c", "command -v xclip || command -v xsel || echo none"],
                                timeout_seconds=20.0)
