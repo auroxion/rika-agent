@@ -139,10 +139,16 @@ try:
     mapped = machine.client().ping().get("windows")
     check("a window is mapped after the restart", bool(mapped), f"mapped windows={mapped}")
     if not mapped:
+        # Why nothing is mapped is inside the container: the browser's own log
+        # says whether it drew, and the window manager's says whether it
+        # managed. Without both, the next run reports the same two words again.
         probe = machine.run(["sh", "-c",
-                             "ps aux | grep -E '[o]penbox|[c]hromium' | cut -c1-120; echo ---; "
+                             "echo display=$DISPLAY; "
+                             "ps aux | grep -E '[o]penbox|[c]hromium|[X]vfb' | cut -c1-120; echo ---; "
                              "xwininfo -root -children 2>&1 | head -20; echo ---; "
-                             "xprop -root _NET_CLIENT_LIST 2>&1 | head -3"], timeout_seconds=30.0)
+                             "xprop -root _NET_CLIENT_LIST _NET_SUPPORTING_WM_CHECK 2>&1 | head -4; echo ---; "
+                             "tail -30 /tmp/chromium.log 2>&1; echo ---; "
+                             "tail -10 /tmp/openbox.log 2>&1"], timeout_seconds=30.0)
         print("  desktop inside the sandbox:\n" + (probe.stdout or probe.stderr or "")[:3000])
     readiness = manager.readiness(NAME)
     check("readiness says when the display is blank",
