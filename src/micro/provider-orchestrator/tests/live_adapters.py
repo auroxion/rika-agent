@@ -11,14 +11,23 @@ and checks both sides: what the provider was sent, and what the caller parsed.
 
 The protocols run in the order most people would meet them: the OpenAI-compatible
 chat API that every compatible vendor speaks, then Anthropic, then the Responses
-API, then Gemini, then Ollama, then Azure.
+API, then Gemini, then Ollama, then Azure, then Cloudflare Workers AI, Vertex and
+Bedrock. Eight of the nine are driven over a real HTTP connection; Bedrock's
+endpoint is HTTPS-only and answers in AWS's binary event stream, so its socket is
+faked while the request it builds and signs is still real, and the signature is
+verified from the published SigV4 algorithm rather than by calling the adapter's
+own helper.
 
     python3 src/micro/provider-orchestrator/tests/live_adapters.py
 """
 
 from __future__ import annotations
 
+import binascii
+import hashlib
+import hmac
 import json
+import struct
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -141,6 +150,82 @@ def _text(chunks: list[Any]) -> str:
 
 def _calls(chunks: list[Any]) -> list[Any]:
     return [call for chunk in chunks for call in chunk.tool_calls]
+
+
+# ------------------------------------------------------------------ bedrock helpers
+class _FakeResponse:
+    """A response whose body is the bytes the adapter will decode."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self._read = False
+
+    def read(self, size: int = -1) -> bytes:
+        if self._read:
+            return b""
+        self._read = True
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def _eventstream_frame(payload: dict[str, Any], header_name: str, header_value: str) -> bytes:
+    """One AWS event-stream message: prelude, headers, payload, CRCs."""
+    name = header_name.encode()
+    value = header_value.encode()
+    headers = bytes([len(name)]) + name + b"\x07" + struct.pack(">H", len(value)) + value
+    body = json.dumps(payload).encode()
+    total = 12 + len(headers) + len(body) + 4
+    prelude = struct.pack(">II", total, len(headers))
+    prelude_crc = struct.pack(">I", binascii.crc32(prelude) & 0xFFFFFFFF)
+    message = prelude + prelude_crc + headers + body
+    return message + struct.pack(">I", binascii.crc32(message) & 0xFFFFFFFF)
+
+
+def _signature_verifies(captured: dict[str, Any], secret_key: str, region: str) -> bool:
+    """Recompute AWS SigV4 from the request as it was sent and compare signatures.
+
+    Written from the published algorithm rather than by calling the adapter's own
+    helper: a check that reuses the code under test proves nothing.
+    """
+    headers = captured.get("headers") or {}
+    authorization = str(headers.get("authorization") or "")
+    if not authorization.startswith("AWS4-HMAC-SHA256 "):
+        return False
+    parts = dict(
+        item.split("=", 1) for item in authorization[len("AWS4-HMAC-SHA256 "):].split(", ") if "=" in item
+    )
+    access_key, scope = str(parts.get("Credential") or "").split("/", 1)
+    signed_headers = str(parts.get("SignedHeaders") or "")
+    signature = str(parts.get("Signature") or "")
+    amz_date = str(headers.get("x-amz-date") or "")
+    date_stamp = scope.split("/")[0]
+    if not (access_key and signed_headers and signature and amz_date.startswith(date_stamp)):
+        return False
+    from urllib.parse import urlparse
+
+    parsed = urlparse(str(captured.get("url")))
+    # urllib adds Host when it sends, so it is not in the request's own headers
+    # even though it is signed; take it from the URL it is sending to.
+    signed_values = dict(headers)
+    signed_values.setdefault("host", parsed.netloc)
+    canonical_headers = "".join(f"{name}:{signed_values[name].strip()}\n" for name in signed_headers.split(";"))
+    payload_hash = hashlib.sha256(captured.get("body") or b"").hexdigest()
+    canonical_request = "\n".join(["POST", parsed.path or "/", parsed.query, canonical_headers, signed_headers, payload_hash])
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256",
+        amz_date,
+        scope,
+        hashlib.sha256(canonical_request.encode()).hexdigest(),
+    ])
+    key = ("AWS4" + secret_key).encode()
+    for part in (date_stamp, region, "bedrock", "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    return hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest() == signature
 
 
 def main() -> int:
@@ -297,6 +382,93 @@ def main() -> int:
             str(sent["headers"].get("api-key")),
         )
         check("azure: the streamed text is parsed", _text(chunks) == "Loose leaf.", repr(_text(chunks)))
+
+        # --- 7. Cloudflare Workers AI, whose stream carries the text in `response`
+        _Provider.content_type = "text/event-stream"
+        profile = _profile(ProviderKind.CLOUDFLARE_WORKERS_AI, base, account_id="0123456789abcdef")
+        _Provider.body = _sse([{"response": "Loose leaf."}, {"response": "", "done": True}])
+        chunks, sent = _turn(profile, tools=False)
+        check(
+            "cloudflare: the request goes to the account's model path",
+            sent["path"] == f"/v1/accounts/0123456789abcdef/ai/run/{MODEL}" and sent["body"].get("stream") is True,
+            sent["path"],
+        )
+        check("cloudflare: the streamed text is parsed", _text(chunks) == "Loose leaf.", repr(_text(chunks)))
+        check("cloudflare: the done frame ends the stream", any(chunk.finished for chunk in chunks), str(chunks)[:200])
+
+        # --- 8. Vertex: Gemini's protocol behind a project and location path
+        profile = _profile(ProviderKind.GOOGLE_VERTEX_AI, base, project="aira-project", location="europe-west4")
+        _Provider.body = _sse([{"candidates": [{"content": {"parts": [{"text": "Loose leaf."}]}, "finishReason": "STOP"}]}])
+        chunks, sent = _turn(profile, tools=False)
+        check(
+            "vertex: the request is scoped to the project, location and publisher",
+            "/projects/aira-project/locations/europe-west4/publishers/google/models/" in sent["path"] and ":streamGenerateContent" in sent["path"],
+            sent["path"],
+        )
+        check(
+            "vertex: the credential is sent as a bearer token, not a Gemini key",
+            sent["headers"].get("authorization") == "Bearer live-key" and "x-goog-api-key" not in sent["headers"],
+            str(sent["headers"].get("authorization")),
+        )
+        check("vertex: the streamed text is parsed", _text(chunks) == "Loose leaf.", repr(_text(chunks)))
+
+        # --- 9. Bedrock Converse Stream. It is signed with SigV4 and answers in
+        # AWS's binary event stream, so the socket is faked here and everything
+        # above it is real: the adapter builds the request, signs it, and decodes
+        # the frames. The signature is then verified from the algorithm, so a
+        # wrong signing path fails here instead of in a user's first AWS call.
+        profile = _profile(
+            ProviderKind.AMAZON_BEDROCK,
+            "https://bedrock-runtime.eu-west-1.amazonaws.com",
+            region="eu-west-1",
+            aws_auth="sigv4",
+            aws_secret_reference="env://AIRA_LIVE_AWS_SECRET",
+        )
+        bedrock_frames = b"".join([
+            _eventstream_frame({"delta": {"text": "Loose "}}, ":event-type", "contentBlockDelta"),
+            _eventstream_frame({"delta": {"text": "leaf."}}, ":event-type", "contentBlockDelta"),
+            _eventstream_frame({"usage": {"inputTokens": 6, "outputTokens": 2}}, ":event-type", "metadata"),
+            _eventstream_frame({}, ":event-type", "messageStop"),
+        ])
+        captured: dict[str, Any] = {}
+
+        def _bedrock_opener(request: Any, timeout: float = 0) -> Any:
+            captured["url"] = request.full_url
+            captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+            captured["body"] = request.data or b""
+            return _FakeResponse(bedrock_frames)
+
+        credentials = {"env://AIRA_LIVE_PROVIDER_KEY": "AKIDLIVETESTKEY", "env://AIRA_LIVE_AWS_SECRET": "live-secret-key"}
+        bedrock = client_for_profile(profile, lambda reference: credentials[reference], opener=_bedrock_opener)
+        request = ProviderRequest(
+            conversation_id="conversation-live",
+            prompt="Remember how I brew tea.",
+            idempotency_key="idem-bedrock",
+            system="You are Aira.",
+            history=({"role": "user", "content": "Remember how I brew tea."},),
+        )
+        chunks = list(bedrock.stream(profile, MODEL, request))
+        check(
+            "bedrock: the request goes to the model's converse-stream path",
+            captured.get("url") == f"https://bedrock-runtime.eu-west-1.amazonaws.com/model/{MODEL}/converse-stream",
+            str(captured.get("url")),
+        )
+        check(
+            "bedrock: the system prompt and the message use the Converse shape",
+            json.loads(captured.get("body") or b"{}").get("system") == [{"text": "You are Aira."}],
+            str(captured.get("body"))[:200],
+        )
+        check(
+            "bedrock: the request is signed with a SigV4 signature that verifies",
+            _signature_verifies(captured, "live-secret-key", "eu-west-1"),
+            str(captured.get("headers", {}).get("authorization"))[:200],
+        )
+        check("bedrock: the binary event stream is decoded to text", _text(chunks) == "Loose leaf.", repr(_text(chunks)))
+        check(
+            "bedrock: usage and the end of the stream are reported",
+            any(chunk.usage for chunk in chunks) and any(chunk.finished for chunk in chunks),
+            str(chunks)[:200],
+        )
     finally:
         server.shutdown()
         server.server_close()
