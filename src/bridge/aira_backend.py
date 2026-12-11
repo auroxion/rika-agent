@@ -7446,6 +7446,10 @@ def _agent_tools_for_model(chat_id: str) -> tuple[ToolSpec, ...]:
     # way, so the setting is enforced twice, not assumed once.
     if not _conversation_search_enabled():
         tools = tuple(tool for tool in tools if tool.name != "conversation_search")
+    # Web search is on by default and can be turned off; when it is off the model
+    # should not be offered a tool that will only refuse. Same rule as above.
+    if _web_search_setting("tools.web_search", True) is not True:
+        tools = tuple(tool for tool in tools if tool.name != "web_search")
     return tools
 
 _AGENT_TOOL_CATEGORIES = frozenset(metadata.category for metadata in _AGENT_TOOL_METADATA.values())

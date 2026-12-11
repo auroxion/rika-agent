@@ -139,6 +139,23 @@ def main() -> int:
                 str(_offered_tools())[:300],
             )
 
+            # --- web search: off must mean the model is not offered it
+            bridge.put("/api/settings", {"values": {"tools.web_search": False}})
+            frames = _agent_turn(bridge, chat_id)
+            check("the turn with web search off completes", any(frame.get("type") == "message_complete" for frame in frames), str([f.get("type") for f in frames])[-200:])
+            check(
+                "turning web search off takes the tool away",
+                "web_search" not in _offered_tools(),
+                str(_offered_tools())[:300],
+            )
+            bridge.put("/api/settings", {"values": {"tools.web_search": True}})
+            frames = _agent_turn(bridge, chat_id)
+            check(
+                "turning web search on offers the tool again",
+                "web_search" in _offered_tools(),
+                str(_offered_tools())[:300],
+            )
+
             # --- the cap setting has to cap, not merely not break
             chat_id = _conversation(bridge, "Search cap")
             for index in (1, 2, 3, 4):
