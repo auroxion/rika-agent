@@ -185,6 +185,9 @@ class Desktop:
 
     def type_text(self, text: str) -> None:
         with self._lock:
+            # Keys follow input focus, so a channel that types without one
+            # reports success and delivers nothing.
+            self._focus_target()
             for character in text:
                 keycode, shift = self._keycode(character)
                 self._tap(keycode, shift)
@@ -194,6 +197,8 @@ class Desktop:
         """Press a chord such as ``ctrl+t`` or ``Return``."""
         with self._lock:
             d = self.display
+            # A chord follows input focus exactly like typed text does.
+            self._focus_target()
             names = [part.strip() for part in combo.split("+") if part.strip()]
             if not names:
                 raise ValueError("empty key chord")
@@ -245,16 +250,39 @@ class Desktop:
             d.sync()
 
     # -- observation ----------------------------------------------------
+    def _window_name(self, window) -> str:
+        """A name from the first property that has one.
+
+        Chromium sets _NET_WM_NAME (UTF-8) and leaves WM_NAME empty in some
+        builds, and a window with no name is still a window on the desktop. The
+        name is for a person reading a list, so it falls back to the class.
+        """
+        for property_name in ("_NET_WM_NAME", "WM_NAME"):
+            try:
+                value = window.get_full_property(self.display.intern_atom(property_name),
+                                                 X.AnyPropertyType)
+            except Exception:
+                value = None
+            if value is not None and value.value:
+                raw = value.value
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                text = str(raw).strip()
+                if text:
+                    return text
+        try:
+            klass = window.get_wm_class()
+        except Exception:
+            klass = None
+        if klass:
+            return str(klass[-1])
+        return ""
+
     def _window_entry(self, window) -> dict[str, Any] | None:
         try:
             attributes = window.get_attributes()
-            if attributes.map_state != X.IsViewable:
-                return None
-            name = window.get_wm_name()
             geometry = window.get_geometry()
         except Exception:
-            return None
-        if not name:
             return None
         # A client window sits inside its manager's frame, so its own x/y are
         # relative to the frame: walk up to the root for a real position.
@@ -269,30 +297,63 @@ class Desktop:
                 node = node.query_tree().parent
         except Exception:
             pass
-        return {"name": str(name), "x": x, "y": y,
-                "width": geometry.width, "height": geometry.height}
+        return {
+            "id": hex(window.id),
+            "name": self._window_name(window),
+            "x": x,
+            "y": y,
+            "width": geometry.width,
+            "height": geometry.height,
+            "mapped": attributes.map_state == X.IsViewable,
+            "map_state": {X.IsUnmapped: "unmapped", X.IsUnviewable: "unviewable",
+                          X.IsViewable: "viewable"}.get(attributes.map_state, str(attributes.map_state)),
+        }
+
+    def _client_ids(self) -> list[int]:
+        try:
+            clients = self.display.screen().root.get_full_property(
+                self.display.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+        except Exception:
+            return []
+        if clients is None or not clients.value:
+            return []
+        return [int(window_id) for window_id in clients.value]
+
+    def clients(self) -> list[dict[str, Any]]:
+        """Every window the manager manages, mapped or not, with the reason.
+
+        This is the diagnostic view: when the desktop looks empty, this says
+        whether the manager knows about a window that is not mapped, or whether
+        there is no window at all.
+        """
+        with self._lock:
+            entries = []
+            for window_id in self._client_ids():
+                entry = self._window_entry(self.display.create_resource_object("window", window_id))
+                if entry:
+                    entries.append(entry)
+            return entries
 
     def windows(self) -> list[dict[str, Any]]:
-        """The desktop's top-level windows, mapped and named.
+        """The desktop's mapped top-level windows.
 
         A window manager reparents every client into a frame window, so walking
         the root's children finds the frames, not the applications: with openbox
         running that walk reports an empty desktop while the browser is right
         there. Ask the manager for its client list first, and walk the tree for
-        named mapped windows only when there is no manager to ask.
+        named mapped windows only when there is no manager to ask. A client the
+        manager lists without a name still counts: the name was the filter that
+        hid a browser that was drawing.
         """
         with self._lock:
             d = self.display
             root = d.screen().root
             found: list[dict[str, Any]] = []
-            try:
-                clients = root.get_full_property(d.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
-            except Exception:
-                clients = None
-            if clients is not None and clients.value:
-                for window_id in clients.value:
+            client_ids = self._client_ids()
+            if client_ids:
+                for window_id in client_ids:
                     entry = self._window_entry(d.create_resource_object("window", window_id))
-                    if entry:
+                    if entry and entry["mapped"]:
                         found.append(entry)
                 return found
 
@@ -305,12 +366,45 @@ class Desktop:
                     return
                 for child in children:
                     entry = self._window_entry(child)
-                    if entry:
+                    if entry and entry["mapped"]:
                         found.append(entry)
                     walk(child, depth + 1)
 
             walk(root)
             return found
+
+    def _focus_target(self):
+        """The window keys should reach, focusing it when nothing has focus.
+
+        XTEST keys go to whatever holds input focus. After a restart, or on a
+        desktop nobody has clicked, that is the root window, so typed text goes
+        nowhere while every call still succeeds. An agent needs to type without a
+        person clicking first, so pick the window the manager calls active, or
+        the last client it lists, and give it the focus.
+        """
+        d = self.display
+        root = d.screen().root
+        try:
+            active = root.get_full_property(d.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
+        except Exception:
+            active = None
+        candidates: list[int] = []
+        if active is not None and active.value:
+            candidates.append(int(active.value[0]))
+        candidates.extend(reversed(self._client_ids()))
+        for window_id in candidates:
+            if not window_id:
+                continue
+            try:
+                window = d.create_resource_object("window", window_id)
+                if window.get_attributes().map_state != X.IsViewable:
+                    continue
+                window.set_input_focus(X.RevertToParent, X.CurrentTime)
+                d.sync()
+                return window
+            except Exception:
+                continue
+        return None
 
 
 class DesktopHandler(socketserver.StreamRequestHandler):
@@ -376,6 +470,9 @@ class DesktopHandler(socketserver.StreamRequestHandler):
                 "display": desktop.display_name,
                 "geometry": self._geometry(),
                 "windows": len(desktop.windows()),
+                # The diagnostic view: every client the manager knows, with its
+                # map state, so a blank desktop can say why it is blank.
+                "clients": desktop.clients(),
                 "browser_sandbox": _browser_sandbox_state(),
                 "chromium": chromium_devtools(),
             }, None

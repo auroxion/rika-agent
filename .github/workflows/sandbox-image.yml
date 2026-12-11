@@ -60,6 +60,15 @@ jobs:
       - name: live agent ready (CDP, restart, mapped window, typing)
         run: python3 -u src/external/desktopbox/tests/live_agent_ready.py "$ENGINE" "$IMAGE"
 
+      - name: Keep the screenshots the display test took
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-screenshots
+          path: /tmp/aira-shots/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: What the containers said when something failed
         if: failure()
         run: |

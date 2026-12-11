@@ -292,10 +292,19 @@ class ContainerMachineManager:
         # and every click and keystroke lands nowhere on it.
         mapped = int(ping.get("windows", -1))
         if mapped == 0:
-            return MachineReadiness(machine_id, machine.state, True,
-                                    "control channel answering; no window is mapped, "
-                                    "so the display is blank and input has no target",
-                                    windows=0)
+            detail = ("control channel answering; no window is mapped, "
+                      "so the display is blank and input has no target")
+            # The manager's own client list is the next question: a window it
+            # knows about but has not mapped is a different fault from no window
+            # at all, and the answer should be in the readiness call rather than
+            # in a log nobody reads.
+            clients = ping.get("clients") or []
+            if clients:
+                described = ", ".join(
+                    f"{entry.get('name') or '(unnamed)'} {entry.get('map_state')} "
+                    f"{entry.get('width')}x{entry.get('height')}" for entry in clients[:3])
+                detail += f"; the window manager lists {described}"
+            return MachineReadiness(machine_id, machine.state, True, detail, windows=0)
         return MachineReadiness(machine_id, machine.state, True, "control channel answering",
                                 windows=mapped)
 

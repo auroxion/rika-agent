@@ -23,11 +23,93 @@ usage: live_agent_ready.py <engine.sock> <image>
 from __future__ import annotations
 
 import enum
+import os
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+SHOT_DIR = Path(os.environ.get("AIRA_SHOT_DIR", "/tmp/aira-shots"))
+
+
+def save_shot(name: str, png: bytes) -> None:
+    """Keep the pixels. A claim about a display should come with a picture."""
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        (SHOT_DIR / name).write_bytes(png)
+        print(f"  saved {SHOT_DIR / name} ({len(png)} bytes)")
+    except OSError as error:
+        print(f"  could not save {name}: {error}")
+
+
+def distinct_colours(png: bytes, steps: int = 64) -> int:
+    """How many different RGB values a grid sample of the PNG contains.
+
+    A screenshot of an empty root and one of a rendered page are both a valid
+    PNG of the right size, so size proves nothing about whether anything was
+    drawn. No image library is available to the test host, and PNG is simple
+    enough to read here: parse the header, inflate the data, undo the filters.
+    """
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    position = 8
+    data = b""
+    width = height = depth = colour = 0
+    while position + 8 <= len(png):
+        length = struct.unpack(">I", png[position:position + 4])[0]
+        kind = png[position + 4:position + 8]
+        chunk = png[position + 8:position + 8 + length]
+        position += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, colour = struct.unpack(">IIBB", chunk[:10])
+        elif kind == b"IDAT":
+            data += chunk
+        elif kind == b"IEND":
+            break
+    if depth != 8 or colour not in (2, 6):
+        raise ValueError(f"unsupported PNG (depth {depth}, colour type {colour})")
+    channels = 3 if colour == 2 else 4
+    stride = width * channels
+    raw = zlib.decompress(data)
+    previous = bytearray(stride)
+    rows: list[bytes] = []
+    offset = 0
+    for _ in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        line = bytearray(raw[offset:offset + stride])
+        offset += stride
+        if filter_type == 1:
+            for index in range(channels, stride):
+                line[index] = (line[index] + line[index - channels]) & 0xFF
+        elif filter_type == 2:
+            for index in range(stride):
+                line[index] = (line[index] + previous[index]) & 0xFF
+        elif filter_type == 3:
+            for index in range(stride):
+                left = line[index - channels] if index >= channels else 0
+                line[index] = (line[index] + ((left + previous[index]) >> 1)) & 0xFF
+        elif filter_type == 4:
+            for index in range(stride):
+                left = line[index - channels] if index >= channels else 0
+                up = previous[index]
+                upleft = previous[index - channels] if index >= channels else 0
+                estimate = left + up - upleft
+                pa, pb, pc = abs(estimate - left), abs(estimate - up), abs(estimate - upleft)
+                predictor = left if (pa <= pb and pa <= pc) else (up if pb <= pc else upleft)
+                line[index] = (line[index] + predictor) & 0xFF
+        rows.append(bytes(line))
+        previous = line
+    seen: set[bytes] = set()
+    for y in range(0, height, max(1, height // steps)):
+        row = rows[y]
+        for x in range(0, width, max(1, width // steps)):
+            start = x * channels
+            seen.add(row[start:start + 3])
+    return len(seen)
 
 if not hasattr(enum, "StrEnum"):  # Python 3.10
     class _StrEnum(str, enum.Enum):
@@ -132,6 +214,7 @@ try:
           machine.client().get_file("/home/agent/page.html").decode() == PAGE)
     check("DevTools answers after the restart", "webSocketDebuggerUrl" in devtools_version(machine))
     shot, meta = machine.client().screenshot()
+    save_shot("after-restart.png", shot)
     check("the display is live after the restart", shot[:4] == b"\x89PNG" and meta.get("width", 0) > 0,
           f"{meta.get('width')}x{meta.get('height')}")
     # A screenshot of the empty root looks exactly like a working desktop from
@@ -170,6 +253,23 @@ try:
         time.sleep(0.5)
     check("CDP navigates the browser", title == "agent ready", f"title={title!r}")
     check("CDP reads the page text", "hello from the sandbox page" in body, body.replace("\n", " ")[:90])
+    # The pixels are the product. Save them, and check that loading the page
+    # changed them: a blank root and a rendered page are both a valid PNG of
+    # the right size, so size alone proves nothing was drawn.
+    drawn, drawn_meta = client.screenshot()
+    save_shot("agent-ready.png", drawn)
+    try:
+        colours = distinct_colours(drawn)
+        detail = f"{colours} distinct colours across {drawn_meta.get('width')}x{drawn_meta.get('height')}"
+    except Exception as error:
+        colours = -1
+        detail = f"could not read the screenshot: {error}"
+    # One colour is an empty root. Black text on white is two, so the bar is
+    # "not flat", not "colourful", and the byte comparison with the shot taken
+    # before navigation says whether loading the page changed anything at all.
+    check("the page is drawn, not a blank root", colours > 1, detail)
+    check("loading the page changed the display", drawn != shot,
+          "the screenshot is byte for byte the one taken before navigation")
     clicked = client.cdp("Runtime.evaluate", {
         "expression": "(() => { const el = document.getElementById('marker');"
                       " el.click(); return el.tagName + ':' + el.id; })()",
@@ -183,6 +283,8 @@ try:
     client.type_text("agent123")
     typed = evaluate(client, "document.getElementById('box').value")
     check("the channel types into the desktop", typed == "agent123", f"box={typed!r}")
+    typed_shot, _ = client.screenshot()
+    save_shot("after-typing.png", typed_shot)
     url = evaluate(client, "location.href")
     check("CDP reports the address", url.endswith("/home/agent/page.html"), url)
 finally:
