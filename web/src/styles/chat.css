@@ -190,9 +190,31 @@
 .composer-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .composer .composer-files { justify-content: flex-start; }
 .prompt-preview { flex: none; min-height: 140px; max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
-.model-chip { flex: none; max-width: 170px; height: 28px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: 12px; text-overflow: ellipsis; }
-.model-chip:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+/* The chat's model, and the switch for it. The chip names the provider as well as
+   the model, because two providers can offer the same id. */
+.model-switch { position: relative; flex: none; }
+.model-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 210px; height: 28px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: 12px; }
+.model-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chip:hover:not(:disabled), .model-chip[aria-expanded='true'] { border-color: var(--ink); color: var(--ink); }
 .model-chip:disabled { opacity: 0.5; }
+/* Above the composer, like the mention list: it opens upward from a control that
+   sits at the bottom of the window. */
+.model-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 25; display: flex; flex-direction: column; width: min(380px, calc(100vw - 32px)); max-height: min(60vh, 420px); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); }
+.model-menu-head { padding: 8px 8px 4px; }
+.model-menu-search { min-height: 32px; font-size: 13px; }
+.model-menu-list { min-height: 0; overflow-y: auto; padding: 4px 4px 6px; }
+.model-menu-empty { padding: 8px 10px; }
+.model-menu-foot { padding: 6px 10px 8px; border-top: 1px solid var(--line); }
+.model-group { padding-top: 2px; }
+.model-group-name { padding: 6px 10px 2px; font: 600 11px var(--font-ui); letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+.model-option { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; }
+.model-option[data-active='true'] { background: var(--hl-strong); }
+.model-option[aria-selected='true'] { color: var(--ink); font-weight: 500; }
+.model-option-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.model-option-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--ink-3); font-size: 11px; }
+.model-option-tag { padding: 1px 6px; border: 1px solid var(--line-strong); border-radius: 999px; }
+.model-option-warn { padding: 1px 6px; border: 1px solid var(--danger); border-radius: 999px; color: var(--danger); }
+@media (pointer: coarse) { .model-option { min-height: var(--tap); } }
 .send-btn { display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--ink); border-radius: var(--r-sm); background: var(--ink); color: var(--paper); transition: border-color 150ms; }
 .send-btn:hover:not(:disabled) { opacity: 0.88; }
 .send-btn:disabled { opacity: 0.3; }

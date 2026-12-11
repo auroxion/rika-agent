@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
@@ -56,6 +57,9 @@ export function BridgeProvidersSection() {
   const [error, setError] = useState<string | undefined>()
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState(false)
+  // The chat's model switcher sends a provider whose key is missing here, with
+  // ?add=provider, so the fix is the dialog rather than a hunt through settings.
+  const [params, setParams] = useSearchParams()
   const [notice, setNotice] = useState<string | undefined>()
 
   const load = useCallback(async () => {
@@ -71,6 +75,14 @@ export function BridgeProvidersSection() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (params.get('add') !== 'provider') return
+    setAdding(true)
+    const next = new URLSearchParams(params)
+    next.delete('add')
+    setParams(next, { replace: true })
+  }, [params, setParams])
 
   const fetchModels = async (profile: Profile) => {
     if (!config) return
