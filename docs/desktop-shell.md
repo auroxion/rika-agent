@@ -125,6 +125,13 @@ on. The setting governs chat turns, which are the ones that can outlive a window
 turn detaches, the chat is free at once, the job is listed and cancellable, and
 the answer arrives.
 
+## Links
+
+The window shows one app. A navigation to any other host is cancelled and handed
+to the desktop (`xdg-open` on Linux, `open` on macOS, `start` on Windows), so a
+link in a chat opens in the browser the user already has instead of replacing
+Aira with a web page. In-app routing is client-side and never triggers this.
+
 ## When the runtime dies
 
 The bridge is a separate process, so it can exit while the window lives. A

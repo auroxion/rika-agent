@@ -80,6 +80,26 @@ fn is_maximized(window: tauri::Window) -> bool {
     window.is_maximized().unwrap_or(false)
 }
 
+/// Hand a link to the desktop instead of letting it replace the app.
+fn open_externally(url: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+}
+
+/// Whether a navigation stays inside the app. The window shows one app: its own
+/// build, served by the shell's custom protocol, or the dev server in a dev run.
+fn is_internal(scheme: &str, host: Option<&str>) -> bool {
+    match scheme {
+        "tauri" | "about" | "data" | "blob" => true,
+        "http" | "https" => matches!(host, Some("tauri.localhost") | Some("127.0.0.1") | Some("localhost")),
+        _ => false,
+    }
+}
+
 /// The titlebar's close button hides the window, exactly like the OS close
 /// button: the app stays in the tray.
 #[tauri::command]
@@ -238,7 +258,16 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .resizable(true)
         .maximizable(true)
         .minimizable(true)
-        .decorations(false);
+        .decorations(false)
+        .on_navigation(|url| {
+            if is_internal(url.scheme(), url.host_str()) {
+                return true;
+            }
+            // A link in a chat belongs in the browser the user already has, not
+            // in the window that is meant to be the app.
+            open_externally(url.as_str());
+            false
+        });
 
     if let Some(geometry) = saved {
         builder = builder.position(geometry.x as f64, geometry.y as f64);
@@ -384,6 +413,25 @@ pub fn run() {
             shutdown_bridge(handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_internal;
+
+    #[test]
+    fn the_apps_own_pages_are_internal() {
+        assert!(is_internal("tauri", Some("localhost")));
+        assert!(is_internal("http", Some("127.0.0.1")));
+        assert!(is_internal("blob", None));
+    }
+
+    #[test]
+    fn a_link_somewhere_else_is_not() {
+        assert!(!is_internal("https", Some("example.com")));
+        assert!(!is_internal("mailto", None));
+        assert!(!is_internal("file", None));
+    }
 }
 
 fn main() {

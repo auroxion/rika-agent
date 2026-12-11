@@ -130,6 +130,11 @@ def main() -> int:
         "aira:bridge-down" in status_tsx and "restart_bridge" in status_tsx,
     )
 
+    check(
+        "a link opens in the desktop browser instead of replacing the app",
+        "on_navigation" in main_rs and "open_externally" in main_rs,
+    )
+
     startup_tsx = ROOT / "web" / "src" / "components" / "shell" / "RuntimeStartup.tsx"
     check(
         "a first launch that cannot start the runtime says why and offers a retry",
