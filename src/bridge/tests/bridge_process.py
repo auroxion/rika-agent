@@ -76,6 +76,8 @@ class _ProviderHandler(BaseHTTPRequestHandler):
     requests: list[dict] = []
     answer = ANSWER
     status = 200
+    #: Seconds to hold each answer, so a suite can catch work in flight.
+    delay = 0.0
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -84,6 +86,8 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             _ProviderHandler.requests.append(json.loads(raw))
         except ValueError:
             _ProviderHandler.requests.append({})
+        if _ProviderHandler.delay:
+            time.sleep(_ProviderHandler.delay)
         if _ProviderHandler.status != 200:
             body = json.dumps({"error": {"message": "the fake provider refused this request"}}).encode()
             self.send_response(_ProviderHandler.status)
@@ -230,7 +234,7 @@ def _wait_for_bridge(base_url: str, token_path: Path, deadline: float) -> str:
 
 
 @contextlib.contextmanager
-def boot(prefix: str = "aira-live-", answer: str = ANSWER, provider_status: int = 200):
+def boot(prefix: str = "aira-live-", answer: str = ANSWER, provider_status: int = 200, provider_delay: float = 0.0):
     """Start the bridge on a free port with its own data directory.
 
     Raises RuntimeError when it cannot be started here, which a suite turns into
@@ -251,6 +255,7 @@ def boot(prefix: str = "aira-live-", answer: str = ANSWER, provider_status: int 
 
         _ProviderHandler.answer = answer
         _ProviderHandler.status = provider_status
+        _ProviderHandler.delay = provider_delay
         _ProviderHandler.requests = []
         try:
             provider_server = ThreadingHTTPServer(("127.0.0.1", 0), _ProviderHandler)
