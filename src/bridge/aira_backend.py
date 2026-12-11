@@ -7437,6 +7437,12 @@ def _agent_tools_for_model(chat_id: str) -> tuple[ToolSpec, ...]:
         _resilience_setting("image.model", None)
     ) is None:
         tools = tuple(tool for tool in tools if tool.name != "generate_image")
+    # Same rule for conversation search: it is opt-in, so a person who has not
+    # turned it on should not have the model spending a call on it only to be
+    # told it is disabled. The executor still refuses if it is reached another
+    # way, so the setting is enforced twice, not assumed once.
+    if not _conversation_search_enabled():
+        tools = tuple(tool for tool in tools if tool.name != "conversation_search")
     return tools
 
 _AGENT_TOOL_CATEGORIES = frozenset(metadata.category for metadata in _AGENT_TOOL_METADATA.values())
