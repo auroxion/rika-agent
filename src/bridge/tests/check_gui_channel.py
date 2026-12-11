@@ -68,6 +68,13 @@ for call, tool in (("client.click(", "gui_click"), ("client.type_text(", "gui_ty
                    ("client.windows(", "gui_observe")):
     check(f"{tool} drives the desktop channel", call in gui)
 check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
+# The tool must not grow its own typing path: the click, the insert and the
+# read-back live in the channel client, where the live check can prove them.
+check("the browser tool types through the channel's page input", "client.type_into_page(" in browser)
+for param in ('"text"', '"selector"'):
+    spec = spec_of(source, "browser")
+    check(f"browser offers {param} in its schema", param in spec)
+check("the browser tool lists the type action", '"type"' in spec_of(source, "browser"))
 
 # A handler can read an argument the tool's schema never declares, and then the
 # model cannot ask for it: double-click and the scroll position both existed in
@@ -112,6 +119,19 @@ for client_method, agent_method in (("click", "click"), ("type_text", "type_text
 # from the dispatch table, so that is what proves the far end exists.
 for method in ("drag", "focus", "launch"):
     check(f"the control agent dispatches {method}", f'method == "{method}"' in desktopd)
+
+# Typing into a page has to move the browser's focus into the page first, and has
+# to refuse when the focus is on nothing that takes text. Both are the reason the
+# method exists, so both are checked here rather than trusted.
+page_input = client[client.index("def type_into_page("):] if "def type_into_page(" in client else ""
+check("the channel client can type into a page", bool(page_input))
+check("page typing inserts text through CDP", "Input.insertText" in page_input)
+check("page typing clicks the field to move the browser's focus",
+      "Input.dispatchMouseEvent" in page_input)
+check("page typing refuses when nothing is focused", "nothing in the page has focus" in page_input)
+check("page typing refuses a target that takes no text", "does not take typed text" in page_input)
+check("page typing reads the field back", "_FOCUSED_VALUE" in page_input)
+check("page typing refuses text that did not arrive", "did not take the text" in page_input)
 
 for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_focus",
              "gui_launch", "gui_observe", "browser", "clipboard"):

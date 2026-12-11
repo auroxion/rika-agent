@@ -247,6 +247,16 @@ def plan(slow: bool) -> list[Suite]:
                 timeout=120,
             )
         )
+    page_input = ROOT / "src" / "external" / "desktopbox" / "tests" / "check_page_input.py"
+    if page_input.is_file():
+        suites.append(
+            Suite(
+                name="static:page-input",
+                group="static",
+                argv=[sys.executable, str(page_input)],
+                timeout=120,
+            )
+        )
     shell = ROOT / "packaging" / "check_desktop_shell.py"
     if shell.is_file():
         dist = ROOT / "web" / "dist"

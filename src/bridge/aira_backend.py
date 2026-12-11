@@ -203,6 +203,7 @@ from workspace_service.search import SearchPolicy, search_text_files
 # Container sandbox replaces the QEMU guest. The names below are the same ones the
 # VM backend exposed, so the call sites in this file are unchanged.
 from desktopbox import packages as sandbox_packages
+from desktopbox.client import PageInputError
 from desktopbox.compat import (
     EngineError,
     DisplayError,
@@ -7780,8 +7781,9 @@ _AGENT_TOOLS = (
             "Type text into the sandbox desktop's focused window. The channel focuses the active "
             "window first, so this works without clicking the window, but focus inside an "
             "application stays the application's: in a browser the address bar holds it until the "
-            "page itself is clicked, and text typed before that goes into the address bar. Click "
-            "the field with gui_click first when the target is a page."
+            "page itself is clicked, and text typed before that goes into the address bar. For a "
+            "web page use the browser tool's type action instead, which fills a field by its "
+            "selector and reads it back."
         ),
         parameters={
             "type": "object",
@@ -7869,7 +7871,8 @@ _AGENT_TOOLS = (
             "Drive the browser in the sandbox through the Chrome DevTools Protocol, so a page "
             "can be read and controlled by its document instead of by pixel coordinates. "
             "Actions: targets (list open pages), navigate (open a url), url (current address), "
-            "text (visible page text), eval (run javascript in the page and return its value). "
+            "text (visible page text), eval (run javascript in the page and return its value), "
+            "type (put text into a field), clipboard_read, clipboard_write. "
             "Use this before gui_click/gui_type whenever the target is a web page."
         ),
         parameters={
@@ -7877,8 +7880,23 @@ _AGENT_TOOLS = (
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["targets", "navigate", "url", "text", "eval", "clipboard_read", "clipboard_write"],
+                    "enum": ["targets", "navigate", "url", "text", "eval", "type",
+                             "clipboard_read", "clipboard_write"],
                     "description": "What to do with the browser.",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Text for action=type, up to 2000 chars.",
+                },
+                "selector": {
+                    "type": "string",
+                    "description": (
+                        "For action=type: a CSS selector for the field to fill, such as #email or "
+                        "input[name=q]. It is clicked first, because that is what moves the "
+                        "browser's focus into the page; without it the text goes into whatever the "
+                        "page already has focused, and the call fails if that is nothing or is not "
+                        "a field."
+                    ),
                 },
                 "clipboard_text": {
                     "type": "string",
@@ -9294,6 +9312,18 @@ def _agent_tool_executor(
                     target=target,
                 )
                 return str(result.get("result", {}).get("value") or "")[:20000]
+            if action == "type":
+                text = str(args.get("text") or "")
+                if not text:
+                    return "browser: type needs text"
+                selector = str(args.get("selector") or "").strip()
+                try:
+                    typed = client.type_into_page(text, selector=selector, target=target)
+                except PageInputError as error:
+                    return f"browser: {error}"
+                where = f"{typed['tag']}{' #' + typed['id'] if typed.get('id') else ''}"
+                return (f"typed {typed['characters']} characters into {where}; the field now "
+                        f"holds {typed['value'][:200]!r}")
             if action == "eval":
                 expression = str(args.get("expression") or "").strip()
                 if not expression:

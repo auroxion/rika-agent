@@ -17,6 +17,38 @@ class DesktopChannelError(RuntimeError):
     """The control channel refused or broke a call."""
 
 
+class PageInputError(RuntimeError):
+    """Text could not be typed into a page, and saying so beats typing blind."""
+
+
+#: Where a field is on the page, and whether it takes typed text at all.
+_LOCATE_FIELD = """(() => {
+  const el = document.querySelector(%s);
+  if (!el) return JSON.stringify({found: false});
+  el.scrollIntoView({block: 'center', inline: 'nearest'});
+  const box = el.getBoundingClientRect();
+  const editable = !!(el.isContentEditable || ['INPUT', 'TEXTAREA'].includes(el.tagName));
+  return JSON.stringify({found: true, editable, tag: el.tagName, id: el.id || '',
+                         x: box.x + box.width / 2, y: box.y + box.height / 2});
+})()"""
+
+#: What the page itself considers focused right now.
+_FOCUSED_ELEMENT = """(() => {
+  const el = document.activeElement;
+  if (!el) return JSON.stringify({focused: false});
+  const editable = !!(el.isContentEditable || ['INPUT', 'TEXTAREA'].includes(el.tagName));
+  return JSON.stringify({focused: true, editable, tag: el.tagName, id: el.id || ''});
+})()"""
+
+#: What the focused field holds, which is how the caller knows the text arrived.
+_FOCUSED_VALUE = """(() => {
+  const el = document.activeElement;
+  if (!el) return '';
+  if (el.isContentEditable) return el.textContent || '';
+  return typeof el.value === 'string' ? el.value : '';
+})()"""
+
+
 class DesktopClient:
     def __init__(self, socket_path: str | Path, *, timeout: float = 60.0) -> None:
         self.socket_path = str(socket_path)
@@ -156,6 +188,81 @@ class DesktopClient:
             "timeout_seconds": timeout_seconds,
         })
         return header.get("result") or {}
+
+    def _page_value(self, expression: str, *, target: str = "") -> str:
+        """Evaluate one expression in the page and return its value as text."""
+        result = self.cdp("Runtime.evaluate",
+                          {"expression": expression, "returnByValue": True}, target=target)
+        if result.get("exceptionDetails"):
+            details = result["exceptionDetails"]
+            raise DesktopChannelError(f"the page refused the script: {details.get('text') or details}")
+        value = result.get("result", {}).get("value")
+        return "" if value is None else str(value)
+
+    def type_into_page(self, text: str, *, selector: str = "",
+                       target: str = "") -> dict[str, Any]:
+        """Type into a page's field, and say what that field holds afterwards.
+
+        Keys sent to the desktop go wherever the browser keeps focus, and a browser
+        keeps it in its own address bar until the page is clicked: an agent that
+        types blind fills the omnibox and can navigate away instead of filling the
+        field it meant. So this does what a person does. With a selector it clicks
+        that element, because the click is what moves the browser's focus into the
+        page; with no selector it types into whatever the page already has focused.
+        Either way it refuses when the focus is on nothing or on something that does
+        not take text, and it reads the field back rather than reporting success.
+        """
+        if not text:
+            raise PageInputError("there is no text to type")
+        url_before = self._page_value("location.href", target=target)
+        if selector:
+            located = json.loads(self._page_value(_LOCATE_FIELD % json.dumps(selector),
+                                                  target=target) or "{}")
+            if not located.get("found"):
+                raise PageInputError(f"no element matches {selector!r}")
+            if not located.get("editable"):
+                raise PageInputError(
+                    f"{selector!r} is a {located.get('tag')}, which does not take typed text"
+                )
+            self.cdp("Page.bringToFront", {}, target=target)
+            for event, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+                self.cdp("Input.dispatchMouseEvent", {
+                    "type": event,
+                    "x": located["x"],
+                    "y": located["y"],
+                    "button": "left",
+                    "buttons": buttons,
+                    "clickCount": 1,
+                }, target=target)
+        focused = json.loads(self._page_value(_FOCUSED_ELEMENT, target=target) or "{}")
+        if not focused.get("focused"):
+            raise PageInputError("nothing in the page has focus, so the text was not typed anywhere")
+        if not focused.get("editable"):
+            where = f"{focused.get('tag')}{' #' + focused['id'] if focused.get('id') else ''}"
+            raise PageInputError(
+                f"the page has focus on {where}, which does not take typed text: click the field first"
+            )
+        self.cdp("Input.insertText", {"text": text}, target=target)
+        value = self._page_value(_FOCUSED_VALUE, target=target)
+        url_after = self._page_value("location.href", target=target)
+        if url_after != url_before:
+            raise PageInputError(
+                f"typing changed the page address from {url_before} to {url_after}, so the text did "
+                "not go into the field"
+            )
+        if text not in value:
+            raise PageInputError(
+                f"the field did not take the text: it holds {value[:80]!r}"
+            )
+        return {
+            "selector": selector,
+            "tag": focused.get("tag"),
+            "id": focused.get("id", ""),
+            "characters": len(text),
+            "value": value,
+            "url_before": url_before,
+            "url_after": url_after,
+        }
 
     def exec(self, argv: list[str], *, timeout_seconds: float = 120.0,
              cwd: str | None = None) -> dict[str, Any]:

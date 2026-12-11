@@ -314,6 +314,30 @@ try:
     check("the channel types into the desktop", typed == "agent123", f"box={typed!r}")
     typed_shot, _ = client.screenshot()
     save_shot("after-typing.png", typed_shot)
+
+    # The browser tool's own path. The click, the insert and the read-back live in
+    # the channel client, so this exercises exactly the code the tool calls, and it
+    # has to refuse the two ways a blind type goes wrong: a field that is not there,
+    # and focus that is not on a field.
+    evaluate(client, "document.getElementById('box').value = ''")
+    page_typed = client.type_into_page("second run", selector="#box")
+    check("the browser types into a field by its selector", page_typed["value"] == "second run",
+          f"value={page_typed['value']!r}")
+    check("typing left the page address alone",
+          page_typed["url_before"] == page_typed["url_after"], page_typed["url_after"])
+    try:
+        client.type_into_page("nope", selector="#missing")
+        check("typing at a field that is not there is refused", False, "it returned without an error")
+    except Exception as error:
+        check("typing at a field that is not there is refused", "no element matches" in str(error),
+              str(error)[:90])
+    evaluate(client, "document.activeElement && document.activeElement.blur()")
+    try:
+        client.type_into_page("nope")
+        check("typing with nothing focused is refused", False, "it returned without an error")
+    except Exception as error:
+        check("typing with nothing focused is refused", "does not take typed text" in str(error),
+              str(error)[:110])
     url = evaluate(client, "location.href")
     check("CDP reports the address", url.endswith("/home/agent/page.html"), url)
 finally:
