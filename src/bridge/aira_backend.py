@@ -2326,6 +2326,25 @@ async def get_conversations_api() -> dict[str, Any]:
     return {"conversations": records}
 
 
+@app.get("/api/conversations/{conversation_id}")
+async def get_conversation_api(conversation_id: str) -> dict[str, Any]:
+    """One conversation, whether or not it has a message yet.
+
+    The list above is a view: it leaves drafts out on purpose, because a chat
+    nobody has written in is not something to put in a sidebar. Reading a single
+    chat is not that question. The desktop page answered it by listing and looking
+    for its id, so a chat created a moment ago was not in the list, the page
+    concluded it had been deleted, and the first message of every new chat landed
+    on "That chat does not exist" with the chat itself still on disk.
+    """
+    if not _KEY_NAME_PATTERN.fullmatch(conversation_id):
+        raise HTTPException(400, detail={"code": "validation", "message": "Conversation identifier is invalid."})
+    record = runtime.store.get_conversation(conversation_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    return {"conversation": _conversation_payload(record)}
+
+
 @app.get("/api/conversations/{conversation_id}/messages")
 async def get_conversation_messages_api(
     conversation_id: str,

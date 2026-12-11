@@ -228,9 +228,26 @@ export function createBridgeClient(config: BridgeConfig): ApiClient {
     return body.conversations
   }
 
+  /**
+   * One conversation by id.
+   *
+   * This used to list every conversation and look for the id in the answer, and
+   * the list is a sidebar view: it leaves out chats with no messages. A chat
+   * created a second ago is exactly that, so opening it answered "not found" and
+   * the first message of a new chat was never sent. The bridge answers for one
+   * conversation directly now, drafts included.
+   */
   async function find(id: string): Promise<BridgeConversation | null> {
-    const records = await conversations()
-    return records.find((item) => item.id === id) ?? null
+    try {
+      const body = await bridgeFetch<{ conversation: BridgeConversation }>(
+        config,
+        `/api/conversations/${encodeURIComponent(id)}`,
+      )
+      return body.conversation ?? null
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'not_found') return null
+      throw error
+    }
   }
 
   async function history(chatId: string): Promise<Message[]> {
