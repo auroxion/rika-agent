@@ -1,0 +1,102 @@
+# Build the package an Arch user actually installs, and prove it installs.
+#
+# The PKGBUILD in packaging/aur is the primary artifact for Arch (CachyOS
+# included). This builds it with makepkg on real Arch inside archlinux/base-devel,
+# uploads the .pkg.tar.zst, installs it into a clean Arch container and checks
+# that the installed layout is the reviewed one and that the launcher and the
+# bridge resolve out of /usr/share/aira-desktop rather than the source tree.
+name: arch package
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "packaging/aur/**"
+      - "src/bridge/**"
+      - "src/micro/**"
+      - "src/external/desktopbox/**"
+      - "aira.py"
+      - ".github/workflows/arch-package.yml"
+  pull_request:
+    paths:
+      - "packaging/aur/**"
+      - ".github/workflows/arch-package.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Base tools
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed git python tar
+
+      - name: Build the package from this checkout
+        run: |
+          set -euo pipefail
+          work=/tmp/build
+          rm -rf "$work"; mkdir -p "$work"
+          # makepkg refuses to run as root; Arch's base-devel image has no user.
+          useradd --create-home builder
+          cp -r packaging/aur/aira-desktop "$work/"
+          # The PKGBUILD pulls from the upstream git remote; build what is here.
+          pkgver=$(sed -n 's/^pkgver=//p' "$work/aira-desktop/PKGBUILD")
+          tar --exclude-vcs --transform 's,^\.,aira-desktop,' -czf "$work/aira-desktop/${pkgver}.tar.gz" .
+          sed -i "s|^source=.*|source=(\"${pkgver}.tar.gz\")|" "$work/aira-desktop/PKGBUILD"
+          sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" "$work/aira-desktop/PKGBUILD"
+          chown -R builder "$work"
+          su builder -c "cd '$work/aira-desktop' && makepkg --noconfirm --nodeps --force"
+          ls -l "$work/aira-desktop"/*.pkg.tar.zst
+          cp "$work/aira-desktop"/*.pkg.tar.zst /tmp/
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: aira-desktop-arch
+          path: /tmp/*.pkg.tar.zst
+          if-no-files-found: error
+
+      - name: Install it, and check what landed
+        run: |
+          set -euo pipefail
+          pacman -U --noconfirm --nodeps /tmp/*.pkg.tar.zst
+          test -x /usr/bin/aira-desktop
+          test -f /usr/share/aira-desktop/bridge/aira_backend.py
+          test -f /usr/share/aira-desktop/external/desktopbox/desktopd/desktopd.py
+          test -f /usr/share/applications/aira-desktop.desktop
+          ls /usr/share/aira-desktop
+          pacman -Ql aira-desktop | wc -l
+
+      - name: The installed layout is the reviewed one
+        run: |
+          set -euo pipefail
+          python packaging/verify_release_surface.py --appdir /
+
+      - name: The launcher and the bridge resolve out of the package
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed python-fastapi python-pydantic uvicorn \
+            python-websockets python-argon2-cffi python-cryptography python-yaml
+          /usr/bin/aira-desktop --version
+          # Import the bridge from the installed tree only: if the package is
+          # missing a module, this fails here rather than on the user's machine.
+          printf '%s\n' \
+            'import sys' \
+            'sys.path.insert(0, "/usr/share/aira-desktop/bridge")' \
+            'import aira_backend' \
+            'print("bridge imported from", aira_backend.__file__)' \
+            'assert aira_backend.__file__.startswith("/usr/share/aira-desktop/bridge/")' \
+            > /tmp/import_check.py
+          env -i PATH=/usr/bin:/bin HOME=/root AIRA_SHARE_DIR=/usr/share/aira-desktop \
+            python /tmp/import_check.py
+
+      - name: What the package said when something failed
+        if: failure()
+        run: |
+          pacman -Q aira-desktop || true
+          ls -R /usr/share/aira-desktop 2>/dev/null | head -50 || true
