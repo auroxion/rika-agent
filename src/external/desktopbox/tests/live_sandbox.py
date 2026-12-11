@@ -79,7 +79,8 @@ terminal = record.machine.open_guest_terminal()
 record.machine.write_guest_terminal(terminal, b"echo terminal-through-pty\n")
 time.sleep(0.8)
 output = record.machine.read_guest_terminal(terminal, timeout_seconds=5)
-print("terminal:", output.decode("utf-8", "replace").strip()[:120].replace("\n", " | "))
+print("terminal:", output.data.decode("utf-8", "replace").strip()[:120].replace("\n", " | "),
+      f"closed={output.closed}")
 record.machine.close_guest_terminal(terminal)
 
 record.machine.write_guest_file("/tmp/probe.txt", b"file written through the engine archive API\n")

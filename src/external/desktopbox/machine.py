@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -30,6 +31,20 @@ class GuestNotReadyError(RuntimeError):
 
 class DisplayError(RuntimeError):
     """No frame could be captured."""
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalFrame:
+    """What one read of a terminal session returned.
+
+    The bridge asks for ``.data`` and ``.closed`` because that is what the VM
+    backend returned. This used to hand back bare bytes, so the bridge's
+    terminal pump raised AttributeError on its first read: the GUI terminal
+    connected and then never printed anything.
+    """
+
+    data: bytes
+    closed: bool
 
 
 def chromium_port(spec: MachineSpec) -> int:
@@ -364,10 +379,12 @@ class ContainerMachine:
         reply = self.client().call("open_terminal", {"shell": shell})[0]
         return str(reply["session_id"])
 
-    def read_guest_terminal(self, session_id: str, *, timeout_seconds: float = 15.0) -> bytes:
+    def read_guest_terminal(self, session_id: str, *, timeout_seconds: float = 15.0) -> TerminalFrame:
         header, payload = self.client().call("read_terminal", {"session_id": session_id,
                                                                "timeout_seconds": timeout_seconds})
-        return payload or b""
+        # ``alive`` comes from the session in the container, so a shell that
+        # exited ends the pump instead of leaving a dead terminal on screen.
+        return TerminalFrame(data=payload or b"", closed=not bool(header.get("alive", True)))
 
     def write_guest_terminal(self, session_id: str, data: bytes, *, timeout_seconds: float = 15.0) -> None:
         self.client().call("write_terminal", {"session_id": session_id, "timeout_seconds": timeout_seconds},

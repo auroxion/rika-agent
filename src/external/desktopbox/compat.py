@@ -22,6 +22,7 @@ from .machine import (
     DisplayPreview,
     GuestNotReadyError,
     MachineStateError,
+    TerminalFrame,
 )
 from .manager import ContainerMachineManager, MachineReadiness, ManagedMachineRecord
 from .models import (
@@ -134,6 +135,7 @@ __all__ = [
     "PreviewFrame",
     "QemuRuntime",
     "Screenshot",
+    "TerminalFrame",
     "VirtualMachine",
     "sandbox_image",
 ]

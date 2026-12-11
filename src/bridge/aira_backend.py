@@ -6016,6 +6016,22 @@ async def _pump_terminal(websocket: WebSocket, chat: ChatRuntime, guest_session_
         return
     except asyncio.CancelledError:
         raise
+    except Exception as error:  # noqa: BLE001 - the pump must not die silently
+        # A terminal that stops printing with no message is the failure this
+        # pump used to have: the frame shape did not match and the AttributeError
+        # killed the task. Anything unexpected here ends the session out loud.
+        _LOG.warning("terminal_pump_stopped session=%s error=%s", guest_session_id, error)
+        chat.guest_terminal_id = None
+        try:
+            await websocket.send_json({
+                "type": "terminal_failed",
+                "chat_id": chat.chat_id,
+                "session_id": guest_session_id,
+                "error": {"code": "terminal_unavailable", "message": str(error)},
+            })
+        except Exception:  # noqa: BLE001 - the socket may already be gone
+            pass
+        return
 
 
 #: Titles the client sets on a chat it just created. A generated title may
