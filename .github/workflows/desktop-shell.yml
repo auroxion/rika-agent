@@ -65,6 +65,9 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Check the shell's wiring
+        run: python3 packaging/check_desktop_shell.py
+
       - name: cargo check
         run: cargo check --all-targets --manifest-path src-tauri/Cargo.toml
 

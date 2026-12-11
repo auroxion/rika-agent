@@ -45,8 +45,8 @@ The current implementation includes:
   workspace attachments, artifacts, settings, and runtime status.
 - A GTK 4 / libadwaita desktop client with onboarding, conversation views,
   settings, provider configuration, and computer-session surfaces.
-- A React web interface under active development. It is not yet the supported
-  release frontend.
+- A React web interface that runs against the same local bridge, in a browser
+  tab or inside the desktop shell.
 - A modular Python runtime split into focused packages for orchestration,
   tool routing, policy, memory, scheduling, workspace services, and related
   capabilities.
@@ -201,9 +201,11 @@ instance started by that launcher. An already-running backend is left alone.
 Set `AIRA_WEB_PORT` to change the Vite port. Use `--no-open` to keep the URL
 from opening automatically.
 
-The React interface is still under active development. Its main data client
-currently uses browser-local storage (Dexie); starting the bridge alongside it
-does not yet mean every Web UI feature is backed by the Python API.
+The React interface reads and writes through the bridge's HTTP API: chats,
+projects, skills, chatbots, settings, the machine panel and the terminal all go
+to the Python runtime. Opened without a bridge token (a static build on its
+own), it falls back to a browser-local demo store for looking around, not for
+real work.
 
 ## Build an AppImage
 
@@ -233,15 +235,16 @@ uv run --no-sync python aira.py paths
 
 The React interface lives in `web/`. Its package scripts include `dev`,
 `build`, and `typecheck`; `aira init` prepares its locked Node dependencies.
-The web frontend is not currently the
-packaged GTK/AppImage entry point.
+The GTK/AppImage release still launches the GTK client. The desktop shell wraps
+the web build in a native window and is built separately; see
+`docs/desktop-shell.md`.
 
 ## Architecture
 
 ```text
 ┌───────────────────────────────────────────────────────────────┐
 │                         Aira interfaces                        │
-│             GTK 4 / libadwaita       React web (WIP)            │
+│             GTK 4 / libadwaita         React web                │
 └──────────────────────────────┬────────────────────────────────┘
                                │ local API / WebSocket
 ┌──────────────────────────────▼────────────────────────────────┐
@@ -277,7 +280,7 @@ aira-desktop/
 │   ├── skills/                 # Bundled skill definitions
 │   └── external/
 │       └── desktopbox/         # container sandbox and control channel
-├── web/                        # React interface (work in progress)
+├── web/                        # React interface and desktop shell
 ├── .github/workflows/          # Manual AppImage release workflow
 └── .work/                      # Ignored local notes, tests, and work scripts
 ```
@@ -299,13 +302,14 @@ expose its local API to untrusted networks.
 ## Project status and release readiness
 
 Aira is an active engineering project, not a stable general-purpose release.
-The GTK client and local bridge are the current desktop path. Before calling a
-release stable, the project still needs:
+The local bridge is the current backend path. The GTK client is still the
+packaged desktop entry point, with the web client in a desktop shell being built
+alongside it. Before calling a release stable, the project still needs:
 
 - A verified end-to-end run against a real sandbox container, including Agent
   Lens refresh, reconnect, and GUI-only capture behavior.
-- A completed web-to-backend adapter. The React client still has local/demo
-  behavior and is not yet a supported connected frontend.
+- A packaged desktop shell that has been built, launched and tested on Linux and
+  Windows; the web client is connected, the shell around it is new.
 - Broader integration and security testing of approvals, authorization,
   workspace isolation, recovery, and interrupted operations.
 - A successful full AppImage build and smoke test on a clean supported Linux

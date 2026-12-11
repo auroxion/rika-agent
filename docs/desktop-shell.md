@@ -4,11 +4,10 @@ The desktop app is a thin native shell around the same web build that runs in a
 browser. There is no second frontend: `src-tauri` owns the window, the tray and
 the bridge process, and loads `web/dist` unchanged.
 
-Status: the shell is written and its wiring is checked by
-`packaging/check_desktop_shell.py`, but it has **not been compiled or launched**.
-The box it was written in has no Rust toolchain and no WebKitGTK, so
-`cargo check` never ran. Everything below the "Build" heading is untested code
-until someone builds it on a host with the toolchain.
+Status: the shell compiles and its unit tests run in CI
+(`.github/workflows/desktop-shell.yml`, on a runner with WebKitGTK and the Rust
+toolchain). It has not been launched on a desktop: CI proves the crate builds
+and the tests pass, not that the window feels right.
 
 ## Layout
 
@@ -84,9 +83,13 @@ The shell starts the bridge and points the web at it.
 - Readiness: polls `GET /health` on the chosen port for up to 45s; a failure to
   come up is surfaced, not swallowed.
 - Token: read from `<data_dir>/bridge.token` (the file the bridge writes, 0600)
-  and injected into the webview as `window.__AIRA_BRIDGE__ = { baseUrl, token }`
-  before the web app loads. `bridgeConfig()` in the web app already prefers
-  that global over the query string.
+  and injected into the webview as `window.__AIRA_BRIDGE__ = { baseUrl, token,
+  launch }` before the web app loads. `bridgeConfig()` in the web app prefers
+  that global over the query string. The `launch` id names this run of the app:
+  a runtime restarted during the session saves its new endpoint under the same
+  id, and the injected script prefers a saved endpoint with a matching id, so a
+  reload lands on the live runtime instead of the pair the window was created
+  with.
 - Shutdown: the process is killed on `ExitRequested` and in `Drop`, so a
   crashed shell does not leave an orphaned uvicorn holding the port.
 
@@ -99,9 +102,26 @@ bridge sources at `<install root>/usr/share/aira-desktop/bridge`
 that path needs no change here. `AIRA_BRIDGE_DIR` exists to point a package at
 another location without a rebuild.
 
+## When the runtime dies
+
+The bridge is a separate process, so it can exit while the window lives. A
+watcher thread checks it every two seconds; when it is gone the window is told
+once per process (`aira:bridge-down`) and the bar under the titlebar says the
+runtime stopped and offers a restart. `bridge_status` reports whether it is
+running and, when the shell knows, why it is not; `restart_bridge` starts a new
+process, returns the new endpoint, and the page saves it and reloads.
+
+## Notifications
+
+A finished run notifies through the Tauri notification plugin when the window is
+in the background (`notification:default` permission, `web/src/lib/bridge/notifications.ts`).
+The body stays redacted: it names the chat, never the reply. In a browser tab
+the page falls back to the Notification API.
+
 ## Known gaps
 
-- Never compiled here; treat first `cargo tauri build` as the real smoke test.
+- CI builds it; nobody has launched it on a desktop yet, so window feel, tray
+  behaviour under GNOME and the notification prompt are unverified.
 - Tray icon reuses `app.default_window_icon()`, which is the placeholder icon.
   The user is picking a real icon; do not replace it before then.
 - No auto-update, no code signing, no Windows installer smoke test.
