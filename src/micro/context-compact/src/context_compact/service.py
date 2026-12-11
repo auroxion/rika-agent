@@ -24,11 +24,6 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // _CHARS_PER_TOKEN)
 
 
-def _message_tokens(message: Mapping[str, Any]) -> int:
-    content = message.get("content")
-    return estimate_tokens(content if isinstance(content, str) else "")
-
-
 class ContextCompactor:
     """Project an ordered conversation transcript into a provider-ready context."""
 

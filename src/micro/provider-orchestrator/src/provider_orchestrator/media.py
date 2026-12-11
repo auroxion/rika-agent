@@ -299,10 +299,6 @@ def _ollama_text(reply: Mapping[str, Any], _profile: ProviderProfile | None = No
     return str(text or "").strip()
 
 
-def _data_url(media_type: str, image: bytes) -> str:
-    return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
-
-
 @dataclass(frozen=True)
 class _MediaShape:
     """What one protocol family needs in order to read a picture or a recording.

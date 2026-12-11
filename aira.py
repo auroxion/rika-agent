@@ -32,12 +32,6 @@ def _first_existing(paths: list[Path]) -> Path | None:
             return p
     return None
 
-def _first_existing_dir(paths: list[Path]) -> Path | None:
-    for p in paths:
-        if p and p.is_dir():
-            return p
-    return None
-
 def _resolve_bridge() -> Path | None:
     candidates: list[Path] = []
     if env := os.environ.get("AIRA_SHARE_DIR"):
@@ -133,25 +127,6 @@ else:
     BRIDGE_DIR = Path(os.environ.get("AIRA_SHARE_DIR", "/usr/share/aira-desktop")) / "bridge"
 _MICRO_DIRS = _resolve_micro_dirs(_BRIDGE_FILE)
 _SANDBOX_DIRS = _resolve_sandbox()
-
-def build_python_path() -> str:
-    entries: list[str] = []
-    if BRIDGE_DIR.is_dir():
-        entries.append(str(BRIDGE_DIR))
-    for d in _SANDBOX_DIRS:
-        if str(d) not in entries:
-            entries.append(str(d))
-    for micro_base in _MICRO_DIRS:
-        if micro_base.is_dir():
-            entries.append(str(micro_base))
-            for p in sorted(micro_base.iterdir()):
-                if (p / "src").is_dir():
-                    s = str(p / "src")
-                    if s not in entries:
-                        entries.append(s)
-    existing = os.environ.get("PYTHONPATH", "")
-    return ":".join([*entries, existing]) if existing else ":".join(entries)
-
 
 def _sandbox_report() -> dict[str, object]:
     """Readiness of the container sandbox: a socket that answers, an image, a start."""

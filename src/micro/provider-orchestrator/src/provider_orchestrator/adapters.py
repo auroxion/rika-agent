@@ -162,11 +162,6 @@ def _openai_history(request: ProviderRequest, *, include_system: bool = True) ->
     return messages
 
 
-def _anthropic_history(request: ProviderRequest) -> list[dict[str, Any]]:
-    """Anthropic text wire messages: history plus the current user prompt."""
-    return _openai_history(request)
-
-
 def _gemini_history(request: ProviderRequest) -> list[dict[str, Any]]:
     """Gemini contents entries: history plus the current user prompt."""
     contents: list[dict[str, Any]] = [
