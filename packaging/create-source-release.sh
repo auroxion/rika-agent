@@ -34,7 +34,7 @@ copy_clean_tree() {
     --exclude='src/app' \
     --exclude='src/dist' \
     -cf - \
-    .gitignore COPYING README.md aira.py check.py conftest.py requirements.txt requirements-dev.txt requirements-gtk.txt pyproject.toml backend.toml.example packaging docs web src-tauri src/bridge src/micro src/skills src/external VERSION \
+    .gitignore COPYING README.md aira.py check.py conftest.py requirements.txt requirements-dev.txt pyproject.toml backend.toml.example packaging docs web src-tauri src/bridge src/micro src/skills src/external VERSION \
     | tar -xf - -C "$destination"
 
   find "$destination" -type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name 'node_modules' -o -name '.verify-venv' -o -name '.release-venv' -o -name wheels \) -prune -exec rm -rf {} +
