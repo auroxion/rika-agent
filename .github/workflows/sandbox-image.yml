@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build the image from the Containerfile
-        run: docker build -t "$IMAGE" src/external/desktopbox
+        run: docker build -f src/external/desktopbox/Containerfile -t "$IMAGE" src/external/desktopbox
 
       - name: The image says what it is
         run: |
