@@ -269,8 +269,9 @@ try:
     # "not flat", not "colourful", and the byte comparison with the shot taken
     # before navigation says whether loading the page changed anything at all.
     check("the page is drawn, not a blank root", colours > 1, detail)
-    check("loading the page changed the display", drawn != shot,
-          "the screenshot is identical to the one taken before navigation")
+    changed = drawn != shot
+    check("loading the page changed the display", changed,
+          "" if changed else "the screenshot is identical to the one taken before navigation")
     clicked = client.cdp("Runtime.evaluate", {
         "expression": "(() => { const el = document.getElementById('marker');"
                       " el.click(); return el.tagName + ':' + el.id; })()",
