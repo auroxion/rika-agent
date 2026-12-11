@@ -20,6 +20,7 @@ export function ChatMachine({ chatId }: { chatId: string }) {
   const refreshPreview = useChatMachine((s) => s.refreshPreview)
   const createSnapshot = useChatMachine((s) => s.createSnapshot)
   const restoreSnapshot = useChatMachine((s) => s.restoreSnapshot)
+  const moveClipboard = useChatMachine((s) => s.moveClipboard)
   const [name, setName] = useState('')
   const [confirming, setConfirming] = useState('')
 
@@ -67,6 +68,44 @@ export function ChatMachine({ chatId }: { chatId: string }) {
               {preview && <span className="muted desc">{new Date(preview.captured_at).toLocaleTimeString()}</span>}
             </div>
           </div>
+
+          <h3 className="inspector-sub">Clipboard</h3>
+          {(() => {
+            // The host end needs a clipboard tool the desktop session provides. When
+            // it cannot work, the reason is shown instead of a button that fails.
+            const host = status?.host_clipboard
+            const usable = host?.available ?? false
+            const why = host?.reason || 'this machine has no clipboard the app can reach'
+            return (
+              <>
+                <div className="inspector-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!usable || busy === 'to_host'}
+                    title={usable ? undefined : why}
+                    onClick={() => void moveClipboard('to_host')}
+                  >
+                    <Icon name="copy" size={15} /> {busy === 'to_host' ? 'Copying…' : 'Copy to my machine'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!usable || busy === 'to_sandbox'}
+                    title={usable ? undefined : why}
+                    onClick={() => void moveClipboard('to_sandbox')}
+                  >
+                    <Icon name="upload" size={15} /> {busy === 'to_sandbox' ? 'Pasting…' : 'Paste from my machine'}
+                  </button>
+                </div>
+                <p className="muted desc">
+                  {usable
+                    ? 'Moves text between this machine and the sandbox. Nothing is added to the conversation.'
+                    : `These need a clipboard on this machine: ${why}.`}
+                </p>
+              </>
+            )
+          })()}
 
           <h3 className="inspector-sub">Snapshots</h3>
           {snapshots.length === 0 ? (

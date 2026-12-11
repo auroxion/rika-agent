@@ -9,7 +9,16 @@ import { bridgeFetch } from './rest'
  * two mutations (create a snapshot, roll back to one).
  */
 
+export interface HostClipboard {
+  available: boolean
+  backend: string | null
+  session: string
+  reason?: string
+}
+
 export interface MachineStatus {
+  /** Whether this machine's clipboard can be reached at all, and why not. */
+  host_clipboard?: HostClipboard
   machine_running: boolean
   machine_id: string | null
   sandbox_image: string
@@ -46,6 +55,7 @@ interface Store {
   refreshPreview: () => Promise<void>
   createSnapshot: (name: string) => Promise<boolean>
   restoreSnapshot: (name: string) => Promise<boolean>
+  moveClipboard: (direction: 'to_host' | 'to_sandbox') => Promise<boolean>
 }
 
 function message(error: unknown, fallback: string): string {
@@ -112,6 +122,27 @@ export const useChatMachine = create<Store>((set, get) => ({
       return true
     } catch (failure) {
       set({ busy: '', error: message(failure, 'That snapshot was not taken.') })
+      return false
+    }
+  },
+  /**
+   * Move clipboard text between the sandbox and this machine. The bridge holds
+   * both ends; the text never passes through the conversation.
+   */
+  moveClipboard: async (direction) => {
+    const config = bridgeConfig()
+    const chatId = get().chatId
+    if (!config || !chatId) return false
+    set({ busy: direction, error: '' })
+    try {
+      await bridgeFetch<{ copied: number; detail: string }>(config, `/api/machine/clipboard/${chatId}`, {
+        method: 'POST',
+        body: JSON.stringify({ direction }),
+      })
+      set({ busy: '' })
+      return true
+    } catch (failure) {
+      set({ busy: '', error: message(failure, 'The clipboard did not move.') })
       return false
     }
   },

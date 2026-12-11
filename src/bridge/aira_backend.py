@@ -4314,6 +4314,57 @@ async def get_machine_status_api(chat_id: str) -> dict[str, Any]:
     return runtime.machine_status(chat_id)
 
 
+@app.post("/api/machine/clipboard/{chat_id}")
+async def move_machine_clipboard_api(chat_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Move clipboard text between the chat's sandbox and this machine.
+
+    The agent has the same capability as a tool; this route exists so the GUI tab
+    can offer it to the person, who is the one who knows what they want pasted.
+    """
+    if not _KEY_NAME_PATTERN.fullmatch(chat_id):
+        raise HTTPException(400, detail={"code": "validation", "message": "Chat identifier is invalid."})
+    direction = payload.get("direction")
+    if direction not in {"to_host", "to_sandbox"}:
+        raise HTTPException(
+            400,
+            detail={"code": "validation", "message": "Direction must be to_host or to_sandbox."},
+        )
+    managed = runtime.machines.get(chat_id)
+    if managed is None or managed.vm.state is not MachineState.RUNNING:
+        raise HTTPException(
+            404,
+            detail={"code": "machine_not_running", "message": "The chat's sandbox is not running, so its clipboard is not reachable."},
+        )
+    try:
+        client = await asyncio.to_thread(managed.machine.client)
+        if direction == "to_host":
+            text = await asyncio.to_thread(client.clipboard_get)
+            if not text:
+                raise HTTPException(
+                    409,
+                    detail={"code": "clipboard_empty", "message": "Nothing is copied in the sandbox, so there is nothing to paste here."},
+                )
+            tool = await asyncio.to_thread(host_clipboard.write_text, text)
+            return {"copied": len(text), "detail": f"copied {len(text)} characters to this machine ({tool})"}
+        text, source = await asyncio.to_thread(host_clipboard.read_text)
+        if not text:
+            raise HTTPException(
+                409,
+                detail={"code": "clipboard_empty", "message": "Nothing is copied on this machine, so there is nothing to paste into the sandbox."},
+            )
+        await asyncio.to_thread(client.clipboard_set, text)
+        return {"copied": len(text), "detail": f"copied {len(text)} characters into the sandbox ({source})"}
+    except host_clipboard.HostClipboardError as error:
+        raise HTTPException(409, detail={"code": "host_clipboard_unavailable", "message": str(error)}) from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            503,
+            detail={"code": "clipboard_unavailable", "message": f"The clipboard could not be reached: {error}"},
+        ) from error
+
+
 @app.get("/api/machine/preview/{chat_id}")
 async def get_machine_preview_api(chat_id: str) -> dict[str, Any]:
     if not _KEY_NAME_PATTERN.fullmatch(chat_id):
