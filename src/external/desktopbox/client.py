@@ -127,6 +127,12 @@ class DesktopClient:
     def windows(self) -> list[dict[str, Any]]:
         return self.call("windows")[0].get("windows", [])
 
+    def clipboard_get(self) -> str:
+        return str(self.call("clipboard_get")[0].get("text") or "")
+
+    def clipboard_set(self, text: str) -> dict[str, Any]:
+        return self.call("clipboard_set", {"text": text}, payload=text.encode())[0]
+
     def cdp_targets(self) -> list[dict[str, Any]]:
         """The pages Chromium is serving to the debugger, inside the sandbox."""
         return self.call("cdp_targets")[0].get("targets", [])

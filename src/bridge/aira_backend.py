@@ -7210,6 +7210,22 @@ _AGENT_TOOLS = (
         ),
         parameters={"type": "object", "properties": {}, "required": []},
     ),    ToolSpec(
+        name="clipboard",
+        description=(
+            "Read or write the sandbox desktop's clipboard. Use it to hand text between "
+            "the agent and an application on the desktop, or to paste into a field that "
+            "cannot be typed into reliably."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["get", "set"], "description": "Read or write."},
+                "text": {"type": "string", "description": "Text for action=set."},
+            },
+            "required": ["action"],
+        },
+    ),
+    ToolSpec(
         name="browser",
         description=(
             "Drive the browser in the sandbox through the Chrome DevTools Protocol, so a page "
@@ -7223,8 +7239,12 @@ _AGENT_TOOLS = (
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["targets", "navigate", "url", "text", "eval"],
+                    "enum": ["targets", "navigate", "url", "text", "eval", "clipboard_read", "clipboard_write"],
                     "description": "What to do with the browser.",
+                },
+                "clipboard_text": {
+                    "type": "string",
+                    "description": "Text for action=clipboard_write.",
                 },
                 "url": {"type": "string", "description": "Address for action=navigate."},
                 "expression": {"type": "string", "description": "JavaScript for action=eval."},
@@ -7291,6 +7311,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
         AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
+        AgentToolMetadata("clipboard", timeout_seconds=20, category="gui", mutates=True),
     )
 }
 
@@ -8346,6 +8367,23 @@ def _agent_tool_executor(
             return f"export artifact store failed: {exc}"
         return f"exported {path} size {size} at {guest_tar} (artifact pending)"
 
+    def handler_clipboard(name: str, args: dict[str, Any]) -> str:
+        """The desktop's clipboard: what a person would copy and paste."""
+        action = str(args.get("action") or "get")
+        if machine_id is None:
+            return "clipboard: this chat has no sandbox machine"
+        try:
+            client = manager.get(machine_id).machine.client()
+            if action == "get":
+                return client.clipboard_get()[:20000]
+            if action == "set":
+                text = str(args.get("text") or "")
+                client.clipboard_set(text)
+                return f"clipboard set to {len(text)} characters"
+            return f"clipboard: unknown action {action!r}"
+        except Exception as error:
+            return f"clipboard: {error}"
+
     def handler_browser(name: str, args: dict[str, Any]) -> str:
         action = str(args.get("action") or "targets")
         if chat_id is not None:
@@ -8399,6 +8437,36 @@ def _agent_tool_executor(
                     return f"browser: javascript error: {details.get('text') or details}"
                 value = result.get("result", {})
                 return str(value.get("value", value.get("description") or ""))[:20000]
+            if action in {"clipboard_read", "clipboard_write"}:
+                # navigator.clipboard needs an origin and an explicit grant; the
+                # page's own permission prompt cannot be answered by an agent.
+                page_url = str(client.cdp("Runtime.evaluate",
+                                          {"expression": "location.href", "returnByValue": True},
+                                          target=target).get("result", {}).get("value") or "")
+                origin_url = "/".join(page_url.split("/", 3)[:3]) if page_url.startswith("http") else ""
+                if origin_url:
+                    client.cdp("Browser.grantPermissions", {
+                        "origin": origin_url,
+                        "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"],
+                    })
+                if action == "clipboard_read":
+                    result = client.cdp("Runtime.evaluate", {
+                        "expression": "navigator.clipboard.readText()",
+                        "awaitPromise": True, "returnByValue": True, "userGesture": True,
+                    }, target=target, timeout_seconds=30.0)
+                else:
+                    text = str(args.get("clipboard_text") or "")
+                    result = client.cdp("Runtime.evaluate", {
+                        "expression": "navigator.clipboard.writeText(" + json.dumps(text) + ")",
+                        "awaitPromise": True, "returnByValue": True, "userGesture": True,
+                    }, target=target, timeout_seconds=30.0)
+                    if not result.get("exceptionDetails"):
+                        return f"clipboard set to {len(text)} characters"
+                if result.get("exceptionDetails"):
+                    details = result["exceptionDetails"]
+                    return f"browser: clipboard refused: {details.get('text') or details}"
+                value = result.get("result", {}).get("value")
+                return str(value if value is not None else "")
             return f"browser: unknown action {action!r}"
         except Exception as error:
             return f"browser: {error}"
@@ -8500,6 +8568,7 @@ def _agent_tool_executor(
         "gui_scroll": handler_gui_click_gui_type_gui_scroll_gui_observe,
         "gui_observe": handler_gui_click_gui_type_gui_scroll_gui_observe,
         "browser": handler_browser,
+        "clipboard": handler_clipboard,
     }
 
     _policy_cards: set[str] = set()

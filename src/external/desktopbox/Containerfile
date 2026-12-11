@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         openbox \
         chromium \
         xdotool \
+        xclip \
         x11-utils \
         python3 \
         python3-xlib \

@@ -27,6 +27,7 @@ import json
 import os
 import pty
 import shlex
+import shutil
 import socket
 import socketserver
 import struct
@@ -353,6 +354,13 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             return {"scrolled": int(params.get("amount", 3))}, None
         if method == "windows":
             return {"windows": desktop.windows()}, None
+        if method == "clipboard_get":
+            return {"text": clipboard_get()}, None
+        if method == "clipboard_set":
+            data = self._read_payload(int(params.get("payload_bytes", 0)))
+            text = data.decode("utf-8", errors="replace") if data else str(params.get("text", ""))
+            clipboard_set(text)
+            return {"bytes": len(text.encode())}, None
         if method == "cdp_targets":
             return {"targets": cdp_targets()}, None
         if method == "cdp":
@@ -449,6 +457,37 @@ class DesktopHandler(socketserver.StreamRequestHandler):
                 "duration_seconds": round(time.time() - started, 3),
                 "timed_out": True,
             }
+
+
+def _clipboard_tool() -> list[str]:
+    for candidate in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard"]):
+        if shutil.which(candidate[0]):
+            return candidate
+    raise RuntimeError(
+        "no clipboard tool in the image: install xclip (or xsel) so copy and paste "
+        "between the agent and the desktop have somewhere to happen"
+    )
+
+
+def clipboard_get() -> str:
+    """The desktop's clipboard text, as a person would paste it."""
+    tool = _clipboard_tool()
+    command = [*tool, "-o"] if tool[0] == "xclip" else [*tool, "--output"]
+    completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout.decode("utf-8", errors="replace")
+
+
+def clipboard_set(text: str) -> None:
+    """Put text on the desktop's clipboard, owned by a process that stays alive."""
+    tool = _clipboard_tool()
+    command = [*tool, "-i"] if tool[0] == "xclip" else [*tool, "--input"]
+    completed = subprocess.run(command, input=text.encode(), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=10)
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"clipboard write failed: {completed.stderr.decode('utf-8', errors='replace').strip()[:200]}")
 
 
 def _chromium_port() -> int:
