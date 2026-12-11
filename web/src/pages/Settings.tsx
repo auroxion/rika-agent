@@ -3,16 +3,8 @@ import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { Icon, type IconName } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
 import { AppearanceSection } from '../components/settings/AppearanceSection'
-import { AutomationSection } from '../components/settings/AutomationSection'
 import { BridgeAutomationSection } from '../components/settings/BridgeAutomationSection'
-import { ContextSection, TitlesSection } from '../components/settings/ContextSection'
-import { DataSection, MemorySection, SkillsSection } from '../components/settings/DataSections'
-import { GenerationSection } from '../components/settings/GenerationSection'
-import { McpSection } from '../components/settings/McpSection'
-import { ImageGenerationSection, TranscriptionSection } from '../components/settings/MultimodalSections'
-import { ModelsSection } from '../components/settings/ModelsSection'
-import { PromptsSection } from '../components/settings/PromptsSection'
-import { ProvidersSection } from '../components/settings/ProvidersSection'
+import { SkillsSection } from '../components/settings/DataSections'
 import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
 import { BridgeDataSection } from '../components/settings/BridgeDataSection'
 import { BridgeSandboxSection } from '../components/settings/BridgeSandboxSection'
@@ -25,8 +17,6 @@ import { BridgePromptsSection } from '../components/settings/BridgePromptsSectio
 import { BridgeModelsSection } from '../components/settings/BridgeModelsSection'
 import { BridgeGenerationSection } from '../components/settings/BridgeGenerationSection'
 import { BridgeImageGenerationSection, BridgeTranscriptionSection } from '../components/settings/BridgeMultimodalSections'
-import { bridgeConfig } from '../lib/bridge/config'
-import { ConversationSearchSection, SandboxSection, WebSearchSection } from '../components/settings/ToolSections'
 import { useMedia } from '../lib/hooks/useMedia'
 import { NotFoundPage } from './NotFound'
 
@@ -43,15 +33,17 @@ interface Group {
 }
 
 /**
- * With a bridge connection the provider form must write to the bridge, because a
- * key kept in this page can never reach the process that calls the model.
+ * Every panel here reads and writes the runtime. The local stand-ins that used to
+ * be rendered without a bridge are gone: they kept their values in this browser
+ * while the runtime went on using its own, and with no bridge the app now shows
+ * the no-runtime screen instead of a settings page that changed nothing.
  */
 function AutomationSurface(): ReactElement {
-  return bridgeConfig() ? <BridgeAutomationSection /> : <AutomationSection />
+  return <BridgeAutomationSection />
 }
 
 function ProvidersSurface(): ReactElement {
-  return bridgeConfig() ? <BridgeProvidersSection /> : <ProvidersSection />
+  return <BridgeProvidersSection />
 }
 
 const GROUPS: Group[] = [
@@ -59,41 +51,41 @@ const GROUPS: Group[] = [
     label: 'Services',
     entries: [
       { id: 'providers', label: 'Providers', icon: 'key', element: ProvidersSurface },
-      { id: 'models', label: 'Models', icon: 'layers', element: bridgeConfig() ? BridgeModelsSection : ModelsSection },
+      { id: 'models', label: 'Models', icon: 'layers', element: BridgeModelsSection },
     ],
   },
   {
     label: 'Responses',
     entries: [
-      { id: 'system-prompts', label: 'System prompts', icon: 'file', element: bridgeConfig() ? BridgePromptsSection : PromptsSection },
-      { id: 'generation', label: 'Generation', icon: 'sliders', element: bridgeConfig() ? BridgeGenerationSection : GenerationSection },
-      { id: 'context', label: 'Context', icon: 'memory', element: bridgeConfig() ? BridgeContextSection : ContextSection },
-      { id: 'titles', label: 'Title generation', icon: 'edit', element: bridgeConfig() ? BridgeTitlesSection : TitlesSection },
+      { id: 'system-prompts', label: 'System prompts', icon: 'file', element: BridgePromptsSection },
+      { id: 'generation', label: 'Generation', icon: 'sliders', element: BridgeGenerationSection },
+      { id: 'context', label: 'Context', icon: 'memory', element: BridgeContextSection },
+      { id: 'titles', label: 'Title generation', icon: 'edit', element: BridgeTitlesSection },
     ],
   },
   {
     label: 'Multimodal',
     entries: [
-      { id: 'image-transcription', label: 'Image transcription', icon: 'image', element: bridgeConfig() ? BridgeTranscriptionSection : TranscriptionSection },
-      { id: 'image-generation', label: 'Image generation', icon: 'palette', element: bridgeConfig() ? BridgeImageGenerationSection : ImageGenerationSection },
+      { id: 'image-transcription', label: 'Image transcription', icon: 'image', element: BridgeTranscriptionSection },
+      { id: 'image-generation', label: 'Image generation', icon: 'palette', element: BridgeImageGenerationSection },
     ],
   },
   {
     label: 'Tools',
     entries: [
-      { id: 'mcp', label: 'MCP', icon: 'server', element: bridgeConfig() ? BridgeMcpSection : McpSection },
-      { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: bridgeConfig() ? BridgeConversationSearchSection : ConversationSearchSection },
-      { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: bridgeConfig() ? BridgeSandboxSection : SandboxSection },
-      { id: 'web-search', label: 'Web search', icon: 'globe', element: bridgeConfig() ? BridgeWebSearchSection : WebSearchSection },
+      { id: 'mcp', label: 'MCP', icon: 'server', element: BridgeMcpSection },
+      { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: BridgeConversationSearchSection },
+      { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: BridgeSandboxSection },
+      { id: 'web-search', label: 'Web search', icon: 'globe', element: BridgeWebSearchSection },
       { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSurface },
     ],
   },
   {
     label: 'Memory and data',
     entries: [
-      { id: 'memory', label: 'Memory', icon: 'folder', element: bridgeConfig() ? BridgeMemorySection : MemorySection },
+      { id: 'memory', label: 'Memory', icon: 'folder', element: BridgeMemorySection },
       { id: 'skills', label: 'Skills', icon: 'bolt', element: SkillsSection },
-      { id: 'data', label: 'Data control', icon: 'download', element: bridgeConfig() ? BridgeDataSection : DataSection },
+      { id: 'data', label: 'Data control', icon: 'download', element: BridgeDataSection },
     ],
   },
   {
