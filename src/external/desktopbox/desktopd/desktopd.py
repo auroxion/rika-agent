@@ -330,6 +330,7 @@ class DesktopHandler(socketserver.StreamRequestHandler):
                 "display": desktop.display_name,
                 "geometry": self._geometry(),
                 "windows": len(desktop.windows()),
+                "browser_sandbox": _browser_sandbox_state(),
                 "chromium": chromium_devtools(),
             }, None
         if method == "screenshot":
@@ -665,6 +666,15 @@ def chromium_devtools(port: int | None = None) -> dict[str, Any]:
 class ThreadedUnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+
+
+def _browser_sandbox_state() -> str:
+    """What the entrypoint decided about Chromium's own sandbox, in its words."""
+    try:
+        with open("/run/aira/browser-sandbox", "r", encoding="utf-8") as handle:
+            return handle.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
 
 
 def _claim_socket_path(path: str) -> None:

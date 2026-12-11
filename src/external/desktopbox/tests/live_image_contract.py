@@ -64,8 +64,14 @@ check("Containerfile installs an unprivileged agent user", "useradd" in text and
 entry = ENTRYPOINT.read_text()
 check("entrypoint gates the root path on AIRA_ALLOW_ROOT_BROWSER",
       "AIRA_ALLOW_ROOT_BROWSER" in entry and "exit 78" in entry)
-check("entrypoint only adds --no-sandbox inside that gate",
-      entry.count("--no-sandbox") == 1)
+# --no-sandbox may appear twice: inside the root gate, and in the fallback that
+# fires only when the runtime blocks unprivileged user namespaces and Chromium
+# itself says "No usable sandbox". Anywhere else it would be a silent reduction.
+check("entrypoint adds --no-sandbox only in the root gate and the no-userns fallback",
+      entry.count("--no-sandbox") == 2
+      and 'grep -q "No usable sandbox"' in entry)
+check("the no-userns fallback says what it costs",
+      "the container is the isolation boundary" in entry)
 
 
 # -- 2. manager --------------------------------------------------------------

@@ -129,6 +129,10 @@ class ContainerMachine:
         # The labels the image was built with. Empty means the image did not say
         # what it is, which only happens when the spec accepted an unverified one.
         self.image_labels: dict[str, str] = {}
+        # Whether Chromium keeps its own sandbox inside the container. "on" is the
+        # normal state; anything else means the browser's own sandbox is off and
+        # the container is the isolation boundary.
+        self.browser_sandbox: str = "unknown"
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -202,6 +206,7 @@ class ContainerMachine:
         while time.monotonic() < deadline:
             try:
                 ping = self.client().ping()
+                self.browser_sandbox = str(ping.get("browser_sandbox") or "unknown")
                 self.limits = self.limits_report()
                 # The channel answering is not the desktop being drawn: give the
                 # window manager and the browser a moment to map something before
@@ -265,6 +270,7 @@ class ContainerMachine:
             "started_at": state.get("StartedAt"),
             "image": info.get("Config", {}).get("Image"),
             "socket": str(self.spec.socket_path),
+            "browser_sandbox": self.browser_sandbox,
             "image_labels": dict(self.image_labels),
             "image_verified": self.image_labels.get("aira.sandbox.api") == "1",
         }

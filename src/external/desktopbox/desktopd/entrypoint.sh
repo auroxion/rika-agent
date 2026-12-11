@@ -82,6 +82,14 @@ chromium \
     "${AIRA_START_URL:-about:blank}" >/tmp/chromium.log 2>&1 &
 }
 
+# Which mode the browser is in, for anything that needs to say it out loud
+# rather than leave it in a log. The control agent reports this on ping.
+BROWSER_SANDBOX_STATE="on"
+if [ -n "$SANDBOX_FLAG" ] && [ "$(id -u)" = "0" ]; then
+    BROWSER_SANDBOX_STATE="off: the desktop runs as root"
+fi
+printf '%s' "$BROWSER_SANDBOX_STATE" >"${SOCKET_DIR}/browser-sandbox" 2>/dev/null || true
+
 start_chromium
 
 # Chromium's own sandbox needs unprivileged user namespaces. A runtime that
@@ -95,6 +103,8 @@ if [ -z "$SANDBOX_FLAG" ]; then
         if grep -q "No usable sandbox" /tmp/chromium.log 2>/dev/null; then
             echo "[aira-desktop] this runtime blocks unprivileged user namespaces, so Chromium's own sandbox is off inside the container; the container is the isolation boundary" >&2
             SANDBOX_FLAG="--no-sandbox"
+            printf '%s' "off: this runtime blocks unprivileged user namespaces, so the container is the isolation boundary" \
+                >"${SOCKET_DIR}/browser-sandbox" 2>/dev/null || true
             start_chromium
             sleep 3
         else
