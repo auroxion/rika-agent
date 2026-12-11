@@ -9,7 +9,9 @@ pkgname=aira-desktop
 pkgver=0.2.0
 pkgrel=1
 pkgdesc='Local-first agentic workbench: Tauri shell, local bridge and web frontend'
-arch=('x86_64' 'aarch64')
+# The pinned interpreter is an x86_64 build, so the package is x86_64 only:
+# listing aarch64 would produce a package whose shell cannot start its bridge.
+arch=('x86_64')
 # COPYING in the repository is the Apache License 2.0. src-tauri/Cargo.toml
 # still says AGPL-3.0-or-later, which disagrees; the package follows COPYING.
 url='https://github.com/auroxion/rika-agent'
@@ -52,8 +54,12 @@ build() {
   #
   # The wheelhouse needs an interpreter it may install into, which the system one
   # is not, so the build gets its own venv for the duration.
+  # AIRA_TARGET_PYTHON must be the version of the interpreter unpacked below:
+  # extension modules are tagged per version, and a wheelhouse resolved for
+  # another one leaves the bridge unable to import its dependencies.
   python -m venv build-venv
-  PYTHON="$PWD/build-venv/bin/python" bash packaging/prepare-wheelhouse.sh
+  AIRA_TARGET_PYTHON=3.12 PYTHON="$PWD/build-venv/bin/python" \
+    bash packaging/prepare-wheelhouse.sh
   mkdir -p resources/python-standalone
   tar -xzf "$srcdir/${_pystandalone}" -C resources/python-standalone --strip-components=1
   test -x resources/python-standalone/bin/python3

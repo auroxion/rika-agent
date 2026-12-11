@@ -113,11 +113,16 @@ done
 # Third-party dependencies only. The reviewed Aira packages ship as source at
 # share/aira-desktop/micro in both packages, so installing them here as well
 # would put two copies of the same module on the path and let the wheel win.
-# Resolve for the oldest interpreter the package supports, on the oldest glibc
-# the wheels may assume. Resolving with the runner's own Python produces wheels
-# tied to that ABI (a cp312 argon2-cffi-bindings fails to import on a user's
-# 3.13), which is a package that only works on the machine that built it.
-AIRA_TARGET_PYTHON="${AIRA_TARGET_PYTHON:-3.10}"
+# Resolve for the interpreter the packages actually ship, on the oldest glibc the
+# wheels may assume. Resolving with the builder's own Python produces wheels tied
+# to that ABI, which is a package that only works on the machine that built it.
+#
+# The target version must be the bundled interpreter's version, not merely a
+# supported one: extension modules are tagged per version, and a cp310
+# pydantic_core silently fails to load on the 3.12 interpreter beside it. That
+# leaves pydantic_core's stub directory importable as a namespace package, so the
+# failure surfaces far away as "cannot import name ... (unknown location)".
+AIRA_TARGET_PYTHON="${AIRA_TARGET_PYTHON:-3.12}"
 AIRA_TARGET_PLATFORM="${AIRA_TARGET_PLATFORM:-x86_64-manylinux_2_28}"
 "$UV" pip install --target "$RUNTIME_SITE" \
   --python-version "$AIRA_TARGET_PYTHON" \
