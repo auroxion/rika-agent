@@ -130,6 +130,9 @@ class DesktopClient:
                                   "button": button, "steps": steps,
                                   "duration_seconds": duration_seconds})[0]
 
+    def focus(self, match: str = "") -> dict[str, Any]:
+        return self.call("focus", {"match": match})[0]
+
     def windows(self) -> list[dict[str, Any]]:
         return self.call("windows")[0].get("windows", [])
 

@@ -44,12 +44,13 @@ from typing import Any
 PROTOCOL_VERSION = 1
 
 try:  # python-xlib is the only hard requirement for input and frames
-    from Xlib import X, XK, display as xdisplay
+    from Xlib import X, XK, display as xdisplay, protocol
     from Xlib.ext import xtest
 except Exception:  # pragma: no cover - reported through ping()
     X = None  # type: ignore[assignment]
     XK = None  # type: ignore[assignment]
     xdisplay = None  # type: ignore[assignment]
+    protocol = None  # type: ignore[assignment]
     xtest = None  # type: ignore[assignment]
 
 try:
@@ -337,6 +338,7 @@ class Desktop:
             pass
         return {
             "id": hex(window.id),
+            "active": window.id == self._active_window_id(),
             "name": self._window_name(window),
             "x": x,
             "y": y,
@@ -346,6 +348,57 @@ class Desktop:
             "map_state": {X.IsUnmapped: "unmapped", X.IsUnviewable: "unviewable",
                           X.IsViewable: "viewable"}.get(attributes.map_state, str(attributes.map_state)),
         }
+
+    def _active_window_id(self) -> int | None:
+        """The window the manager says has focus, when it says anything."""
+        try:
+            value = self.display.screen().root.get_full_property(
+                self.display.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
+        except Exception:
+            return None
+        if value is None or not value.value:
+            return None
+        return int(value.value[0]) or None
+
+    def focus(self, match: str) -> dict[str, Any]:
+        """Give one window the focus, by a substring of its name.
+
+        Keys reach whatever holds input focus. With one window on the desktop
+        that is unambiguous; with several, an agent that can only type into
+        "the active one" is typing into whatever was last clicked, which it did
+        not choose. The window is raised through the manager as well as focused
+        directly: openbox keeps its own idea of the active window, and a focus
+        it does not know about is undone by the next pointer move.
+        """
+        wanted = match.strip().lower()
+        with self._lock:
+            d = self.display
+            target = None
+            for window_id in self._client_ids():
+                window = d.create_resource_object("window", window_id)
+                name = self._window_name(window).lower()
+                if not wanted or wanted in name:
+                    target = window
+                    break
+            if target is None:
+                return {"focused": None, "reason": f"no window matches {match!r}"}
+            try:
+                target.set_input_focus(X.RevertToParent, X.CurrentTime)
+            except Exception as error:
+                return {"focused": None, "reason": f"the window refused focus: {error}"}
+            try:
+                event = protocol.event.ClientMessage(
+                    window=target,
+                    client_type=d.intern_atom("_NET_ACTIVE_WINDOW"),
+                    data=(32, [1, X.CurrentTime, 0, 0, 0]),
+                )
+                d.screen().root.send_event(event, event_mask=X.SubstructureRedirectMask)
+            except Exception:
+                # The focus above already happened; a manager that will not
+                # take the hint still leaves the window focused for XTEST.
+                pass
+            d.sync()
+            return {"focused": self._window_name(target), "id": hex(target.id)}
 
     def _client_ids(self) -> list[int]:
         try:
@@ -532,6 +585,8 @@ class DesktopHandler(socketserver.StreamRequestHandler):
         if method == "key":
             desktop.press(str(params["combo"]))
             return {"pressed": params["combo"]}, None
+        if method == "focus":
+            return desktop.focus(str(params.get("match", ""))), None
         if method == "drag":
             desktop.drag(
                 int(params["x1"]), int(params["y1"]), int(params["x2"]), int(params["y2"]),

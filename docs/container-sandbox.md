@@ -165,7 +165,8 @@ see: handshake, one text frame out, frames in until the reply with our id arrive
 between an agent that reads a page and one that guesses from a screenshot.
 
 What the agent can do with it: `shell`, `read_file` / `write_file` / `list_dir`, `screenshot`,
-`gui_observe`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard` and `browser`.
+`gui_observe`, `gui_focus`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard`
+and `browser`.
 `gui_observe` asks the window manager for its client list and returns the display size plus every
 window with its size and position, so a click is aimed at something rather than guessed from a
 picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`
@@ -180,7 +181,9 @@ both were read by the handler and missing from the schema a model sees, so neith
 for. `check_gui_channel.py` now fails when a handler reads a parameter its schema does not declare,
 and when a tool calls a channel method the container's agent does not implement. Typing and chords focus the active
 window first: XTEST keys follow input focus, and a channel that types with no focus reports success
-and delivers nothing.
+and delivers nothing. With several windows open that is not enough, because "active" is whatever was
+clicked last: `gui_focus` takes a substring of a window's title or class, focuses that window and
+tells the manager it is active, and `gui_observe` marks which window currently holds the keys.
 
 A restart replaces that socket inside the container, so a cached connection is dead while the
 machine is healthy. `ContainerMachine.client()` pings before it hands the channel out and

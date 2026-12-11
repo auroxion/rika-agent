@@ -63,7 +63,8 @@ check("the GUI handler does not set a display of its own", "DISPLAY=" not in cod
 check("the GUI handler does not mask a failed command", "|| echo" not in code)
 for call, tool in (("client.click(", "gui_click"), ("client.type_text(", "gui_type"),
                    ("client.scroll(", "gui_scroll"), ("client.key(", "gui_key"),
-                   ("client.drag(", "gui_drag"), ("client.windows(", "gui_observe")):
+                   ("client.drag(", "gui_drag"), ("client.focus(", "gui_focus"),
+                   ("client.windows(", "gui_observe")):
     check(f"{tool} drives the desktop channel", call in gui)
 check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
 
@@ -85,12 +86,14 @@ client = (DESKTOP_PACKAGE / "client.py").read_text()
 # ``key`` on the client and ``press`` on the agent, so both names are checked.
 for client_method, agent_method in (("click", "click"), ("type_text", "type_text"),
                                     ("scroll", "scroll"), ("key", "press"),
-                                    ("windows", "windows"), ("drag", "drag")):
+                                    ("windows", "windows"), ("drag", "drag"),
+                                    ("focus", "focus")):
     check(f"the control agent implements {agent_method}", f"def {agent_method}(" in desktopd)
     check(f"the channel client exposes {client_method}", f"def {client_method}(" in client)
 check("the control agent dispatches drag", 'method == "drag"' in desktopd)
 
-for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_observe", "browser"):
+for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_focus",
+             "gui_observe", "browser"):
     entry = re.search(rf'\n        "{tool}": (handler_\w+),', source)
     check(f"{tool} is registered", bool(entry), entry.group(1) if entry else "not registered")
 

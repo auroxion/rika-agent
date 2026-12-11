@@ -7489,6 +7489,25 @@ _AGENT_TOOLS = (
         },
     ),
     ToolSpec(
+        name="gui_focus",
+        description=(
+            "Give one window on the sandbox desktop the focus, by a substring of its name, so "
+            "gui_type and gui_key reach that window rather than whatever was clicked last. "
+            "With no name it focuses the window the desktop already considers active. "
+            "gui_observe lists the windows and marks the active one."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "window": {
+                    "type": "string",
+                    "description": "Part of the window's title or class, such as 'Chromium' or 'Files'.",
+                }
+            },
+            "required": [],
+        },
+    ),
+    ToolSpec(
         name="gui_drag",
         description=(
             "Press at one point on the sandbox desktop, move with the button held, and release "
@@ -7675,6 +7694,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
         AgentToolMetadata("gui_key", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_drag", timeout_seconds=20, category="gui", mutates=True),
+        AgentToolMetadata("gui_focus", timeout_seconds=15, category="gui"),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
         AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
         AgentToolMetadata("clipboard", timeout_seconds=20, category="gui", mutates=True),
@@ -8941,6 +8961,12 @@ def _agent_tool_executor(
                     client.scroll(x, y, steps if dx > 0 else -steps, horizontal=True)
                     moved.append(f"{abs(dx)} right" if dx > 0 else f"{abs(dx)} left")
                 out = "scrolled " + " and ".join(moved)
+            elif name == "gui_focus":
+                window = str(args.get("window") or "").strip()
+                focused = client.focus(window)
+                if not focused.get("focused"):
+                    return f"gui_focus failed: {focused.get('reason') or 'no window to focus'}"
+                out = f"focused {focused['focused']}"
             elif name == "gui_drag":
                 x1 = int(args.get("x1", 0))
                 y1 = int(args.get("y1", 0))
@@ -8971,10 +8997,11 @@ def _agent_tool_executor(
                 height = geometry.get("height") or 0
                 lines = [f"display {width}x{height}, {len(entries)} window(s)"]
                 for index, entry in enumerate(entries, 1):
+                    active = " (active, keys go here)" if entry.get("active") else ""
                     lines.append(
                         f"{index}. {entry.get('name') or '(unnamed)'} "
                         f"{entry.get('width')}x{entry.get('height')} "
-                        f"at {entry.get('x')},{entry.get('y')}"
+                        f"at {entry.get('x')},{entry.get('y')}{active}"
                     )
                 if not entries:
                     lines.append(
@@ -9043,6 +9070,7 @@ def _agent_tool_executor(
         "gui_scroll": handler_gui_input,
         "gui_key": handler_gui_input,
         "gui_drag": handler_gui_input,
+        "gui_focus": handler_gui_input,
         "gui_observe": handler_gui_input,
         "browser": handler_browser,
         "clipboard": handler_clipboard,
