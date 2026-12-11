@@ -4119,6 +4119,38 @@ async def delete_mcp_server_api(server_id: str) -> dict[str, Any]:
     return {"deleted": True, "server_id": server_id}
 
 
+@app.get("/api/conversations/{chat_id}/mcp-approvals")
+async def list_conversation_mcp_approvals_api(chat_id: str) -> dict[str, Any]:
+    """Every unexpired MCP tool decision recorded for one chat (C25).
+
+    POST /api/mcp/approvals writes these; nothing could read them back, so a
+    grant the user made in the moment was invisible afterwards.
+    """
+    if not _KEY_NAME_PATTERN.fullmatch(chat_id):
+        raise HTTPException(400, detail={"code": "validation", "message": "Chat identifier is invalid."})
+    if runtime.store.get_conversation(chat_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    try:
+        records = runtime.store.list_approvals(chat_id)
+    except DesktopStoreError as error:
+        raise HTTPException(400, detail={"code": "validation", "message": "The approvals could not be read."}) from error
+    return {
+        "chat_id": chat_id,
+        "approvals": [
+            {
+                "approval_id": record.approval_id,
+                "capability": record.capability,
+                "tool": record.scope,
+                "decision": record.decision,
+                "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+                "created_at": record.created_at.isoformat(),
+            }
+            for record in records
+            if record.capability.startswith("mcp:")
+        ],
+    }
+
+
 @app.post("/api/mcp/approvals")
 async def record_mcp_approval_api(payload: dict[str, Any]) -> dict[str, Any]:
     if not module_enabled("mcp", getattr(runtime, "backend_config", None)):

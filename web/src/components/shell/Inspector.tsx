@@ -16,6 +16,7 @@ import { ChatPromptPicker } from '../chat/ChatPromptPicker'
 import { ChatGoal } from '../chat/ChatGoal'
 import { ChatHostAccess } from '../chat/ChatHostAccess'
 import { ChatMachine } from '../chat/ChatMachine'
+import { ChatMcpGrants } from '../chat/ChatMcpGrants'
 import { ChatModel } from '../chat/ChatModel'
 import { ChatPromptPreview } from '../chat/ChatPromptPreview'
 import { ChatSources } from '../chat/ChatSources'
@@ -164,6 +165,7 @@ export function Inspector() {
               <ChatHostAccess chatId={chat.id} />
               <ChatBranches chatId={chat.id} />
               <ChatToolPolicy chatId={chat.id} />
+              <ChatMcpGrants chatId={chat.id} />
               <ChatSkills chatId={chat.id} />
               <ChatFiles chatId={chat.id} />
 
