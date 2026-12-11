@@ -141,7 +141,14 @@ def main() -> int:
     )
     check(
         "the shell refuses a drop it cannot read, with a reason",
-        "Only text and code files" in main_rs,
+        "Only text, image and PDF files can be attached by dropping them." in main_rs,
+    )
+
+    check(
+        "a dropped image or PDF travels as bytes, not as text",
+        "DROP_BINARY_LIMIT" in main_rs
+        and "fn binary_mime" in main_rs
+        and "fn base64_encode" in main_rs,
     )
 
     check(

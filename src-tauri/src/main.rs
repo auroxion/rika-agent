@@ -84,13 +84,53 @@ fn is_maximized(window: tauri::Window) -> bool {
 /// that is what a drop offers; anything else is refused out loud rather than
 /// accepted and ignored.
 const DROP_TEXT_LIMIT: u64 = 1_000_000;
+/// The bridge's own ceiling for bytes a client hands it.
+const DROP_BINARY_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, serde::Serialize)]
 struct DroppedFile {
     name: String,
     size: u64,
     mime: String,
-    text: String,
+    /// Text and code arrive as text; an image or a PDF arrives as base64 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base64: Option<String>,
+}
+
+/// Standard base64, written out rather than pulled in as a dependency for the
+/// one place the shell needs it.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// The binary files a drop accepts: a screenshot is the common case, and a PDF
+/// is the other one people reach for.
+fn binary_mime(name: &str) -> Option<&'static str> {
+    let extension = std::path::Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "pdf" => Some("application/pdf"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -152,10 +192,30 @@ fn read_dropped(paths: &[std::path::PathBuf]) -> (Vec<DroppedFile>, Vec<RefusedF
             refused.push(RefusedFile { name, reason: "That file cannot be read.".into() });
             continue;
         };
+        if let Some(mime) = binary_mime(&name) {
+            if metadata.len() > DROP_BINARY_LIMIT {
+                refused.push(RefusedFile {
+                    name,
+                    reason: "It is larger than 2 MB, which is more than the bridge will store.".into(),
+                });
+                continue;
+            }
+            match std::fs::read(path) {
+                Ok(bytes) => accepted.push(DroppedFile {
+                    name,
+                    size: metadata.len(),
+                    mime: mime.to_string(),
+                    text: None,
+                    base64: Some(base64_encode(&bytes)),
+                }),
+                Err(_) => refused.push(RefusedFile { name, reason: "That file cannot be read.".into() }),
+            }
+            continue;
+        }
         if !text_extension(&name) {
             refused.push(RefusedFile {
                 name,
-                reason: "Only text and code files can be attached by dropping them.".into(),
+                reason: "Only text, image and PDF files can be attached by dropping them.".into(),
             });
             continue;
         }
@@ -171,7 +231,8 @@ fn read_dropped(paths: &[std::path::PathBuf]) -> (Vec<DroppedFile>, Vec<RefusedF
                 mime: mime_for(&name),
                 size: metadata.len(),
                 name,
-                text,
+                text: Some(text),
+                base64: None,
             }),
             Err(_) => refused.push(RefusedFile {
                 name,
@@ -568,7 +629,7 @@ mod tests {
         assert!(refused.is_empty());
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].name, "todo.txt");
-        assert_eq!(accepted[0].text, "buy milk");
+        assert_eq!(accepted[0].text.as_deref(), Some("buy milk"));
         std::fs::remove_dir_all(&directory).ok();
     }
 
@@ -581,7 +642,32 @@ mod tests {
         let (accepted, refused) = read_dropped(std::slice::from_ref(&path));
         assert!(accepted.is_empty());
         assert_eq!(refused.len(), 1);
-        assert!(refused[0].reason.contains("Only text and code files"));
+        assert!(refused[0].reason.contains("Only text, image and PDF files"));
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn base64_matches_the_standard_encoding() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn a_dropped_screenshot_arrives_as_base64() {
+        let directory = std::env::temp_dir().join(format!("aira-drop-png-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("shot.png");
+        // The smallest real PNG header is enough: the shell passes bytes through.
+        std::fs::write(&path, [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+        let (accepted, refused) = read_dropped(std::slice::from_ref(&path));
+        assert!(refused.is_empty());
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].mime, "image/png");
+        assert!(accepted[0].text.is_none());
+        assert_eq!(accepted[0].base64.as_deref(), Some("iVBORw0KGgo="));
         std::fs::remove_dir_all(&directory).ok();
     }
 

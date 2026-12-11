@@ -11,7 +11,8 @@ export interface DroppedFile {
   name: string
   size: number
   mime: string
-  text: string
+  text?: string
+  base64?: string
 }
 
 /** A dropped file the shell would not take, and why. */

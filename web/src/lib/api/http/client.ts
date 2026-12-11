@@ -352,7 +352,7 @@ export function createBridgeClient(config: BridgeConfig, fallback: ApiClient): A
                   chat_id: chatId,
                   filename: attachment.name,
                   media_type: attachment.mime || 'text/plain',
-                  data_base64: toBase64(attachment.text),
+                  data_base64: attachment.base64 ?? toBase64(attachment.text),
                 }),
               })
             }

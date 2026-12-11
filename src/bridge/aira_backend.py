@@ -5010,6 +5010,9 @@ async def attach_file_api(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail=detail) from error
 
 
+_MEDIA_TYPE_RE = re.compile(r"^[a-z0-9.+-]+/[a-z0-9.+-]+$")
+
+
 @app.post("/api/attachments/upload")
 async def upload_attachment_api(payload: dict[str, Any]) -> dict[str, Any]:
     """Attach bytes a browser client has, since it has no host path to point at.
@@ -5021,6 +5024,12 @@ async def upload_attachment_api(payload: dict[str, Any]) -> dict[str, Any]:
     chat = _chat_from_attachment_payload(payload)
     filename = payload.get("filename")
     encoded = payload.get("data_base64")
+    declared = payload.get("media_type")
+    media_type = declared.strip().lower() if isinstance(declared, str) else None
+    if media_type is not None and not _MEDIA_TYPE_RE.match(media_type):
+        # A browser sends whatever it sniffed; anything that is not a plain
+        # type/subtype is dropped rather than stored as the file's type.
+        media_type = None
     if not isinstance(filename, str) or not filename.strip() or len(filename) > 255:
         raise HTTPException(400, detail={"code": "validation", "message": "An attachment needs a file name."})
     name = Path(filename.strip()).name
@@ -5036,7 +5045,9 @@ async def upload_attachment_api(payload: dict[str, Any]) -> dict[str, Any]:
     if len(content) > 2 * 1024 * 1024:
         raise HTTPException(400, detail={"code": "validation", "message": "Attachments must be at most 2 MB."})
     try:
-        item, converted_with = await _stage_chat_attachment_bytes(chat, name=name, content=content)
+        item, converted_with = await _stage_chat_attachment_bytes(
+            chat, name=name, content=content, media_type=media_type
+        )
     except (OSError, AiraError) as error:
         detail = error.public_payload() if isinstance(error, AiraError) else {
             "code": "storage",

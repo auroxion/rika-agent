@@ -168,10 +168,19 @@ mod tests {
 
     #[test]
     fn a_free_port_is_offered_and_released() {
-        let port = free_port().expect("a port");
-        assert!(port > 0);
-        // The listener is closed, so the same port can be bound again.
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        // free_port binds port 0 and drops the listener, so the number it hands
+        // back is bindable again. On a busy machine another process can take the
+        // released port in the microseconds between, so a fresh port is asked for
+        // instead of failing the suite on that race.
+        for attempt in 1..=5 {
+            let port = free_port().expect("a port");
+            assert!(port > 0);
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+                assert_eq!(listener.local_addr().expect("an address").port(), port);
+                return;
+            }
+            assert!(attempt < 5, "free_port kept handing back ports another process had taken");
+        }
     }
 
     #[cfg(unix)]

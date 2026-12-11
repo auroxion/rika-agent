@@ -58,7 +58,8 @@ export function AppShell() {
               name: file.name,
               size: file.size,
               mime: file.mime || 'text/plain',
-              text: file.text,
+              text: file.text ?? '',
+              base64: file.base64,
             })),
           )
           toast(files.length === 1 ? `${files[0].name} is ready to send with this message.` : `${files.length} files are ready to send.`)

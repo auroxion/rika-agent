@@ -11,7 +11,9 @@ export interface Attachment {
   name: string
   size: number
   mime: string
+  /** Text and code files are read; images and PDFs arrive as base64 bytes. */
   text: string
+  base64?: string
 }
 
 export interface Citation {
