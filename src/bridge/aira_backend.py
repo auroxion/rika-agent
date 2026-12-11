@@ -8786,6 +8786,12 @@ async def _stream_agent_message_locked(
     assistant_message_id = f"message-{uuid4().hex}"
     runtime.store.append_message(assistant_message_id, chat.chat_id, "assistant", "", status="streaming")
     chat.run_id = uuid4().hex
+    # The run is a durable record like any other: the chat path creates one through
+    # the conversation runtime, so an agent run has to create its own. Without it,
+    # marking the run complete at the end raises "run does not exist", which throws
+    # away the final frame and leaves the window waiting for an answer that is
+    # already written to the store.
+    runtime.store.create_or_get_run(chat.run_id, chat.chat_id, f"agent-{chat.run_id}", status="running")
     cancel_event = threading.Event()
     runtime.chat_runs.set_cancel_event(chat.chat_id, cancel_event)
     if sandbox is not None:
@@ -8937,6 +8943,7 @@ async def _stream_agent_message_locked(
         runtime.chat_runs.finish(chat.chat_id)
     if failure is not None:
         runtime.store.update_message(assistant_message_id, "", "failed")
+        runtime.store.update_run_status(chat.run_id, "failed")
         redacted = redact(str(failure))
         await websocket.send_json({"type": "error", "message": redacted[:500], "chat_id": chat.chat_id})
         return
@@ -9980,7 +9987,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 target_chat.chat_id,
                 request_label,
                 type(error).__name__,
-                redact_for_log(str(error), limit=600),
+                str(redact(str(error)))[:600],
                 exc_info=True,
             )
             try:

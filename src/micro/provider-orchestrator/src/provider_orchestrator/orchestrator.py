@@ -217,6 +217,12 @@ class ProviderOrchestrator:
             if model is None or not request.required_capabilities.issubset(model.capabilities):
                 raise AiraError(ErrorCode.VALIDATION, "The pinned model does not meet this request's capabilities.", "provider", False)
             return (ProviderRoute(profile.provider_id, model.model_id, "chat_pinned"),)
+        if not any(profile.enabled for profile in profiles):
+            # Nothing is configured at all, which is a different problem from a
+            # configured model that lacks a capability. Saying "no model supports
+            # the requested capabilities" here sends whoever reads it looking for
+            # a capability bug in a profile that does not exist.
+            raise AiraError(ErrorCode.VALIDATION, "No provider is configured yet.", "provider", False)
         candidates: list[tuple[int, str, str, ProviderRoute]] = []
         for profile in profiles:
             if not profile.enabled:
@@ -228,7 +234,13 @@ class ProviderOrchestrator:
                     candidates.append((profile.priority, profile.provider_id, model.model_id, ProviderRoute(profile.provider_id, model.model_id, "capability_match")))
         candidates.sort(key=lambda item: item[:3])
         if not candidates:
-            raise AiraError(ErrorCode.VALIDATION, "No enabled provider model supports the requested capabilities.", "provider", False)
+            requested = ", ".join(sorted(capability.value for capability in request.required_capabilities))
+            raise AiraError(
+                ErrorCode.VALIDATION,
+                f"No enabled provider model supports the requested capabilities ({requested}).",
+                "provider",
+                False,
+            )
         return tuple(candidate[-1] for candidate in candidates)
 
     def stream(self, request: ProviderRequest) -> Iterator[ProviderChunk]:

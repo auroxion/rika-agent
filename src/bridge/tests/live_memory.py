@@ -92,6 +92,22 @@ def main() -> int:
     check = Checks()
     try:
         with boot(prefix="aira-live-memory-", tool_call=TOOL_CALL) as bridge:
+            # --- the model this suite runs on: a memory save is a tool call, so
+            # the registered model has to declare tools, and the profile has to
+            # exist at all. A run with no provider configured fails with a
+            # capability message that reads like a product bug.
+            status, payload = bridge.register_provider()
+            check("a provider is registered before any agentic run", status == 200, f"{status} {payload}"[:300])
+            status, payload = bridge.get("/api/providers")
+            profiles = payload.get("profiles") if isinstance(payload, dict) else None
+            models = profiles[0].get("models") if profiles else None
+            declared = sorted((models or [{}])[0].get("capabilities") or [])
+            check(
+                "the registered model declares chat and tools",
+                declared == ["chat", "tools"],
+                f"{status} {declared}",
+            )
+
             # --- the preference gate: writes are opt-in, so the panel cannot
             # capture memory behind a person's back on a fresh install.
             status, payload = bridge.post(
@@ -242,6 +258,7 @@ def main() -> int:
                 )
                 seen["proposed_state"] = str(node.get("consent_state") or "")
                 seen["proposed_id"] = str(node.get("node_id") or "")
+                seen["block_id"] = block_id
                 seen["prompt"] = str(((block.get("payload") or {}) if isinstance(block.get("payload"), dict) else {}).get("prompt") or "")
                 return {"decision": "approved"}
 
@@ -261,12 +278,16 @@ def main() -> int:
             )
             check(
                 "the person was asked before the memory was saved",
-                "memory-consent-" in str(seen.get("prompt") or ""),
-                str(seen.get("prompt"))[:200],
+                str(seen.get("block_id") or "").startswith("memory-consent-")
+                and PROPOSED_PATH in str(seen.get("prompt") or ""),
+                f"{seen.get('block_id')} {str(seen.get('prompt'))[:200]}",
             )
+            # The card is the gate: nothing is written until the person answers,
+            # so at the moment the card is on screen the path must not exist yet.
+            # A node that is already there has been saved behind their back.
             check(
-                "a model-proposed node waits unapproved",
-                str(seen.get("proposed_state") or "") == "proposed",
+                "nothing is saved at that path before the person answers",
+                not str(seen.get("proposed_state") or ""),
                 str(seen.get("proposed_state")),
             )
             status, payload = bridge.get(f"/api/memory?q=brew")

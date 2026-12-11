@@ -103,12 +103,34 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         if _ProviderHandler.delay:
             time.sleep(_ProviderHandler.delay)
         if wants_tool:
+            # Built with json.dumps rather than a format string: the previous
+            # version hand-wrote the braces around the function object, emitted
+            # `"function":{{"name": ...}}`, and every suite that asked for a tool
+            # call got an unparseable frame, which the adapter skips. The run then
+            # finished with an empty answer and no tool call, which reads like an
+            # agent-loop bug and is really a broken fixture.
             call = _ProviderHandler.tool_call or {}
-            arguments = json.dumps(call.get("arguments") or {})
+            first = {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_live_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": str(call.get("name") or ""),
+                                        "arguments": json.dumps(call.get("arguments") or {}),
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
             chunks = [
-                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_live_1",'
-                '"type":"function","function":{%s,"arguments":%s}}]}}]}\n\n'
-                % (json.dumps({"name": str(call.get("name") or "")}), json.dumps(arguments)),
+                f"data: {json.dumps(first)}\n\n",
                 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
                 "data: [DONE]\n\n",
             ]

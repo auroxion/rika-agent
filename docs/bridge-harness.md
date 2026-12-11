@@ -51,6 +51,20 @@ to find them and died on the first import with
 directories to the detached background worker, which is a child interpreter and
 does not inherit `sys.path`.
 
+## Asking the fake provider for a tool call
+
+`boot(tool_call={"name": ..., "arguments": {...}})` makes the fake provider
+answer with one OpenAI tool call instead of text, and the follow-up request that
+carries the tool result gets the plain answer. That is how a suite proves the
+agent loop really reaches a tool, for example the memory consent card.
+
+Build those frames with `json.dumps`. A hand-written format string is how the
+fake shipped for a while with `"function":{{"name": ...}}` in it: the frame was
+invalid JSON, the adapter skipped it, and every run that asked for a tool call
+finished with an empty answer and no tool call, which reads like an agent-loop
+bug and is a broken fixture. `src/bridge/tests/live_memory.py` asserts the tool
+call and the tool result reach the socket, so that shape cannot rot silently.
+
 ## Writing your own check
 
 Copy the shape of this file: fake the two edges (sandbox socket, provider), start
