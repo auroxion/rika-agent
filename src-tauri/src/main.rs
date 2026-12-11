@@ -87,6 +87,13 @@ fn hide_window(window: tauri::Window) {
     let _ = window.hide();
 }
 
+/// Quit from the window's own shortcut. Same path as the tray's Quit: the flag
+/// is set first so the close handler does not turn the exit into a hide.
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    quit(&app);
+}
+
 /// Whether the runtime behind the window is up. The web asks this on load and
 /// when it is told the bridge went down.
 #[tauri::command]
@@ -335,7 +342,8 @@ pub fn run() {
             hide_window,
             bridge_endpoint,
             bridge_status,
-            restart_bridge
+            restart_bridge,
+            quit_app
         ])
         .setup(|app| {
             let handle = app.handle().clone();

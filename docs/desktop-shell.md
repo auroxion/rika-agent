@@ -61,6 +61,11 @@ check fails with "the frontend build the shell loads exists".
   Minimum size is 720x520.
 - The bar only renders when `window.__TAURI_INTERNALS__` is present, so a
   browser tab and the static build are unchanged.
+- Window shortcuts live in the shell only: Ctrl+W hides to the tray, Ctrl+Q
+  quits, Ctrl+N starts a chat, F11 toggles maximize. A browser tab keeps its own
+  meaning for the first three.
+- Build hooks resolve the web directory through git, so `cargo tauri build`
+  works whether it runs from the repo root or from `src-tauri`.
 
 ## Tray
 

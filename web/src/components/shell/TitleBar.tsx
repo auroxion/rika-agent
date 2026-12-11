@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { isDesktopShell } from '../../lib/desktop'
@@ -13,6 +14,7 @@ import { isDesktopShell } from '../../lib/desktop'
  */
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false)
+  const go = useNavigate()
 
   useEffect(() => {
     if (!isDesktopShell()) return
@@ -28,6 +30,35 @@ export function TitleBar() {
       void unlisten.then((stop) => stop()).catch(() => undefined)
     }
   }, [])
+
+  // Window shortcuts belong to the window, not to the page: Ctrl+W hides to the
+  // tray, Ctrl+Q quits, Ctrl+N starts a chat and F11 maximizes. A browser tab
+  // keeps its own meaning for these, so they only exist inside the shell.
+  useEffect(() => {
+    if (!isDesktopShell()) return
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+      if (event.key === 'F11') {
+        event.preventDefault()
+        void invoke('toggle_maximize').catch(() => undefined)
+        return
+      }
+      if (!mod || event.altKey) return
+      if (key === 'w') {
+        event.preventDefault()
+        void invoke('hide_window').catch(() => undefined)
+      } else if (key === 'q') {
+        event.preventDefault()
+        void invoke('quit_app').catch(() => undefined)
+      } else if (key === 'n') {
+        event.preventDefault()
+        go('/')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [go])
 
   if (!isDesktopShell()) return null
 
