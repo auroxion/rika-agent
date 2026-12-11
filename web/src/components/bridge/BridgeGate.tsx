@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ApiError } from '../../lib/api'
+import type { ApiErrorCode } from '../../lib/api/client'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
 import { isDesktopShell, setDesktopEndpoint } from '../../lib/desktop'
@@ -32,6 +33,9 @@ export function BridgeGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>(config ? 'checking' : 'ready')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | undefined>()
+  // The kind of failure the page hit, so the heading can name it instead of
+  // calling a refusal a dead socket.
+  const [errorCode, setErrorCode] = useState<ApiErrorCode | undefined>()
   const [busy, setBusy] = useState(false)
   // In the desktop shell there is no bridge to start by hand: the window starts
   // it, so a refusal here means the window's own start failed and its reason is
@@ -44,12 +48,14 @@ export function BridgeGate({ children }: { children: ReactNode }) {
     if (!config) return
     setState('checking')
     setError(undefined)
+    setErrorCode(undefined)
     try {
       const status = await bridgeFetch<SecurityStatus>(config, '/api/security/status')
       setState(status.locked ? 'locked' : 'ready')
     } catch (failure) {
       setState('unreachable')
       setError(failure instanceof ApiError ? failure.message : 'The bridge did not answer.')
+      setErrorCode(failure instanceof ApiError ? failure.code : undefined)
       if (isDesktopShell()) {
         try {
           const status = await invoke<ShellRuntime>('bridge_status')
@@ -113,7 +119,9 @@ export function BridgeGate({ children }: { children: ReactNode }) {
               ? 'Unlock Aira'
               : shell && shellReason
                 ? 'Aira’s local runtime did not start.'
-                : 'Bridge not reachable'}
+                : errorCode === 'auth'
+                  ? 'The runtime refused this window.'
+                  : 'Bridge not reachable'}
         </h1>
         {state === 'checking' && <p className="bridge-gate-text">Checking the local bridge at {config.baseUrl}.</p>}
         {state === 'locked' && (
@@ -143,7 +151,9 @@ export function BridgeGate({ children }: { children: ReactNode }) {
                 <p className="bridge-gate-text">
                   {shellReason
                     ? 'The window tried to start the process that serves your chats and it did not come up. Nothing is lost: your chats are on disk.'
-                    : 'The process that serves your chats is not running, and the window cannot reach it.'}
+                    : errorCode === 'auth'
+                      ? 'Something is answering on the runtime’s address, but it will not serve this window until it is authenticated.'
+                      : 'The process that serves your chats is not running, and the window cannot reach it.'}
                 </p>
                 {shellReason && (
                   <div className="bridge-gate-detail">
@@ -155,6 +165,15 @@ export function BridgeGate({ children }: { children: ReactNode }) {
                   <div className="bridge-gate-detail">
                     <span className="bridge-gate-label">Starting it again failed with</span>
                     <pre className="bridge-gate-reason mono">{shellFailed}</pre>
+                  </div>
+                )}
+                {/* Two different facts: the shell says whether the runtime started,
+                    this says what came back when the page tried to use it. A 401 and
+                    a dead socket look the same without it. */}
+                {error && (
+                  <div className="bridge-gate-detail">
+                    <span className="bridge-gate-label">The page’s request to it failed with</span>
+                    <pre className="bridge-gate-reason mono">{error}</pre>
                   </div>
                 )}
                 <div className="bridge-gate-actions">
@@ -169,7 +188,9 @@ export function BridgeGate({ children }: { children: ReactNode }) {
             ) : (
               <>
                 <p className="bridge-gate-text">
-                  Nothing answered at {config.baseUrl}. Start the Aira bridge, then try again.
+                  {errorCode === 'auth'
+                    ? `The bridge at ${config.baseUrl} answered, but refused this page.`
+                    : `Nothing answered at ${config.baseUrl}. Start the Aira bridge, then try again.`}
                 </p>
                 {error && <p className="field-error">{error}</p>}
                 <button type="button" className="btn" onClick={() => void check()}>
