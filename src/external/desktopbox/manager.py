@@ -97,7 +97,7 @@ class ContainerMachineManager:
 
         image = _resolve_image(spec)
         if not self.engine.image_present(image):
-            self.engine.pull(image)
+            self._obtain_image(image)
         labels = self._check_image(image, spec)
 
         # A leftover container with this name would collide on create.
@@ -124,6 +124,51 @@ class ContainerMachineManager:
                 raise type(error)(f"{error}\n--- container said ---\n{tail.strip()[-4000:]}") from error
             raise
         return ManagedMachineRecord(machine_id, spec, container_id, machine)
+
+    def _obtain_image(self, image: str) -> None:
+        """Get the sandbox image, building it here when this machine can.
+
+        The image is built from this repository's Containerfile and lives in the
+        local engine. Pulling it only works if somebody published it, and nothing
+        does, so on a machine with an engine and no image the old code asked a
+        registry for a reference it does not serve and the sandbox never started.
+        A reference that names a registry still pulls: that is a deliberate
+        choice of somebody else's image.
+        """
+        containerfile = self._containerfile()
+        local = _is_local_reference(image)
+        if containerfile is not None and local:
+            _LOG.info("sandbox_image_build tag=%s context=%s", image, containerfile.parent)
+            try:
+                self.engine.build_image(
+                    containerfile.parent,
+                    tag=image,
+                    dockerfile=containerfile.name,
+                    on_progress=lambda line: _LOG.debug("sandbox_image_build %s", line),
+                )
+            except EngineError as error:
+                raise EngineError(
+                    error.status,
+                    f"{image} is not on this machine and building it from {containerfile} "
+                    f"failed: {error.message}. Build it by hand with: "
+                    f"podman build -t {image} {containerfile.parent}",
+                ) from error
+            return
+        try:
+            self.engine.pull(image)
+        except EngineError as error:
+            if local and containerfile is None:
+                raise EngineError(
+                    error.status,
+                    f"{image} is not on this machine, no registry serves it, and this install "
+                    f"carries no Containerfile to build it from: {error.message}",
+                ) from error
+            raise
+
+    def _containerfile(self) -> Path | None:
+        """The Containerfile shipped beside this package, if it is there."""
+        candidate = Path(__file__).resolve().with_name("Containerfile")
+        return candidate if candidate.is_file() else None
 
     def _check_image(self, image: str, spec: MachineSpec) -> dict[str, str]:
         """Refuse an image this code did not build, unless the spec says otherwise.
@@ -429,6 +474,22 @@ def _with_machine_id(spec: MachineSpec, machine_id: str) -> MachineSpec:
 
 
 _DISK_IMAGE_SUFFIXES = (".qcow2", ".img", ".raw", ".iso", ".vmdk")
+
+
+def _is_local_reference(reference: str) -> bool:
+    """Whether this reference means "the image on this machine".
+
+    A first path component with a dot or a port in it is a registry
+    (ghcr.io/x, localhost:5000/x); anything else is a local name this engine is
+    expected to hold, or to build.
+    """
+    if "/" not in reference:
+        return True
+    first = reference.split("/", 1)[0]
+    if first == "localhost":
+        # The engine's own namespace, not a registry somebody else runs.
+        return True
+    return not ("." in first or ":" in first)
 
 
 def _resolve_image(spec: MachineSpec) -> str:

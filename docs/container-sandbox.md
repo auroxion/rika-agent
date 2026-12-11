@@ -55,6 +55,15 @@ What keeps the container contained:
 - `desktopd`, the in-container control agent (Python + python-xlib + Pillow)
 - unprivileged `agent` user (uid 1000); Chromium keeps its own sandbox
 
+Where it comes from: the manager builds it, from this Containerfile, the first time a
+sandbox starts on a machine that does not have it. A local reference (`aira/desktop:latest`,
+`localhost/...`) is built with the engine's build API and the Containerfile's own directory as
+the build context, which is what its `COPY desktopd/...` lines expect. Before that change the
+only path was `pull`, and nothing publishes this image, so a machine with an engine and no image
+could not start a sandbox at all. A reference that names a registry (`ghcr.io/...`) still pulls:
+that is a deliberate choice of somebody else's image. The first build installs Chromium and takes
+minutes; later starts reuse the image.
+
 The image declares `USER agent` and the manager asks the engine for that user rather
 than assuming it, so the desktop runs unprivileged whenever the host can map uid 1000.
 A host that cannot (a single-uid userns, for example) still gets a sandbox, but only by

@@ -78,15 +78,20 @@ class DockerEngine:
             raise EngineError(status, message, method=method, path=path)
         return status, data
 
-    def stream(self, method: str, path: str, *, body: Any = None, timeout: float | None = None) -> Iterator[bytes]:
+    def stream(self, method: str, path: str, *, body: Any = None, raw: bytes | None = None,
+               headers: dict[str, str] | None = None,
+               timeout: float | None = None) -> Iterator[bytes]:
         connection = self._connection()
         if timeout is not None:
             connection.timeout = timeout
-        payload = None
-        headers = {}
+        payload = raw
+        request_headers = dict(headers or {})
         if body is not None:
             payload = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
+            request_headers["Content-Type"] = "application/json"
+        if payload is not None:
+            request_headers["Content-Length"] = str(len(payload))
+        headers = request_headers
         try:
             connection.request(method, self._url(path), body=payload, headers=headers)
             response = connection.getresponse()
@@ -124,6 +129,47 @@ class DockerEngine:
         for chunk in self.stream("POST", f"/images/create?fromImage={image}&tag={tag}", timeout=timeout):
             if b'"error"' in chunk:
                 raise EngineError(500, chunk.decode("utf-8", "replace"), path="images/create")
+
+    def build_image(self, context: "Path", *, tag: str, dockerfile: str = "Containerfile",
+                    timeout: float = 1800.0, on_progress: "Any | None" = None) -> str:
+        """Build an image from a directory, the way `docker build` would.
+
+        The sandbox image is built from this repository's Containerfile, so a
+        machine that has an engine but no image yet can make one instead of
+        pulling a reference no registry serves. The context is the
+        Containerfile's own directory, which is what its COPY lines expect.
+        """
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for path in sorted(context.rglob("*")):
+                if path.is_file():
+                    archive.add(path, arcname=str(path.relative_to(context)))
+        payload = buffer.getvalue()
+        query = f"?t={tag}&dockerfile={dockerfile}&rm=1&forcerm=1"
+        last = ""
+        for chunk in self.stream("POST", f"/build{query}", raw=payload,
+                                 headers={"Content-Type": "application/x-tar"}, timeout=timeout):
+            text = chunk.decode("utf-8", "replace")
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    last = line
+                    continue
+                if event.get("error"):
+                    detail = event.get("errorDetail") or {}
+                    raise EngineError(500, str(detail.get("message") or event["error"]), path="build")
+                message = event.get("stream") or event.get("status") or ""
+                if message.strip():
+                    last = message.strip()
+                    if on_progress is not None:
+                        on_progress(last)
+        if not self.image_present(tag):
+            raise EngineError(500, f"the build finished without producing {tag}: {last}", path="build")
+        return tag
 
     def export_container(self, container_id: str, *, timeout: float = 900.0) -> bytes:
         return b"".join(self.stream("GET", f"/containers/{container_id}/export", timeout=timeout))
