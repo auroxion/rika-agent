@@ -303,7 +303,17 @@ jobs:
             port=$(ss -ltnp 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\([0-9]*\) .*/\1/p' | sort -u | while read -r candidate; do
               if curl -fsS "http://127.0.0.1:${candidate}/health" 2>/dev/null | grep -q '"status":"ok"'; then echo "$candidate"; break; fi
             done | head -1)
-            if [ -n "$port" ]; then echo "the installed app's runtime answered /health on ${port}"; exit 0; fi
+            if [ -n "$port" ]; then
+              echo "the installed app's runtime answered /health on ${port}"
+              # /health answering only proves a bridge started. The process behind
+              # that port is the proof it is the Python the package carries and not
+              # whatever the distribution installed.
+              pid=$(ss -ltnp "sport = :${port}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+              exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null)
+              echo "the runtime process is ${exe:-unknown} (pid ${pid:-unknown})"
+              test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
+              exit 0
+            fi
             sleep 2
           done
           echo "no /health answer from the installed app"; tail -40 /tmp/app.log; exit 1
