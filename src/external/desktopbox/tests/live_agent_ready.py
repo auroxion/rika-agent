@@ -104,6 +104,14 @@ try:
     version = devtools_version(machine)
     check("DevTools answers inside the sandbox", "webSocketDebuggerUrl" in version,
           (version.splitlines() or [""])[0][:120] or "no answer on 127.0.0.1:9222")
+    if "webSocketDebuggerUrl" not in version:
+        # A browser that is not listening is either not running or died at
+        # startup, and the reason is inside the container, not in this script.
+        probe = machine.run(["sh", "-c",
+                             "ps aux | grep -c '[c]hromium'; echo ---; "
+                             "tail -25 /tmp/chromium.log 2>&1; echo ---; "
+                             "ls -ld /home/agent/.chromium 2>&1"], timeout_seconds=30.0)
+        print("  chromium inside the sandbox:\n" + (probe.stdout or probe.stderr or "")[:3000])
 
     machine.client().put_file("/home/agent/page.html", PAGE.encode())
     check("a file goes in and comes back",
