@@ -60,16 +60,44 @@ jobs:
           # The PKGBUILD pulls from the upstream git remote; build what is here.
           pkgver=$(sed -n 's/^pkgver=//p' "$work/aira-desktop/PKGBUILD")
           tar --exclude-vcs --transform 's,^\.,aira-desktop,' -czf "$work/aira-desktop/${pkgver}.tar.gz" .
-          sed -i "s|^source=.*|source=(\"${pkgver}.tar.gz\")|" "$work/aira-desktop/PKGBUILD"
-          sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" "$work/aira-desktop/PKGBUILD"
+          # Replace the git source with this checkout and keep every other source:
+          # the relocatable interpreter is a real source with a real checksum, and
+          # rewriting the whole array dropped it and failed the build on a missing
+          # bundle resource.
+          PKGVER="$pkgver" python - "$work/aira-desktop/PKGBUILD" <<'PY'
+          import hashlib, os, pathlib, re, sys
+
+          path = pathlib.Path(sys.argv[1])
+          version = os.environ["PKGVER"]
+          tarball = path.parent / f"{version}.tar.gz"
+          text = path.read_text()
+          source = re.search(r"^source=\((.*?)\)$", text, re.M | re.S)
+          checksums = re.search(r"^sha256sums=\((.*?)\)$", text, re.M | re.S)
+          entries = [line.strip().strip('"') for line in source.group(1).splitlines() if line.strip()]
+          digests = [line.strip().strip("'\"") for line in checksums.group(1).splitlines() if line.strip()]
+          paired = [(entry, digests[index] if index < len(digests) else "SKIP")
+                    for index, entry in enumerate(entries)]
+          # The git source becomes this checkout; every other source keeps the
+          # checksum the PKGBUILD pins for it.
+          kept = [(entry, digest) for entry, digest in paired if "git+" not in entry]
+          sources = [f"{version}.tar.gz", *[entry for entry, _ in kept]]
+          sums = [hashlib.sha256(tarball.read_bytes()).hexdigest(), *[digest for _, digest in kept]]
+          text = text.replace(source.group(0), "source=(" + " ".join(f'"{item}"' for item in sources) + ")")
+          text = re.sub(r"^sha256sums=\(.*?\)$",
+                        "sha256sums=(" + " ".join(f"'{item}'" for item in sums) + ")",
+                        text, flags=re.M | re.S)
+          path.write_text(text)
+          print(text[text.index("source=("):text.index("options=")].strip())
+          PY
           # makepkg --nodeps does not install makedepends, so install them here:
-          # rust and node build the shell, the webkit/gtk stack links it, and the
-          # python packages are what the bridge runs on.
+          # rust and node build the shell, the webkit/gtk stack links it, uv builds
+          # the wheelhouse, and the python packages are what the bridge runs on.
           pacman -S --noconfirm --needed \
-            rust cargo nodejs npm pkgconf \
+            rust cargo nodejs npm pkgconf uv \
             webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg openssl \
             python python-fastapi python-pydantic uvicorn python-websockets \
-            python-argon2-cffi python-cryptography python-yaml curl
+            python-argon2-cffi python-cryptography python-yaml curl iproute2 \
+            xorg-server-xvfb
           chown -R builder "$work"
           su builder -c "cd '$work/aira-desktop' && makepkg --noconfirm --nodeps --force"
           ls -l "$work/aira-desktop"/*.pkg.tar.zst
@@ -100,6 +128,15 @@ jobs:
           test -f /usr/lib/aira-desktop/bridge/aira_backend.py
           test -f /usr/lib/aira-desktop/external/desktopbox/desktopd/desktopd.py
           test -f /usr/share/applications/aira-desktop.desktop
+          # The interpreter and the dependencies the shell prefers over the
+          # machine's python3. Their absence is silent: the app still starts, on
+          # whatever python the distribution has, and imports fail at runtime.
+          test -x /usr/lib/aira-desktop/python-runtime/bin/python3
+          test -d /usr/lib/aira-desktop/python/fastapi
+          test -d /usr/lib/aira-desktop/python/uvicorn
+          PYTHONPATH=/usr/lib/aira-desktop/python PYTHONNOUSERSITE=1 \
+            /usr/lib/aira-desktop/python-runtime/bin/python3 -c \
+            'import fastapi, uvicorn, argon2; print("bundled deps import on the bundled interpreter")'
           # One layout, not two, and no GTK client.
           test ! -e /usr/share/aira-desktop
           ls /usr/lib/aira-desktop
@@ -136,17 +173,18 @@ jobs:
           print("launcher: StartupWMClass", wm_class, "matches the shell identifier")
           PY
 
-      - name: The packaged bridge boots and answers
+      - name: The packaged bridge boots on the interpreter the package carries
         run: |
           set -euo pipefail
-          # Start it exactly the way the shell does: cwd is the installed bridge
-          # directory, uvicorn serves aira_backend:app, and the only environment
-          # it gets is a data directory. Importing the module proved the files
-          # are there; this proves the runtime works.
+          # Start it exactly the way the shell does (src-tauri/src/bridge.rs): cwd is
+          # the installed bridge directory, the bundled interpreter runs uvicorn,
+          # PYTHONPATH is the bundled site-packages, and the only other environment
+          # is a data directory.
           install -d /tmp/aira-home
           cd /usr/lib/aira-desktop/bridge
           env -i PATH=/usr/bin:/bin HOME=/tmp/aira-home AIRA_DATA_DIR=/tmp/aira-home/data \
-            PYTHONUNBUFFERED=1 python -m uvicorn aira_backend:app \
+            PYTHONPATH=/usr/lib/aira-desktop/python PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 \
+            /usr/lib/aira-desktop/python-runtime/bin/python3 -m uvicorn aira_backend:app \
             --host 127.0.0.1 --port 8799 --log-level warning > /tmp/bridge.log 2>&1 &
           echo $! > /tmp/bridge.pid
           python - <<'PY'
@@ -167,7 +205,11 @@ jobs:
           print("the packaged bridge never answered /health:", repr(last))
           raise SystemExit(1)
           PY
+          # /health answering says a bridge started; this says which Python ran it.
           pid=$(cat /tmp/bridge.pid)
+          exe=$(readlink -f "/proc/${pid}/exe")
+          echo "the bridge process is ${exe} (pid ${pid})"
+          test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
           kill "$pid" 2>/dev/null || true
           for _ in $(seq 1 10); do
             kill -0 "$pid" 2>/dev/null || exit 0
@@ -175,6 +217,30 @@ jobs:
           done
           echo "the bridge ignored SIGTERM" >&2
           exit 1
+
+      - name: Start the installed app and wait for the bundled interpreter's /health
+        run: |
+          set -o pipefail
+          # The bridge starting on its own is not the app starting: this launches
+          # the installed shell the way a desktop session does, then reads the
+          # process behind the port to prove it is the interpreter the package
+          # carries rather than the machine's python3.
+          xvfb-run -a aira-desktop > /tmp/app.log 2>&1 &
+          for i in $(seq 1 90); do
+            port=$(ss -ltnp 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\([0-9]*\) .*/\1/p' | sort -u | while read -r candidate; do
+              if curl -fsS "http://127.0.0.1:${candidate}/health" 2>/dev/null | grep -q '"status":"ok"'; then echo "$candidate"; break; fi
+            done | head -1)
+            if [ -n "$port" ]; then
+              echo "the installed app's runtime answered /health on ${port}"
+              pid=$(ss -ltnp "sport = :${port}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+              exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null)
+              echo "the runtime process is ${exe:-unknown} (pid ${pid:-unknown})"
+              test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "no /health answer from the installed app"; tail -60 /tmp/app.log; exit 1
 
       - name: What the package said when something failed
         if: failure()

@@ -26,17 +26,37 @@ optdepends=(
   'docker: alternative container runtime (Docker Engine API)'
   'noto-fonts: recommended fonts inside the sandbox desktop'
 )
-makedepends=('git' 'rust' 'cargo' 'nodejs' 'npm' 'pkgconf')
+makedepends=('git' 'rust' 'cargo' 'nodejs' 'npm' 'pkgconf' 'python' 'uv')
 provides=('aira-desktop')
 conflicts=('aira-desktop-bin' 'aira-desktop-git')
 # Build the branch this package is developed on. The previous source pointed at
 # a repository that answers 404, so a plain `makepkg` could not download it.
-source=("${pkgname}::git+${url}.git#branch=dev")
-sha256sums=('SKIP')
+#
+# The relocatable interpreter is a source, not something fetched in build(), so
+# makepkg checks it: the shell prefers <resources>/python-runtime over whatever
+# python3 the machine has, because the site-packages beside it are ABI-tagged and
+# a bundle built for 3.12 cannot import on a machine whose python3 is 3.13. It is
+# the same build the deb and the AppImage carry.
+_pystandalone=cpython-3.12.16+20261210-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+source=("${pkgname}::git+${url}.git#branch=dev"
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/${_pystandalone}")
+sha256sums=('SKIP'
+            '05c0406598a6c779949accd76e08e45a324791d461a3770c6966c07030b5718d')
 options=('!strip')
 
 build() {
   cd "${pkgname}"
+  # tauri.conf.json declares the bridge's Python as bundle resources, and a build
+  # script fails outright on a declared resource that is missing: without both of
+  # these there is no shell to package at all.
+  #
+  # The wheelhouse needs an interpreter it may install into, which the system one
+  # is not, so the build gets its own venv for the duration.
+  python -m venv build-venv
+  PYTHON="$PWD/build-venv/bin/python" bash packaging/prepare-wheelhouse.sh
+  mkdir -p resources/python-standalone
+  tar -xzf "$srcdir/${_pystandalone}" -C resources/python-standalone --strip-components=1
+  test -x resources/python-standalone/bin/python3
   # The shell loads web/dist at build time (frontendDist in tauri.conf.json).
   npm ci --prefix web
   npm run build --prefix web
@@ -84,6 +104,13 @@ package() {
     cp -r "$source_dir" "$resources/micro/$package"
   done
   cp -r "$src_root/external/desktopbox/." "$resources/external/desktopbox/"
+
+  # The interpreter and the wheelhouse, at the names tauri.conf.json maps them to
+  # for the deb and the AppImage. Without them the shell falls back to the
+  # machine's python3, which is the dependency this package exists to avoid.
+  cp -r resources/wheels/site-packages "$resources/python"
+  cp -r resources/python-standalone "$resources/python-runtime"
+  test -x "$resources/python-runtime/bin/python3"
 
   # launcher entry: it points the shell at the installed bridge, because the
   # shell looks for the bridge beside itself and this package installs it once,
