@@ -27,6 +27,13 @@ on:
       - ".github/workflows/arch-package.yml"
   workflow_dispatch:
 
+# Every run compiles the shell from scratch in a fresh container, so a second
+# push would otherwise queue behind a cold cargo build that tests a commit
+# nobody is waiting for. The newest commit on a branch is the one that matters.
+concurrency:
+  group: arch-package-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -119,7 +126,11 @@ jobs:
           installed = [p for p in Path("/usr/share/icons").rglob(icon + ".*")]
           assert installed, f"the launcher names Icon={icon} but no icon by that name is installed"
           assert wm_class == identifier, f"StartupWMClass={wm_class} but the shell bundles as {identifier}"
-          assert "AIRA_BRIDGE_DIR=/usr/share/aira-desktop/bridge" in desktop, "the launcher does not point the shell at the installed bridge"
+          assert "AIRA_BRIDGE_DIR" not in desktop, "the launcher overrides the bridge location instead of letting the shell find it"
+          exec_line = re.search(r"^Exec=(.+)$", desktop, re.M).group(1).strip()
+          assert exec_line.startswith("/usr/bin/aira-desktop"), exec_line
+          assert Path("/usr/share/aira-desktop/bridge/aira_backend.py").is_file(), "the shell derives <prefix>/share/aira-desktop/bridge from its own path, and that is not where the bridge landed"
+          print("launcher: Exec", exec_line)
           print("launcher: icon", icon, "installed at", installed[0])
           print("launcher: StartupWMClass", wm_class, "matches the shell identifier")
           PY

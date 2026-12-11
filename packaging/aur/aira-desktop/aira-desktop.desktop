@@ -2,9 +2,10 @@
 Type=Application
 Name=Aira Desktop
 Comment=Local-first agentic workbench
-# AIRA_BRIDGE_DIR points the shell at the bridge this package installs in
-# /usr/share/aira-desktop, so the launcher works without the source tree.
-Exec=env AIRA_BRIDGE_DIR=/usr/share/aira-desktop/bridge /usr/bin/aira-desktop %U
+# The shell finds the bridge this package installs by deriving <prefix>/share
+# from its own path, so the entry launches it directly and a launcher start
+# behaves the same as a start from a terminal.
+Exec=/usr/bin/aira-desktop %U
 Icon=io.github.airadesktop
 Terminal=false
 Categories=Utility;Development;
