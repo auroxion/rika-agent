@@ -1738,10 +1738,18 @@ runtime = _start_runtime()
 async def _bridge_lifespan(_app: FastAPI):
     """Stop this app's sandboxes and loops, and seal encrypted data, on shutdown."""
     runtime.start_scheduler()
-    await _start_bot_hosts()
+    # Beside the server, not before it: nothing that can wait on a network may
+    # stand between this yield and the socket being bound.
+    bots_started = asyncio.create_task(_start_bot_hosts())
     try:
         yield
     finally:
+        if not bots_started.done():
+            bots_started.cancel()
+        try:
+            await bots_started
+        except (asyncio.CancelledError, Exception):
+            pass
         await _stop_bot_hosts()
         if runtime._scheduler_task is not None:
             runtime._scheduler_task.cancel()
@@ -10586,12 +10594,28 @@ def _ensure_bot_manager() -> BotHostManager:
     return manager
 
 
+#: A bot host that cannot reach its API gives up after this instead of holding a
+#: task for the life of the process.
+BOT_START_TIMEOUT_SECONDS = 60.0
+
+
 async def _start_bot_hosts() -> None:
-    """Start every enabled bot once the bridge is serving."""
+    """Start every enabled bot, beside the server rather than in front of it.
+
+    This runs as a background task: uvicorn binds its socket only after the
+    lifespan yields, so awaiting a bot host here means a slow or blackholed
+    connection to a bot API holds the port itself. The desktop shell gives the
+    bridge 45 seconds to answer /health and then kills it, so that used to look
+    exactly like a bridge that would not start, with nothing in any log.
+    """
     if runtime.locked or not module_enabled("telegram", runtime.backend_config):
         return
     try:
-        await _ensure_bot_manager().sync()
+        await asyncio.wait_for(
+            _ensure_bot_manager().sync(), timeout=BOT_START_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        _LOG.warning("bot_hosts_start_timeout seconds=%s", BOT_START_TIMEOUT_SECONDS)
     except Exception as error:  # noqa: BLE001 - bots must never block the bridge
         _LOG.warning("bot_hosts_start_failed error=%s", type(error).__name__)
 

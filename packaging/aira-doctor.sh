@@ -139,8 +139,10 @@ if output=$(import_bridge "$TMP/fresh"); then
 else
   bad import-fresh "$(printf '%s' "$output" | one)" "the package itself cannot import its bridge: $(printf '%s' "$output" | one)"
 fi
+IMPORT_REAL_OK=0
 if [ -d "$DATA" ] && mkdir -p "$TMP/copy" && cp -a "$DATA/." "$TMP/copy/" 2>"$TMP/copy.err"; then
   if output=$(import_bridge "$TMP/copy"); then
+    IMPORT_REAL_OK=1
     ok import-real "the bridge imports against a copy of your data directory"
   else
     bad import-real "$(printf '%s' "$output" | one)" "your data directory is what stops the bridge: $(printf '%s' "$output" | one)"
@@ -151,12 +153,61 @@ else
   unknown import-real "there is no data directory to test against yet"
 fi
 
-# 10. ports, session, space
+# Read the loopback listeners before this script starts one of its own.
+LISTENERS=""
 if command -v ss >/dev/null 2>&1; then
-  listeners=$(ss -ltn 2>/dev/null | awk '$4 ~ /^127\.0\.0\.1:/ {print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')
-  ok ports "loopback listeners right now: ${listeners:-none} (none is expected while the app is closed)"
+  LISTENERS=$(ss -ltn 2>/dev/null | awk '$4 ~ /^127\.0\.0\.1:/ {print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')
+fi
+
+# 9b. and does it actually bind and answer, with your data in place? An import
+# proves the modules load; only this proves the port is ever opened, which is what
+# the shell waits 45 seconds for.
+if [ "$INTERPRETER_OK" -eq 1 ] && [ "$IMPORT_REAL_OK" -eq 1 ]; then
+  cat > "$TMP/wait_health.py" <<'PROBE'
+import sys, time, urllib.request
+port, seconds = sys.argv[1], float(sys.argv[2])
+start = time.time()
+while time.time() - start < seconds:
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).read()
+        print(f"{int((time.time() - start) * 1000)} ms")
+        raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        time.sleep(0.25)
+print("no answer")
+raise SystemExit(1)
+PROBE
+  port=$("$PY" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null)
+  if [ -n "${port:-}" ]; then
+    # exec, so $! is the interpreter and kill reaches it rather than a subshell.
+    ( cd "$LIB/bridge" && exec env -i PATH=/usr/bin:/bin HOME="$HOME" AIRA_DATA_DIR="$TMP/copy" PYTHONPATH="$SITE" PYTHONUNBUFFERED=1 \
+        "$PY" -m uvicorn aira_backend:app --host 127.0.0.1 --port "$port" --log-level warning ) > "$TMP/serve.log" 2>&1 &
+    serve_pid=$!
+    if elapsed=$("$PY" "$TMP/wait_health.py" "$port" 30); then
+      ok bridge-start "bound and answered /health in $elapsed, with your data in place"
+    else
+      bad bridge-start "no /health within 30 s ($elapsed)" "the bridge never opened its port: it blocks before binding, which is what the shell's 45 s timeout kills. Last thing it printed: $(tail -2 "$TMP/serve.log" | one)"
+    fi
+    # A process blocked before it serves can ignore SIGTERM, so bound the cleanup.
+    kill "$serve_pid" 2>/dev/null
+    sleep 1
+    kill -9 "$serve_pid" 2>/dev/null
+    wait "$serve_pid" 2>/dev/null
+  else
+    unknown bridge-start "could not pick a free loopback port to test with"
+  fi
 else
-  unknown ports "ss is not installed, so listening ports cannot be listed"
+  unknown bridge-start "not tested: it needs a working interpreter and a data directory that imports"
+fi
+
+# 10. session and space (the listener list was read before the test above, so it
+# describes his machine rather than this script)
+if [ -n "$LISTENERS" ]; then
+  ok ports "loopback listeners when this started: $LISTENERS"
+else
+  ok ports "nothing was listening on loopback when this started, which is normal with the app closed"
 fi
 ok session "type=${XDG_SESSION_TYPE:-unknown} wayland=${WAYLAND_DISPLAY:-none} display=${DISPLAY:-none} dbus=$([ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && echo set || echo unset) runtime_dir=${XDG_RUNTIME_DIR:-unset}"
 ok disk "home filesystem free: $(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {printf "%d MB", $4/1024}')"
@@ -173,3 +224,4 @@ else
     index=$((index + 1))
   done
 fi
+exit 0
