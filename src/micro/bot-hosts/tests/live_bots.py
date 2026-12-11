@@ -164,6 +164,30 @@ class TelegramHandler(BaseHTTPRequestHandler):
         elif method == "editMessageText":
             TelegramHandler.state.edits.append(str(body.get("text") or ""))
             payload = {"ok": True, "result": True}
+        elif method == "getChatMemberCount":
+            payload = {"ok": True, "result": 3}
+        elif method == "getChatAdministrators":
+            payload = {
+                "ok": True,
+                "result": [
+                    {
+                        "status": "creator",
+                        "user": {"id": OWNER_ID, "is_bot": False, "first_name": "Owner", "username": "owner"},
+                    },
+                    {
+                        "status": "administrator",
+                        "user": {"id": 5150, "is_bot": True, "first_name": "Aira", "username": "aira_test_bot"},
+                    },
+                ],
+            }
+        elif method == "getChatMember":
+            payload = {
+                "ok": True,
+                "result": {
+                    "status": "member",
+                    "user": {"id": int(body.get("user_id") or 0), "is_bot": False, "first_name": "Owner", "username": "owner"},
+                },
+            }
         elif method == "getFile":
             payload = {
                 "ok": True,
@@ -357,6 +381,43 @@ def main() -> int:
                 "group history is kept per sender",
                 any(item["id"] == group_chat for item in conversations),
                 str([item["id"] for item in conversations])[:300],
+            )
+
+            def command(update_id: int, message_id: int, text: str, chat_id: int) -> str:
+                """Send a command and return the newest reply text it produced."""
+                seen = len(state.sent_texts())
+                state.push(
+                    {
+                        "update_id": update_id,
+                        "message": {
+                            "message_id": message_id,
+                            "text": text,
+                            "chat": {"id": chat_id, "type": "group" if chat_id == GROUP_CHAT_ID else "private"},
+                            "from": {"id": OWNER_ID, "is_bot": False, "first_name": "Owner"},
+                        },
+                    }
+                )
+                wait_for(lambda: len(state.sent_texts()) > seen)
+                texts = state.sent_texts()
+                return texts[-1] if len(texts) > seen else ""
+
+            admins = command(6, 6, "/admins", GROUP_CHAT_ID)
+            check(
+                "admins lists who runs the group and its size",
+                "Members:" in admins and "@owner" in admins and "creator" in admins,
+                admins[:300],
+            )
+            whois = command(7, 7, "/whois 4242", GROUP_CHAT_ID)
+            check(
+                "whois reports one person's role",
+                "@owner" in whois and "member" in whois,
+                whois[:300],
+            )
+            refused = command(8, 8, "/admins", 7)
+            check(
+                "a group command in a private chat says where it belongs",
+                "group command" in refused,
+                refused[:300],
             )
 
             switched = client.put(
