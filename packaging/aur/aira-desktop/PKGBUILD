@@ -94,9 +94,8 @@ package() {
   fi
 
   # The launcher names Icon=io.github.airadesktop, so install the shell's own
-  # icons under that name. Looking for assets/aira-desktop.png, which this
-  # repository does not have, installed no icon at all and left the launcher
-  # showing a generic one.
+  # icons under that name. They are the files tauri.conf.json lists for the
+  # bundle, so the package has no second copy of an icon to drift from them.
   local size icon
   for size in 32 128 256; do
     case "$size" in
@@ -104,7 +103,10 @@ package() {
       128) icon="src-tauri/icons/128x128.png" ;;
       256) icon="src-tauri/icons/128x128@2x.png" ;;
     esac
-    [[ -f "$icon" ]] || icon="aira/$icon"
+    if [[ ! -f "$icon" ]]; then
+      printf 'aira-desktop: missing %s, which tauri.conf.json lists for the shell\n' "$icon" >&2
+      return 1
+    fi
     install -Dm0644 "$icon" \
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.airadesktop.png"
   done
