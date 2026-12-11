@@ -69,31 +69,7 @@ def _resolve_bridge() -> Path | None:
     ]
     return _first_existing(candidates)
 
-def _resolve_gtk() -> Path | None:
-    candidates: list[Path] = []
-    if env := os.environ.get("AIRA_SHARE_DIR"):
-        candidates += [Path(env) / "gtk" / "run_aira_gtk.py"]
-    if appdir := os.environ.get("APPDIR"):
-        candidates += [Path(appdir) / "usr" / "share" / "aira-desktop" / "gtk" / "run_aira_gtk.py"]
-    candidates += [
-        _HERE.parent / "src" / "gtk" / "run_aira_gtk.py",
-        _HERE.parent.parent / "aira" / "src" / "gtk" / "run_aira_gtk.py",
-        _HERE.parent / "gtk" / "run_aira_gtk.py",
-        Path.cwd() / "aira" / "src" / "gtk" / "run_aira_gtk.py",
-        Path.cwd() / "src" / "gtk" / "run_aira_gtk.py",
-        _HERE.parent.parent / "usr" / "share" / "aira-desktop" / "gtk" / "run_aira_gtk.py",
-    ]
-    candidates += [
-        Path("/usr/share/aira-desktop/gtk/run_aira_gtk.py"),
-        (
-            Path(sys.argv[0]).resolve().parent / "gtk" / "run_aira_gtk.py"
-            if sys.argv[0]
-            else Path("/usr/share/aira-desktop/gtk/run_aira_gtk.py")
-        ),
-    ]
-    return _first_existing(candidates)
-
-def _resolve_micro_dirs(bridge_path: Path | None, gtk_path: Path | None) -> list[Path]:
+def _resolve_micro_dirs(bridge_path: Path | None) -> list[Path]:
     dirs: list[Path] = []
     # source: aira/src/micro
     micro_roots = [
@@ -112,10 +88,10 @@ def _resolve_micro_dirs(bridge_path: Path | None, gtk_path: Path | None) -> list
     for p in [Path("/usr/share/aira-desktop/micro"), packaged_micro]:
         if p and p.is_dir():
             dirs.append(p)
-    # also try relative to bridge/gtk share
-    for cand in [bridge_path, gtk_path]:
+    # also try relative to the bridge's share directory
+    for cand in [bridge_path]:
         if cand:
-            share = cand.parent.parent if cand.parent.name in {"bridge","backend","gtk"} else cand.parent
+            share = cand.parent.parent if cand.parent.name in {"bridge", "backend"} else cand.parent
             micro = share / "micro"
             if micro.is_dir() and micro not in dirs:
                 dirs.append(micro)
@@ -150,31 +126,18 @@ def _resolve_sandbox() -> list[Path]:
     return candidates
 
 _BRIDGE_FILE = _resolve_bridge()
-_GTK_FILE = _resolve_gtk()
 
 if _BRIDGE_FILE:
     BRIDGE_DIR = _BRIDGE_FILE.parent
 else:
     BRIDGE_DIR = Path(os.environ.get("AIRA_SHARE_DIR", "/usr/share/aira-desktop")) / "bridge"
-if _GTK_FILE:
-    GTK_DIR = _GTK_FILE.parent
-else:
-    GTK_DIR = Path(os.environ.get("AIRA_SHARE_DIR", "/usr/share/aira-desktop")) / "gtk"
-
-_MICRO_DIRS = _resolve_micro_dirs(_BRIDGE_FILE, _GTK_FILE)
+_MICRO_DIRS = _resolve_micro_dirs(_BRIDGE_FILE)
 _SANDBOX_DIRS = _resolve_sandbox()
 
 def build_python_path() -> str:
     entries: list[str] = []
     if BRIDGE_DIR.is_dir():
         entries.append(str(BRIDGE_DIR))
-    if GTK_DIR.is_dir():
-        entries.append(str(GTK_DIR))
-        # also parent of gtk (aira_gtk package parent)
-        if (GTK_DIR / "aira_gtk").is_dir():
-            # GTK_DIR itself contains aira_gtk and run_aira_gtk imports aira_gtk,
-            # so GTK_DIR belongs on the path as-is.
-            pass
     for d in _SANDBOX_DIRS:
         if str(d) not in entries:
             entries.append(str(d))
@@ -337,89 +300,12 @@ def start_backend(env: dict[str, str]) -> subprocess.Popen:
     raise SystemExit("aira: the local bridge did not become healthy")
 
 
-def _gtk_runtime_available() -> tuple[bool, str]:
-    """Check the optional GTK runtime without importing it into the launcher."""
-    if not _GTK_FILE or not _GTK_FILE.is_file():
-        return False, "GTK frontend files are not installed"
-    probe = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=8,
-        check=False,
-    )
-    if probe.returncode:
-        detail = (probe.stderr or probe.stdout).strip().splitlines()
-        return False, detail[-1] if detail else "GTK Python bindings are unavailable"
-    return True, "GTK 4 and libadwaita are available"
-
-
-def _wait_for_backend(env: dict[str, str], *, debug: bool = False) -> int:
-    """Run the bridge without requiring any graphical toolkit."""
-    if health_ready():
-        raise SystemExit("aira: backend is already responding; refusing to start a duplicate instance")
-    backend = start_backend(env)
-    print(f"aira: backend ready at http://127.0.0.1:{PORT}", file=sys.stderr)
-
-    def shutdown(signum=None, frame=None):
-        _stop_process(backend)
-        raise SystemExit(0)
-
-    signal.signal(signal.SIGINT, shutdown)
-    signal.signal(signal.SIGTERM, shutdown)
-    try:
-        return backend.wait()
-    finally:
-        _stop_process(backend)
-
-
-def _wait_for_existing_backend() -> int:
-    """Keep the launcher attached to an already-running backend in headless mode."""
-    print(f"aira: backend already running at http://127.0.0.1:{PORT}; press Ctrl-C to detach", file=sys.stderr)
-
-    def detach(signum=None, frame=None):
-        raise SystemExit(0)
-
-    signal.signal(signal.SIGINT, detach)
-    signal.signal(signal.SIGTERM, detach)
-    while health_ready():
-        time.sleep(0.5)
-    return 0
-
-
-def _build_runtime_env(debug: bool = False) -> dict[str, str]:
-    env = dict(os.environ)
-    env["AIRA_PORT"] = str(PORT)
-    env["AIRA_DATA_DIR"] = str(DATA_ROOT)
-    env["PYTHONPATH"] = build_python_path()
-    if debug:
-        env["AIRA_DEBUG"] = "1"
-    return env
-
-
 def _require_bridge() -> None:
     if _BRIDGE_FILE and _BRIDGE_FILE.is_file():
         return
     raise SystemExit(
         "aira: backend files not found. Install the Aira backend or run this launcher from the source tree."
     )
-
-
-def _launch_gtk(env: dict[str, str], forward: list[str]) -> int:
-    available, reason = _gtk_runtime_available()
-    if not available:
-        raise SystemExit(f"aira: GTK frontend is optional but unavailable ({reason}). Use `aira backend` to run the service.")
-    assert _GTK_FILE is not None
-    process = subprocess.Popen([sys.executable, str(_GTK_FILE), *forward], env=env, start_new_session=True)
-    try:
-        return process.wait()
-    finally:
-        _stop_process(process)
-
 
 
 def _launch_web(env: dict[str, str], *, open_browser: bool = True) -> int:
@@ -430,7 +316,7 @@ def _launch_web(env: dict[str, str], *, open_browser: bool = True) -> int:
     if not npm:
         raise SystemExit("aira: npm was not found; install Node.js/npm before running `aira --web`.")
     if not (web_root / "node_modules").is_dir():
-        raise SystemExit("aira: Web UI dependencies are missing; run `uv run aira.py init` (or `uv run aira.py init --skip-gtk-runtime --skip-wheels --skip-appimagetool`) first.")
+        raise SystemExit("aira: Web UI dependencies are missing; run `uv run aira.py init` (or `uv run aira.py init --skip-wheels`) first.")
     if health_ready():
         backend = None
     else:
@@ -538,49 +424,10 @@ def _initialize_repository(args: argparse.Namespace) -> int:
         except subprocess.CalledProcessError as error:
             raise SystemExit(f"aira init: wheelhouse preparation failed with exit status {error.returncode}") from error
 
-    if not args.skip_gtk_runtime:
-        # Meson is a Python package, not necessarily a system executable. Keep
-        # the GTK build toolchain inside Aira's uv-managed environment and put
-        # its bin directory first so the runtime script cannot pick up an old
-        # host Meson installation.
-        build_python = root / ".venv" / "bin" / "python"
-        if not build_python.is_file():
-            _run_build_step(
-                "Create the GTK build-tools environment with uv",
-                [uv, "venv", "--python", sys.executable, str(root / ".venv")],
-            )
-        _run_build_step(
-            "Install Meson into the uv environment",
-            [uv, "pip", "install", "--python", str(build_python), "meson>=1.5,<2"],
-        )
-        gtk_env = os.environ.copy()
-        gtk_env["PATH"] = str(root / ".venv" / "bin") + os.pathsep + gtk_env.get("PATH", "")
-        gtk_env["PYTHON"] = str(build_python)
-        gtk_env["UV"] = uv
-        _run_build_step(
-            "Build the pinned GTK runtime",
-            ["bash", str(root / "packaging" / "build-gtk-runtime.sh")],
-            cwd=root,
-            env=gtk_env,
-        )
-
-    if not args.skip_appimagetool:
-        tool = root / "build" / "deps" / "appimagetool-x86_64.AppImage"
-        if not tool.is_file():
-            tool.parent.mkdir(parents=True, exist_ok=True)
-            _run_build_step("Download AppImage packaging dependency", [
-                "curl", "--fail", "--location", "--retry", "3",
-                "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage",
-                "-o", str(tool),
-            ], cwd=root)
-            tool.chmod(0o755)
-        else:
-            print(f"\n==> AppImage dependency already prepared: {tool}")
-
     print("\nAira development environment is prepared.")
     print("Run tests with: uv run --no-sync python -m pytest")
     print("Run the Web UI with: uv run --no-sync python aira.py --web")
-    print("Build the AppImage with: uv run --no-sync python aira.py build-appimage --version " + (args.version or "$(cat VERSION)"))
+    print("Build the desktop bundles with the Desktop shell workflow (.github/workflows/desktop-shell.yml)")
     return 0
 
 
@@ -588,7 +435,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="aira",
         description="Aira — local-first agentic workbench",
-        epilog="Commands: run (default), web, backend, gtk, init, build-appimage, status, logs, doctor, version, paths. GTK is optional; web runs the React/Vite development UI.",
+        epilog="Commands: run (default), web, backend, init, status, logs, doctor, version, paths. run and web both open the React/Vite UI in a browser; the native window is the desktop app in src-tauri.",
     )
     # Read the version the package and VERSION file already agree on. A
     # hardcoded string here drifts: it said 0.1 while the package was 0.2.0.
@@ -597,13 +444,12 @@ def main() -> int:
         action="version",
         version="Aira Desktop " + (_VERSION_FILE.read_text(encoding="utf-8").strip() if _VERSION_FILE.is_file() else "unknown"),
     )
-    parser.add_argument("--init", action="store_true", help="prepare the repository for development, testing, and AppImage builds")
+    parser.add_argument("--init", action="store_true", help="prepare the repository for development: venv, web dependencies, wheelhouse")
     parser.add_argument("--web", action="store_true", help="start the backend and React Web UI (alias for the web command)")
     sub = parser.add_subparsers(dest="command")
 
     run_parser = sub.add_parser("run", help="start the backend and open the web UI")
     run_parser.add_argument("--debug", action="store_true", help="enable redacted diagnostics")
-    run_parser.add_argument("--demo", action="store_true", help="run the GTK frontend in in-memory demo mode")
     run_parser.add_argument("--reset", action="store_true", help="clear local app data before starting (app must be closed)")
 
     backend_parser = sub.add_parser("backend", help="run the local API backend without a graphical frontend")
@@ -621,8 +467,6 @@ def main() -> int:
     init_parser.add_argument("--skip-dev", action="store_true", help="do not create .venv or install requirements-dev.txt")
     init_parser.add_argument("--skip-web", action="store_true", help="do not install locked web/ dependencies with npm ci")
     init_parser.add_argument("--skip-wheels", action="store_true", help="do not build the offline runtime wheelhouse")
-    init_parser.add_argument("--skip-gtk-runtime", action="store_true", help="do not build the pinned GTK runtime")
-    init_parser.add_argument("--skip-appimagetool", action="store_true", help="do not download appimagetool")
 
     sub.add_parser("build-appimage", help="removed: the bundles are built by the desktop workflow")
 
@@ -697,7 +541,6 @@ def main() -> int:
             "launcher": str(_HERE),
             "version_file": str(_VERSION_FILE),
             "backend": str(_BRIDGE_FILE) if _BRIDGE_FILE else None,
-            "gtk_frontend": str(_GTK_FILE) if _GTK_FILE else None,
             "data_directory": str(DATA_ROOT),
             "backend_log": str(BACKEND_LOG),
             "sandbox_python_paths": [str(path) for path in _SANDBOX_DIRS],
@@ -707,11 +550,9 @@ def main() -> int:
         return 0
 
     if command == "doctor":
-        gtk_ok, gtk_reason = _gtk_runtime_available()
         checks = {
             "python": {"version": sys.version.split()[0], "executable": sys.executable},
             "backend_files": {"ok": bool(_BRIDGE_FILE and _BRIDGE_FILE.is_file()), "path": str(_BRIDGE_FILE) if _BRIDGE_FILE else None},
-            "gtk_optional": {"ok": gtk_ok, "reason": gtk_reason},
             "data_directory": {"path": str(DATA_ROOT), "exists": DATA_ROOT.is_dir()},
             "backend": {"ok": health_ready(), "url": f"http://127.0.0.1:{PORT}"},
             "sandbox": _sandbox_report(),
@@ -721,7 +562,6 @@ def main() -> int:
         else:
             print(f"Python: {checks['python']['version']} ({sys.executable})")
             print(f"Backend files: {'found' if checks['backend_files']['ok'] else 'missing'}")
-            print(f"GTK frontend: {'available' if gtk_ok else 'optional / unavailable'} ({gtk_reason})")
             print(f"Data directory: {DATA_ROOT}")
             print(f"Backend: {'responding' if checks['backend']['ok'] else 'not running'}")
             sandbox = checks["sandbox"]
@@ -748,7 +588,7 @@ def main() -> int:
 
     # Serialize launcher-owned backend starts. O_NOFOLLOW and strict metadata
     # checks prevent a pre-created symlink or permissive lock file being trusted.
-    if command in {"run", "backend", "gtk"} and not health_ready():
+    if command in {"run", "backend"} and not health_ready():
         _ensure_private_data_root()
         lock_path = DATA_ROOT / "launcher.lock"
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -777,40 +617,16 @@ def main() -> int:
         _require_bridge()
         _ensure_private_data_root()
         return _launch_web(env, open_browser=not args.no_open)
-    if command == "gtk":
-        if demo:
-            env["AIRA_DEMO"] = "1"
-            return _launch_gtk(env, ["--demo", *( ["--debug"] if debug else [])])
-        _require_bridge()
-        _ensure_private_data_root()
-        backend = None
-        if not health_ready():
-            backend = start_backend(env)
-        try:
-            return _launch_gtk(env, ["--debug"] if debug else [])
-        finally:
-            _stop_process(backend)
-
-    # `run`: retain the traditional desktop behavior, but a missing GTK stack
-    # degrades to a usable backend-only process rather than aborting startup.
+    # `run` is the historical default: start the bridge and open the UI in a
+    # browser. The native window is the Tauri shell in src-tauri, which owns its
+    # own bridge process, so this launcher never starts a second one for it.
     if demo:
-        return _launch_gtk(env, ["--demo", *( ["--debug"] if debug else [])])
+        env["AIRA_DEMO"] = "1"
     _require_bridge()
     _ensure_private_data_root()
-    gtk_ok, gtk_reason = _gtk_runtime_available()
     if health_ready():
-        if not gtk_ok:
-            return _wait_for_existing_backend()
-        return _launch_gtk(env, ["--debug"] if debug else [])
-    if not gtk_ok:
-        print(f"aira: GTK unavailable ({gtk_reason}); starting backend-only mode", file=sys.stderr)
-        return _wait_for_backend(env, debug=debug)
-    backend = start_backend(env)
-    try:
-        return _launch_gtk(env, ["--debug"] if debug else [])
-    finally:
-        _stop_process(backend)
-
+        return _wait_for_existing_backend()
+    return _launch_web(env, open_browser=True)
 
 if __name__ == "__main__":
     raise SystemExit(main())
