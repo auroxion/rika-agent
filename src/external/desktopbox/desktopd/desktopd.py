@@ -711,7 +711,13 @@ def main() -> int:
     os.makedirs(directory, exist_ok=True)
     _claim_socket_path(args.socket)
     server = ThreadedUnixServer(args.socket, handler)
-    os.chmod(args.socket, 0o660)
+    # The host side connects as a different uid than the desktop runs as, and a
+    # unix socket needs write permission to connect: 0660 locked the host out
+    # with "Permission denied" while the desktop sat there listening. The
+    # directory is already sticky-writable for the same reason, so the channel
+    # is only as private as that directory, and this says so rather than
+    # pretending the socket mode is a boundary.
+    os.chmod(args.socket, 0o666)
     _check_socket_owner(args.socket)
     print(f"[desktopd] listening on {args.socket} display={args.display}", flush=True)
     try:
