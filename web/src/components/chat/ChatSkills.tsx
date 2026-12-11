@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { useChatSkills } from '../../lib/bridge/chatSkills'
+import { useSkillsSwitch } from '../../lib/bridge/skillsSwitch'
 import { useUi } from '../../lib/store/ui'
 import { Icon } from '../common/Icon'
 
@@ -14,6 +15,7 @@ import { Icon } from '../common/Icon'
  */
 export function ChatSkills({ chatId }: { chatId: string }) {
   const config = useMemo(() => bridgeConfig(), [])
+  const { enabled: skillsOn } = useSkillsSwitch()
   const load = useChatSkills((s) => s.load)
   const activate = useChatSkills((s) => s.activate)
   const deactivate = useChatSkills((s) => s.deactivate)
@@ -48,6 +50,20 @@ export function ChatSkills({ chatId }: { chatId: string }) {
   }, [chatId, saveDraft, toast])
 
   if (!config) return null
+
+  // The switch is the runtime's, so a chat that lists active skills while the model
+  // is handed none would be the same lie the settings hint used to tell.
+  if (!skillsOn) {
+    return (
+      <>
+        <h3 className="inspector-sub">Skills in this chat</h3>
+        <p className="muted desc">
+          Skills are switched off in settings, so none of them reach this chat. Turn them on in Settings, Skills, to
+          activate one here.
+        </p>
+      </>
+    )
+  }
 
   const active = skills.filter((skill) => skill.active).length
 

@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
-import { useSettings } from '../../lib/store/settings'
+import { useSkillsSwitch } from '../../lib/bridge/skillsSwitch'
 import { useSkills } from '../../lib/store/skills'
 import { reportError } from '../../lib/store/ui'
 import { Group, Panel, Row, Switch } from './controls'
 
 /**
- * The skills the runtime offers, and one local switch: turning the @ menu off
- * only hides what this app can pick, so the hint says exactly that.
+ * The skills the runtime offers, and the switch that decides whether any of them
+ * reach the model. The switch is the runtime's own setting, so the hint describes
+ * what actually happens rather than which menu this app hides.
  */
 interface SkillCapability {
   id: string
@@ -61,21 +62,24 @@ function SkillCapabilities() {
 }
 
 export function SkillsSection() {
-  const enabled = useSettings((s) => s.skills.enabled)
-  const patch = useSettings((s) => s.patch)
+  const { enabled, saving, error: switchError, setEnabled } = useSkillsSwitch()
   const skills = useSkills((s) => s.skills)
   const load = useSkills((s) => s.load)
   const toggle = useSkills((s) => s.toggle)
   useEffect(() => { void load() }, [load])
   return (
-    <Panel title="Skills" intro="Skills are saved instructions you call with @ in the message box.">
+    <Panel
+      title="Skills"
+      intro="Skills are saved instructions the assistant can follow. Call one with @, or ask it to save the workflow you just did."
+    >
       <Group>
         <Row
           title="Allow skills"
-          hint="Hides the @ menu in this app. The runtime applies a skill only when a message carries one, so this switch decides what you can pick here, not what the runtime accepts."
+          hint="Off means no skill reaches the assistant: no skill list in the prompt, no skill tools, and @ offers nothing. On is how it works now."
         >
-          <Switch label="Allow skills" checked={enabled} onChange={(v) => patch('skills', { enabled: v })} />
+          <Switch label="Allow skills" checked={enabled} disabled={saving} onChange={(v) => void setEnabled(v)} />
         </Row>
+        {switchError && <p className="field-error">{switchError}</p>}
       </Group>
       <Group title="Installed" action={<Link to="/skills" className="btn btn-sm">Manage skills</Link>}>
         <ul className="plainlist">

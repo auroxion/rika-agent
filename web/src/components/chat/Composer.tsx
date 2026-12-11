@@ -3,7 +3,7 @@ import { LIMITS, TEXT_EXTENSIONS } from '../../config'
 import type { Attachment, Mode, Skill } from '../../lib/api/types'
 import { formatBytes } from '../../lib/format'
 import { useCoarsePointer } from '../../lib/hooks/useMedia'
-import { useSettings } from '../../lib/store/settings'
+import { useSkillsSwitch } from '../../lib/bridge/skillsSwitch'
 import { useSkills } from '../../lib/store/skills'
 import { useChatSkills } from '../../lib/bridge/chatSkills'
 import { bridgeConfig } from '../../lib/bridge/config'
@@ -99,13 +99,16 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`
   }, [text])
 
-  const skillsOn = useSettings((s) => s.skills.enabled)
+  const { enabled: skillsOn } = useSkillsSwitch()
   // With a bridge, a chat's own active skills are the truth; the library is what
   // the Skills page edits, not what this conversation can reach.
   const chatSkills = useChatSkills((s) => s.skills)
   const chatId = useThread((s) => s.chatId)
   const chatSkillOwner = useChatSkills((s) => s.chatId)
   const enabled = useMemo(() => {
+    // The switch comes first: with skills off, a chat's own active list must not put
+    // a name back in the @ menu that the runtime would no longer honour.
+    if (!skillsOn) return []
     if (chatSkillOwner && chatSkillOwner === chatId && chatSkills.length > 0) {
       return chatSkills
         .filter((skill) => skill.active)
@@ -114,7 +117,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
           trigger: skill.id, source: 'custom' as const, enabled: true, format: 'default' as const,
         }))
     }
-    return skillsOn ? skills.filter((s) => s.enabled) : []
+    return skills.filter((s) => s.enabled)
   }, [chatId, chatSkillOwner, chatSkills, skills, skillsOn])
   interface Completion {
     key: string
@@ -357,7 +360,16 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
         className="composer-input"
         rows={1}
         value={text}
-        placeholder={placeholder ?? (mode === 'fast' ? 'Ask anything. Type / for commands, @ to use a skill.' : 'Describe the task. Type / for commands, @ to use a skill.')}
+        placeholder={
+          placeholder ??
+          (skillsOn
+            ? mode === 'fast'
+              ? 'Ask anything. Type / for commands, @ to use a skill.'
+              : 'Describe the task. Type / for commands, @ to use a skill.'
+            : mode === 'fast'
+              ? 'Ask anything. Type / for commands.'
+              : 'Describe the task. Type / for commands.')
+        }
         disabled={disabled}
         onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}

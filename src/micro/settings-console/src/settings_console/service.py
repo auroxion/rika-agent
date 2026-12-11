@@ -37,6 +37,21 @@ _SANDBOX_IMAGE_REFERENCE = re.compile(
     r"(?:@sha256:[a-f0-9]{64})?$"
 )
 _DEFINITIONS = (
+    # The skills switch. The bridge reads it on every turn, so saving it changes the
+    # next message rather than the next start: off means no skill catalog, no skill
+    # tool and no inlined skill reaches the model.
+    SettingDefinition(
+        "skills.enabled",
+        SettingsSection.MCP_SKILLS,
+        True,
+        "immediate",
+        kind="bool",
+        label="Allow skills",
+        description=(
+            "Lets the assistant use saved skills: the ones a chat activated, the ones it may read, "
+            "and the ones it may save from the conversation. Off leaves plain chat."
+        ),
+    ),
     # This is a bridge lifecycle marker. GTK deliberately hides it from users.
     SettingDefinition(
         "general.setup_complete",
@@ -910,6 +925,8 @@ class SettingsConsole:
             raise AiraError(ErrorCode.VALIDATION, "Retry preferences require boolean values.", "settings", False)
         if key == "titles.enabled" and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "Automatic titles require a boolean value.", "settings", False)
+        if key == "skills.enabled" and not isinstance(value, bool):
+            raise AiraError(ErrorCode.VALIDATION, "The skills switch requires a boolean value.", "settings", False)
         if key == "titles.prompt" and (
             not isinstance(value, str) or "{conversation}" not in value or len(value) > 8_000
         ):

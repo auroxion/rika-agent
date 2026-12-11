@@ -163,6 +163,52 @@ def main() -> int:
             restored = json.dumps(bridge_process._ProviderHandler.requests)
             check("re-enabling brings the inlined skill back", BODY_MARKER in restored, restored[-400:])
 
+            # The switch is the wider promise. Off means no skill of any kind reaches
+            # the model: no catalog section, no skill tools, and no inlined body, not
+            # a row this app greys out while the runtime keeps handing skills over.
+            status, payload = bridge.put("/api/settings", {"values": {"skills.enabled": False}})
+            check("the skills switch can be turned off", status == 200, f"{status} {str(payload)[:200]}")
+            bridge_process._ProviderHandler.requests.clear()
+            _turn(bridge, chat_id, "with skills switched off")
+            off_prompt = _system_prompt(bridge)
+            check(
+                "switching skills off removes the catalog section from the prompt",
+                "Local skills you can read on demand" not in off_prompt,
+                off_prompt[-600:],
+            )
+            off_request = json.dumps(bridge_process._ProviderHandler.requests)
+            check(
+                "switching skills off withholds an activated skill's body",
+                BODY_MARKER not in off_request,
+                off_request[-400:],
+            )
+            listed = _tool_output(bridge, chat_id, "skill_list", {})
+            check("skill_list cannot offer a skill while skills are switched off", TRIGGER not in listed, listed[:300])
+            _tool_output(
+                bridge,
+                chat_id,
+                "skill_save",
+                {
+                    "trigger": "aaa-off-save",
+                    "name": "Off Save",
+                    "description": "Must not be written while the switch is off.",
+                    "prompt": "This must never be saved while the switch is off.",
+                },
+            )
+            status, payload = bridge.get("/api/skills")
+            library = {item.get("id") for item in (payload or {}).get("skills", [])} if isinstance(payload, dict) else set()
+            check(
+                "skill_save cannot write a skill while skills are switched off",
+                "aaa-off-save" not in library,
+                str(sorted(item for item in library if isinstance(item, str)))[:300],
+            )
+            status, payload = bridge.put("/api/settings", {"values": {"skills.enabled": True}})
+            check("the skills switch can be turned back on", status == 200, f"{status} {str(payload)[:200]}")
+            bridge_process._ProviderHandler.requests.clear()
+            _turn(bridge, chat_id, "skills back on")
+            on_prompt = _system_prompt(bridge)
+            check("the catalog comes back when skills are switched on", TRIGGER in on_prompt, on_prompt[-600:])
+
             # Deleting it removes it everywhere too, and leaves the real config
             # directory as it was found: this suite writes into the user's own
             # skills folder, so it must clean up after itself.
