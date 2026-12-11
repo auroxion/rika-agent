@@ -119,7 +119,12 @@ class TelegramState:
         self.condition = threading.Condition()
         self.calls: list[tuple[str, dict]] = []
         self.sent: list[str] = []
+        #: Ids Telegram returned for each sendMessage, so a suite can prove an
+        #: edit landed on the message that was sent rather than on a new one.
+        self.sent_ids: list[int] = []
         self.edits: list[str] = []
+        #: The message each editMessageText targeted, in order.
+        self.edit_targets: list[int] = []
         self._message_id = 500
 
     def push(self, update: dict) -> None:
@@ -160,9 +165,14 @@ class TelegramHandler(BaseHTTPRequestHandler):
         elif method == "sendMessage":
             TelegramHandler.state.sent.append(str(body.get("text") or ""))
             TelegramHandler.state._message_id += 1
+            TelegramHandler.state.sent_ids.append(TelegramHandler.state._message_id)
             payload = {"ok": True, "result": {"message_id": TelegramHandler.state._message_id}}
         elif method == "editMessageText":
             TelegramHandler.state.edits.append(str(body.get("text") or ""))
+            try:
+                TelegramHandler.state.edit_targets.append(int(body.get("message_id") or 0))
+            except (TypeError, ValueError):
+                TelegramHandler.state.edit_targets.append(0)
             payload = {"ok": True, "result": True}
         elif method == "getChatMemberCount":
             payload = {"ok": True, "result": 3}
@@ -328,6 +338,16 @@ def main() -> int:
             check("the turn was answered through the provider", wait_for(lambda: bool(state.answers())), str(state.edits[-2:]))
             check("thinking message sent", any("is thinking" in text for text in state.sent), str(state.sent)[:300])
             check("stranger ignored", len(state.sent_texts()) == 1, str(state.calls)[:200])
+            # rika edits one bubble instead of posting a second message, so the
+            # edits have to land on the message that was sent, and there must be
+            # exactly one send in this private chat.
+            check(
+                "the answer edits the thinking message in place",
+                bool(state.edit_targets)
+                and bool(state.sent_ids)
+                and set(state.edit_targets) == {state.sent_ids[0]},
+                f"sent_ids={state.sent_ids} edit_targets={state.edit_targets}",
+            )
 
             conversation = client.get("/api/conversations", headers=headers).json()["conversations"]
             check(
