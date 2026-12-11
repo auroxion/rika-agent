@@ -67,7 +67,12 @@ fn minimize(window: tauri::Window) {
 
 #[tauri::command]
 fn toggle_maximize(window: tauri::Window) {
-    let _ = window.toggle_maximize();
+    // `Window` has maximize/unmaximize rather than a toggle of its own.
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
 }
 
 #[tauri::command]
@@ -107,8 +112,10 @@ fn start_bridge(app: &AppHandle) -> Result<(String, String), String> {
         // Replacing the old process drops it, which kills it.
         *guard = Some(process);
     }
-    if let Ok(mut slot) = shell.bridge_error.lock() {
-        *slot = None;
+    {
+        if let Ok(mut slot) = shell.bridge_error.lock() {
+            *slot = None;
+        }
     }
     shell.generation.fetch_add(1, Ordering::SeqCst);
     Ok(pair)
@@ -206,8 +213,11 @@ fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
         height: size.height,
         maximized,
     };
-    if let Ok(mut guard) = shell.geometry.lock() {
-        *guard = Some(geometry);
+    {
+        // Scoped so the guard is released before `shell` goes out of scope.
+        if let Ok(mut guard) = shell.geometry.lock() {
+            *guard = Some(geometry);
+        }
     }
 }
 
@@ -222,8 +232,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .resizable(true)
         .maximizable(true)
         .minimizable(true)
-        .decorations(false)
-        .drag_and_drop(true);
+        .decorations(false);
 
     if let Some(geometry) = saved {
         builder = builder.position(geometry.x as f64, geometry.y as f64);
@@ -358,10 +367,9 @@ pub fn run() {
         if let RunEvent::ExitRequested { .. } = event {
             let shell = handle.state::<Shell>();
             shell.quitting.store(true, Ordering::SeqCst);
-            if let Ok(guard) = shell.geometry.lock() {
-                if let Some(geometry) = *guard {
-                    let _ = window_state::save(&data_dir(handle), geometry);
-                }
+            let geometry = shell.geometry.lock().ok().and_then(|guard| *guard);
+            if let Some(geometry) = geometry {
+                let _ = window_state::save(&data_dir(handle), geometry);
             }
             if let Ok(mut guard) = shell.bridge.lock() {
                 if let Some(process) = guard.as_mut() {
