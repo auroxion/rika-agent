@@ -64,6 +64,7 @@ check("the GUI handler does not mask a failed command", "|| echo" not in code)
 for call, tool in (("client.click(", "gui_click"), ("client.type_text(", "gui_type"),
                    ("client.scroll(", "gui_scroll"), ("client.key(", "gui_key"),
                    ("client.drag(", "gui_drag"), ("client.focus(", "gui_focus"),
+                   ("client.launch(", "gui_launch"),
                    ("client.windows(", "gui_observe")):
     check(f"{tool} drives the desktop channel", call in gui)
 check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
@@ -73,7 +74,8 @@ check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
 # the handler and nowhere a caller could see.
 for tool, param in (("gui_click", '"clicks"'), ("gui_scroll", '"x"'), ("gui_scroll", '"y"'),
                     ("gui_drag", '"x1"'), ("gui_drag", '"y2"'), ("gui_drag", '"duration_ms"'),
-                    ("clipboard", '"target"'), ("clipboard", '"direction"')):
+                    ("clipboard", '"target"'), ("clipboard", '"direction"'),
+                    ("gui_launch", '"argv"')):
     spec = spec_of(source, tool)
     check(f"{tool} offers {param} in its schema", param in spec)
 
@@ -106,10 +108,13 @@ for client_method, agent_method in (("click", "click"), ("type_text", "type_text
                                     ("focus", "focus")):
     check(f"the control agent implements {agent_method}", f"def {agent_method}(" in desktopd)
     check(f"the channel client exposes {client_method}", f"def {client_method}(" in client)
-check("the control agent dispatches drag", 'method == "drag"' in desktopd)
+# `launch` has no method of its own on the agent: it starts the process straight
+# from the dispatch table, so that is what proves the far end exists.
+for method in ("drag", "focus", "launch"):
+    check(f"the control agent dispatches {method}", f'method == "{method}"' in desktopd)
 
 for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_focus",
-             "gui_observe", "browser", "clipboard"):
+             "gui_launch", "gui_observe", "browser", "clipboard"):
     entry = re.search(rf'\n        "{tool}": (handler_\w+),', source)
     check(f"{tool} is registered", bool(entry), entry.group(1) if entry else "not registered")
 

@@ -7511,6 +7511,28 @@ _AGENT_TOOLS = (
         },
     ),
     ToolSpec(
+        name="gui_launch",
+        description=(
+            "Open an application, a file or a URL on the sandbox desktop. The program starts in "
+            "the desktop's own session, so a window appears on the display the agent can see; a "
+            "shell command starts without that display and leaves nothing to look at. Examples: "
+            "['chromium', 'https://example.com'], ['xdg-open', '/home/agent/report.pdf'], "
+            "['xfce4-terminal']. Follow it with gui_observe to see the window."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "argv": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Program and arguments, as a list. Not a shell string.",
+                },
+                "cwd": {"type": "string", "description": "Directory to start it in."},
+            },
+            "required": ["argv"],
+        },
+    ),
+    ToolSpec(
         name="gui_focus",
         description=(
             "Give one window on the sandbox desktop the focus, by a substring of its name, so "
@@ -7737,6 +7759,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_key", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_drag", timeout_seconds=20, category="gui", mutates=True),
         AgentToolMetadata("gui_focus", timeout_seconds=15, category="gui"),
+        AgentToolMetadata("gui_launch", timeout_seconds=20, category="gui", mutates=True),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
         AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
         AgentToolMetadata("clipboard", timeout_seconds=20, category="gui", mutates=True),
@@ -9090,6 +9113,14 @@ def _agent_tool_executor(
                     client.scroll(x, y, steps if dx > 0 else -steps, horizontal=True)
                     moved.append(f"{abs(dx)} right" if dx > 0 else f"{abs(dx)} left")
                 out = "scrolled " + " and ".join(moved)
+            elif name == "gui_launch":
+                argv = args.get("argv")
+                if (not isinstance(argv, list) or not argv or len(argv) > 32
+                        or not all(isinstance(part, str) and part for part in argv)):
+                    return "gui_launch needs argv: a non-empty list of up to 32 strings"
+                launched = client.launch([str(part) for part in argv],
+                                         cwd=(str(args["cwd"]) if args.get("cwd") else None))
+                out = f"launched {argv[0]} (pid {launched.get('pid')})"
             elif name == "gui_focus":
                 window = str(args.get("window") or "").strip()
                 focused = client.focus(window)
@@ -9200,6 +9231,7 @@ def _agent_tool_executor(
         "gui_key": handler_gui_input,
         "gui_drag": handler_gui_input,
         "gui_focus": handler_gui_input,
+        "gui_launch": handler_gui_input,
         "gui_observe": handler_gui_input,
         "browser": handler_browser,
         "clipboard": handler_clipboard,

@@ -165,8 +165,8 @@ see: handshake, one text frame out, frames in until the reply with our id arrive
 between an agent that reads a page and one that guesses from a screenshot.
 
 What the agent can do with it: `shell`, `read_file` / `write_file` / `list_dir`, `screenshot`,
-`gui_observe`, `gui_focus`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard`
-and `browser`.
+`gui_observe`, `gui_focus`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`,
+`gui_launch`, `clipboard` and `browser`.
 The clipboard has two ends, and they are not the same clipboard. The sandbox's lives inside
 the container, so a copy made there is not a copy the person can paste into their own editor, and a
 copy they make on their desktop never reached the sandbox. The `clipboard` tool therefore takes a
@@ -191,7 +191,9 @@ returning a bare size. The user keeps the live view in the GUI tab either way.
 window with its size and position, so a click is aimed at something rather than guessed from a
 picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`
 takes dx and dy and scrolls horizontally with X buttons 6 and 7; it used to accept dx and throw it
-away, which read as a successful scroll that never happened. `gui_drag` presses at one point, moves
+away, which read as a successful scroll that never happened. `gui_launch` starts a program in the desktop's own session, so its window appears on the display
+the agent can look at; the `shell` tool runs without that display and would leave nothing to see.
+`gui_drag` presses at one point, moves
 with the button held and releases at another, interpolated rather than teleported so a canvas or a
 drag-and-drop target sees a motion; it releases in a `finally`, because a button left down turns
 every later pointer move into a selection nobody asked for. Without it the agent could click and
