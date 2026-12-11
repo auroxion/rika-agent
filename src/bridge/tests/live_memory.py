@@ -247,6 +247,12 @@ def main() -> int:
 
             frames = agent_run(bridge, chat_id, "/agent remember how I brew tea", on_block=on_block)
             kinds = [str(frame.get("type")) for frame in frames]
+            # The reason a run failed is in the error frame, not in its type.
+            errors = [
+                frame for frame in frames if str(frame.get("type") or "") in {"error", "guard"}
+            ]
+            if errors:
+                print("RUN DIAGNOSTICS:", json.dumps(errors)[:1200])
             tool_calls = [frame for frame in frames if frame.get("type") == "tool_call"]
             check(
                 "the agent loop ran the memory tool the model asked for",

@@ -210,7 +210,17 @@ class Bridge:
                 "display_name": "Fake OpenAI",
                 "kind": "openai",
                 "credential_reference": "env://AIRA_FAKE_PROVIDER_KEY",
-                "models": [{"model_id": MODEL, "capabilities": ["chat"], "context_window": 8192}],
+                "models": [
+                    {
+                        "model_id": MODEL,
+                        # "tools" too: the agent loop asks for a model that can
+                        # call tools, and without it every agentic run fails with
+                        # "no enabled provider model supports the requested
+                        # capabilities" before the tool is ever reached.
+                        "capabilities": ["chat", "tools"],
+                        "context_window": 8192,
+                    }
+                ],
                 "priority": 1,
                 "enabled": True,
                 "configuration": {"base_url": self.provider_base},
@@ -325,7 +335,7 @@ def boot(
                     "--port",
                     str(port),
                     "--log-level",
-                    "warning",
+                    os.environ.get("AIRA_LIVE_UVICORN_LEVEL", "info"),
                 ],
                 cwd=str(BRIDGE_DIR),
                 env=environment,

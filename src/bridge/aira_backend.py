@@ -226,6 +226,39 @@ def _debug_enabled() -> bool:
     return os.environ.get("AIRA_DEBUG", "").strip().casefold() in {"1", "true", "yes"}
 
 
+_LOGGING_CONFIGURED = False
+
+
+def configure_logging() -> None:
+    """Give the app logger somewhere to write, however the bridge was started.
+
+    The __main__ path configures logging itself, but a bridge started by uvicorn
+    (``uvicorn aira_backend:app``, which is how the desktop sidecar and every
+    harness starts it) had no handler at all: error records fell through to the
+    interpreter's last-resort handler and a failed chat turn left no trace in any
+    log. Idempotent, and it leaves a host's own configuration alone.
+
+    ``AIRA_LOG_LEVEL`` sets the level; it defaults to DEBUG when ``AIRA_DEBUG`` is
+    on and INFO otherwise.
+    """
+    global _LOGGING_CONFIGURED
+    if _LOGGING_CONFIGURED:
+        return
+    requested = os.environ.get("AIRA_LOG_LEVEL", "").strip().upper()
+    level = getattr(logging, requested, logging.DEBUG if _debug_enabled() else logging.INFO)
+    root = logging.getLogger()
+    if root.handlers:
+        # Something already configured logging (uvicorn, a test runner, a host
+        # application): only make sure our records reach it at the right level.
+        _LOG.setLevel(level)
+    else:
+        logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    _LOGGING_CONFIGURED = True
+
+
+configure_logging()
+
+
 def _debug(event: str, **fields: Any) -> None:
     """Emit structured, redacted process diagnostics only when explicitly requested."""
     if _debug_enabled():
@@ -10239,9 +10272,6 @@ def _terminate_with_parent_on_linux() -> None:
 
 if __name__ == "__main__":
     _terminate_with_parent_on_linux()
-    logging.basicConfig(
-        level=logging.DEBUG if _debug_enabled() else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging()
     _debug("bridge_starting", port=PORT, data_dir=runtime.data_dir)
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="debug" if _debug_enabled() else "info")
