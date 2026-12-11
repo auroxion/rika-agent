@@ -27,7 +27,8 @@ ROOT = Path("/tmp/aira-machines")
 engine = DockerEngine(SOCKET, timeout=180.0)
 manager = ContainerMachineManager(ROOT, engine=engine)
 spec = MachineSpec(name="aira-restore-proof", machine_id="restoreproof", image=IMAGE,
-                   work_dir=ROOT / "restoreproof", network=NetworkMode.HOST, start_url="about:blank")
+                   work_dir=ROOT / "restoreproof", network=NetworkMode.HOST, start_url="about:blank",
+                       allow_unverified_image=True)
 record = manager.start(spec)
 machine = record.machine
 try:

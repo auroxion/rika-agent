@@ -92,7 +92,8 @@ for stale in manager.engine.list_containers(label=f"aira.machine_id={NAME}"):
     manager.engine.remove(stale["Id"], force=True)
 
 spec = MachineSpec(name=NAME, machine_id=NAME, image=IMAGE, memory_mb=1024, cpus=1,
-                   network=NetworkMode.BRIDGE)
+                   network=NetworkMode.BRIDGE,
+                       allow_unverified_image=True)
 machine = manager.start(spec).machine
 try:
     ready = wait_ready(machine)

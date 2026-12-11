@@ -12,12 +12,19 @@ from typing import Any, Iterator
 from .engine import DockerEngine, EngineError
 
 _LOG = logging.getLogger("aira.desktopbox")
+
+# What an image built from this repo declares in its labels.
+SANDBOX_IMAGE_API = "1"
 from .machine import ContainerMachine, MachineStateError, create_kwargs
 from .models import CommandResult, GuestFileInfo, MachineSpec, MachineState, NetworkMode
 
 
 class BootTimeoutError(RuntimeError):
     """The sandbox did not answer in time."""
+
+
+class StaleImageError(RuntimeError):
+    """The image is not one this code built, so nothing about it is guaranteed."""
 
 
 @dataclass
@@ -91,12 +98,14 @@ class ContainerMachineManager:
         image = _resolve_image(spec)
         if not self.engine.image_present(image):
             self.engine.pull(image)
+        labels = self._check_image(image, spec)
 
         # A leftover container with this name would collide on create.
         for container in self.engine.list_containers(label=f"aira.machine_id={machine_id}"):
             self.engine.remove(container["Id"], force=True)
 
         container_id, machine = self._start_with_network(spec, image)
+        machine.image_labels = labels
         self._machines[machine_id] = machine
         self._specs[machine_id] = spec
         try:
@@ -106,6 +115,33 @@ class ContainerMachineManager:
             self._machines.pop(machine_id, None)
             raise
         return ManagedMachineRecord(machine_id, spec, container_id, machine)
+
+    def _check_image(self, image: str, spec: MachineSpec) -> dict[str, str]:
+        """Refuse an image this code did not build, unless the spec says otherwise.
+
+        A container that answers the control channel is not proof of a sandbox:
+        the development stand-in answers ping, serves screenshots of the empty
+        root and has no window manager at all. The image says what it is in a
+        label; anything else is not this sandbox.
+        """
+        try:
+            config = self.engine.image_config(image)
+        except EngineError as error:
+            raise StaleImageError(f"cannot read the image's labels for {image}: {error}") from error
+        labels = dict(config.get("Labels") or {})
+        api = labels.get("aira.sandbox.api")
+        if api == SANDBOX_IMAGE_API:
+            return labels
+        if spec.allow_unverified_image:
+            _LOG.warning("sandbox image %s is not built from this repo's Containerfile "
+                         "(aira.sandbox.api=%r, wanted %r); starting because the spec allows it",
+                         image, api, SANDBOX_IMAGE_API)
+            return labels
+        raise StaleImageError(
+            f"{image} is not a sandbox image built from this repo: "
+            f"aira.sandbox.api is {api!r}, this code needs {SANDBOX_IMAGE_API!r}. "
+            f"Build it with: podman build -t {image} src/external/desktopbox"
+        )
 
     def _start_with_network(self, spec: MachineSpec, image: str) -> tuple[str, ContainerMachine]:
         """Start the sandbox, stepping down the network modes if the engine refuses.

@@ -112,6 +112,11 @@ class MachineSpec:
     description: str = ""
     shm_size_mb: int = 1024
     start_url: str = "about:blank"
+    # An image not built from this repo's Containerfile is not this sandbox, and
+    # nothing about it is guaranteed: the stand-in one used in development has no
+    # window manager, so it serves a blank desktop that answers ping. Starting on
+    # one is a deliberate, visible act.
+    allow_unverified_image: bool = False
     env: Mapping[str, str] = field(default_factory=dict)
     # accepted from the VM-era call site, deliberately unused
     disk_image: Any = None

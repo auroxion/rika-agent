@@ -32,7 +32,8 @@ ROOT = Path("/tmp/aira-machines")
 engine = DockerEngine(SOCKET, timeout=120.0)
 manager = ContainerMachineManager(ROOT, engine=engine)
 spec = MachineSpec(name="aira-pause-probe", machine_id="pauseprobe", image=IMAGE,
-                   work_dir=ROOT / "pauseprobe", network=NetworkMode.HOST)
+                   work_dir=ROOT / "pauseprobe", network=NetworkMode.HOST,
+                       allow_unverified_image=True)
 record = manager.start(spec)
 machine = record.machine
 failures: list[str] = []

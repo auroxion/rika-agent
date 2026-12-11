@@ -115,6 +115,9 @@ class ContainerMachine:
         self.limits: dict[str, Any] | None = None
         # Which network the sandbox actually runs on, and what that costs.
         self.network_report: dict[str, Any] | None = None
+        # The labels the image was built with. Empty means the image did not say
+        # what it is, which only happens when the spec accepted an unverified one.
+        self.image_labels: dict[str, str] = {}
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -243,6 +246,8 @@ class ContainerMachine:
             "started_at": state.get("StartedAt"),
             "image": info.get("Config", {}).get("Image"),
             "socket": str(self.spec.socket_path),
+            "image_labels": dict(self.image_labels),
+            "image_verified": self.image_labels.get("aira.sandbox.api") == "1",
         }
 
     # -- control channel ------------------------------------------------

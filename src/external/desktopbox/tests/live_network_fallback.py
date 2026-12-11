@@ -57,7 +57,8 @@ def internet(machine) -> str:
 
 def spec_for(name: str) -> MachineSpec:
     return MachineSpec(name=name, machine_id=name, image=IMAGE, memory_mb=1024, cpus=1,
-                       network=NetworkMode.BRIDGE)
+                       network=NetworkMode.BRIDGE,
+                       allow_unverified_image=True)
 
 
 # A previous run may have left containers behind; the engine refuses duplicate

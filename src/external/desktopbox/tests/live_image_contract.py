@@ -110,7 +110,8 @@ def manager_with(engine) -> ContainerMachineManager:
 
 # The manager's start() waits for readiness, which needs a live desktop, so the
 # unit check drives the create/start helper directly.
-spec = MachineSpec(name="img-contract", image="aira/desktop:0.5")
+spec = MachineSpec(name="img-contract", image="aira/desktop:0.5",
+                       allow_unverified_image=True)
 
 engine = FakeEngine("agent")
 manager = manager_with(engine)

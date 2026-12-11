@@ -40,6 +40,11 @@ RUN chmod 0755 /opt/aira/entrypoint.sh /opt/aira/desktopd.py
 USER agent
 WORKDIR /home/agent
 
+# What this image is. The bridge refuses an image without this label, because a
+# lookalike with no window manager serves a blank desktop that answers ping.
+LABEL aira.sandbox.api="1" \
+      aira.sandbox.desktop="xvfb+openbox+chromium+desktopd"
+
 # Chromium's DevTools endpoint. Browsing work uses this; the X display is only
 # for apps that have no other interface.
 EXPOSE 9222

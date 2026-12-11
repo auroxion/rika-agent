@@ -37,6 +37,7 @@ spec = MachineSpec(
     work_dir=ROOT / "snapprobe",
     network=NetworkMode.HOST,
     start_url="about:blank",
+    allow_unverified_image=True,
 )
 
 record = manager.start(spec)

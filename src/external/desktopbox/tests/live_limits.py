@@ -54,6 +54,7 @@ spec = MachineSpec(
     memory_mb=MEMORY_MB,
     cpus=CPUS,
     network=NetworkMode.HOST,
+    allow_unverified_image=True,
 )
 record = manager.start(spec)
 machine = record.machine

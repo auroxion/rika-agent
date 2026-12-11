@@ -48,6 +48,7 @@ spec = MachineSpec(
     shm_size_mb=1024,
     start_url="about:blank",
     labels={"aira.chat_ref": "live-probe"},
+    allow_unverified_image=True,
 )
 
 started = time.time()
