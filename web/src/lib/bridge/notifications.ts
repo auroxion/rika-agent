@@ -1,3 +1,4 @@
+import { isDesktopShell } from '../desktop'
 import { bridgeConfig } from './config'
 import { bridgeFetch } from './rest'
 
@@ -51,16 +52,41 @@ const BODY: Record<WorkEvent, (title: string) => string> = {
   failure: (title) => `A reply failed${title ? ` in ${title}` : ''}.`,
 }
 
+/**
+ * The shell's own notification channel. A packaged window has no browser chrome
+ * and no notification permission prompt behind it, so the OS notification comes
+ * from the shell rather than from `new Notification`.
+ *
+ * Returns whether the shell handled it: true means the page must not fall back.
+ */
+async function notifyFromShell(body: string): Promise<boolean> {
+  if (!isDesktopShell()) return false
+  try {
+    const plugin = await import('@tauri-apps/plugin-notification')
+    let granted = await plugin.isPermissionGranted()
+    if (!granted) granted = (await plugin.requestPermission()) === 'granted'
+    // Asked and refused: stay quiet rather than reaching for an API this window does not have.
+    if (!granted) return true
+    plugin.sendNotification({ title: 'Aira', body })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function notifyWorkEvent(event: WorkEvent, title: string): Promise<void> {
-  if (typeof window === 'undefined' || typeof Notification === 'undefined') return
+  if (typeof window === 'undefined') return
   // Only when the window is in the background; a visible chat already shows the reply.
   if (document.visibilityState === 'visible' && document.hasFocus()) return
   const values = await loadPreferences()
   if (!allowed(event, values)) return
+  const body = BODY[event](title)
+  if (await notifyFromShell(body)) return
+  if (typeof Notification === 'undefined') return
   let permission = Notification.permission
   if (permission === 'default') permission = await Notification.requestPermission()
   if (permission !== 'granted') return
-  const notification = new Notification('Aira', { body: BODY[event](title), tag: `aira-${event}` })
+  const notification = new Notification('Aira', { body, tag: `aira-${event}` })
   notification.onclick = () => {
     window.focus()
     notification.close()

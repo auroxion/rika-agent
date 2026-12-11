@@ -20,6 +20,12 @@ pub struct BridgeProcess {
 }
 
 impl BridgeProcess {
+    /// Whether the bridge process is still running. `try_wait` reaps a child
+    /// that exited, so this is also how the crash watcher notices the death.
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub fn shutdown(&mut self) {
         // SIGKILL rather than SIGTERM: a wedged event loop must not outlive the
         // window that owns it.
@@ -166,6 +172,27 @@ mod tests {
         assert!(port > 0);
         // The listener is closed, so the same port can be bound again.
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_exited_is_not_alive() {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a shell");
+        let mut process = BridgeProcess {
+            child,
+            base_url: String::new(),
+            token: String::new(),
+            data_dir: PathBuf::new(),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!process.is_alive());
     }
 
     #[test]

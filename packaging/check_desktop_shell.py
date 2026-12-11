@@ -76,7 +76,7 @@ def main() -> int:
     for path in web_sources:
         invoked |= set(re.findall(r"invoke(?:<[^>]*>)?\(\s*'([a-z_]+)'", path.read_text()))
     registered = set(re.findall(r"^\s{12}([a-z_]+),?$", main_rs, flags=re.MULTILINE))
-    commands = set(re.findall(r"#\[tauri::command\]\s*\nfn\s+([a-z_]+)", main_rs))
+    commands = set(re.findall(r"#\[tauri::command\]\s*\n(?:async\s+)?fn\s+([a-z_]+)", main_rs))
     unknown = sorted(invoked - commands)
     check(
         "every command the web invokes is registered by the shell",
@@ -106,6 +106,48 @@ def main() -> int:
     check("the shell waits for the bridge's health route", "/health" in bridge_rs)
     check("the shell reads the bridge's own token file", "bridge.token" in bridge_rs)
     check("the bridge child is killed with the app", "child.kill()" in bridge_rs)
+
+    # The runtime is a process, so it can die: the shell has to notice and the
+    # window has to say so rather than serving dead requests.
+    check("the shell watches the bridge for a crash", "watch_bridge" in main_rs and "aira:bridge-down" in main_rs)
+    check(
+        "the window is told why the runtime is gone",
+        "bridge_error" in main_rs and "bridge_status" in main_rs,
+    )
+    check("the runtime can be started again from the window", "restart_bridge" in main_rs)
+    desktop_ts = (ROOT / "web" / "src" / "lib" / "desktop.ts").read_text()
+    check(
+        "the page asks the shell for the live endpoint",
+        "bridge_endpoint" in (ROOT / "web" / "src" / "main.tsx").read_text() and "setDesktopEndpoint" in desktop_ts,
+    )
+    status_tsx = (ROOT / "web" / "src" / "components" / "shell" / "BridgeStatus.tsx").read_text()
+    check(
+        "the window offers a restart when the runtime stops",
+        "aira:bridge-down" in status_tsx and "restart_bridge" in status_tsx,
+    )
+
+    # A packaged window has no browser chrome behind it, so the OS notification
+    # has to come from the shell.
+    notifications = (ROOT / "web" / "src" / "lib" / "bridge" / "notifications.ts").read_text()
+    check(
+        "a finished run notifies through the shell, not the browser API",
+        "@tauri-apps/plugin-notification" in notifications
+        and "notifyFromShell" in notifications
+        and "notification:default" in (TAURI / "capabilities" / "default.json").read_text(),
+    )
+    check(
+        "the notification body stays redacted",
+        "finished a reply" in notifications and "in ${title}" in notifications,
+    )
+
+    workflow = ROOT / ".github" / "workflows" / "desktop-shell.yml"
+    workflow_text = workflow.read_text() if workflow.is_file() else ""
+    check(
+        "CI compiles and tests the crate on a runner with the Tauri libraries",
+        "cargo check" in workflow_text and "cargo test" in workflow_text and "libwebkit2gtk-4.1-dev" in workflow_text,
+        str(workflow.relative_to(ROOT)),
+    )
+    check("CI uploads the built bundle", "upload-artifact" in workflow_text)
 
     print()
     if failures:

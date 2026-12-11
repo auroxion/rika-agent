@@ -309,3 +309,34 @@
 }
 .titlebar-btn:hover { background: var(--hl-strong); color: var(--ink); }
 .titlebar-close:hover { background: var(--danger); color: var(--paper); }
+
+/* The runtime process died: say so over the top of the window, under the bar. */
+.bridge-down {
+  position: fixed;
+  top: var(--titlebar-h);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  box-shadow: 0 1px 0 rgb(18 18 20 / 0.06);
+}
+.bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink); }
+.bridge-down-text strong { font-weight: 600; }
+.bridge-down-btn {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bridge-down-btn:hover:not(:disabled) { background: var(--surface); }
+.bridge-down-btn:disabled { opacity: 0.6; cursor: default; }

@@ -9,10 +9,10 @@ mod bridge;
 mod tray;
 mod window_state;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{
-    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use window_state::Geometry;
 
@@ -22,6 +22,36 @@ struct Shell {
     /// Set by the tray's Quit and by the OS asking the app to exit; without it a
     /// close request only hides the window.
     quitting: AtomicBool,
+    /// Bumped every time a bridge is started, so the crash watcher can report a
+    /// death once per process rather than on every tick.
+    generation: AtomicU64,
+    /// Why the runtime is not there, when the shell knows: the window says this
+    /// rather than only that something is wrong.
+    bridge_error: Mutex<Option<String>>,
+    /// Identifies this run of the app, so the page can tell an endpoint it saved
+    /// during this session (a restarted runtime) from one left by the last run.
+    launch: String,
+}
+
+/// The endpoint is put into the page before any of its scripts run, so the app
+/// never renders against a runtime it cannot reach. A runtime restarted during
+/// the session gets a new port and token, and the page saves the new pair under
+/// the same launch id, which is how a reload picks it up rather than the pair
+/// this window was created with.
+fn endpoint_script(base_url: &str, token: &str, launch: &str) -> String {
+    format!(
+        r#"(function () {{
+  var injected = {{ baseUrl: {base_url}, token: {token}, launch: {launch} }};
+  var stored = null;
+  try {{ stored = JSON.parse(localStorage.getItem('aira.bridge.endpoint') || 'null') }} catch (error) {{}}
+  if (stored && stored.baseUrl && stored.launch === injected.launch) {{ injected = stored }}
+  window.__AIRA_BRIDGE__ = injected;
+  try {{ localStorage.setItem('aira.bridge.endpoint', JSON.stringify(injected)) }} catch (error) {{}}
+}})();"#,
+        base_url = serde_json::to_string(base_url).unwrap_or_else(|_| "\"\"".into()),
+        token = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into()),
+        launch = serde_json::to_string(launch).unwrap_or_else(|_| "\"\"".into()),
+    )
 }
 
 fn data_dir(app: &AppHandle) -> std::path::PathBuf {
@@ -50,6 +80,75 @@ fn is_maximized(window: tauri::Window) -> bool {
 #[tauri::command]
 fn hide_window(window: tauri::Window) {
     let _ = window.hide();
+}
+
+/// Whether the runtime behind the window is up. The web asks this on load and
+/// when it is told the bridge went down.
+#[tauri::command]
+fn bridge_status(shell: State<'_, Shell>) -> serde_json::Value {
+    let running = shell
+        .bridge
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.as_mut().map(|process| process.is_alive()))
+        .unwrap_or(false);
+    let error = shell.bridge_error.lock().ok().and_then(|slot| slot.clone());
+    serde_json::json!({ "running": running, "error": error })
+}
+
+fn start_bridge(app: &AppHandle) -> Result<(String, String), String> {
+    let directory = data_dir(app);
+    let resources = app.path().resource_dir().ok();
+    let process = bridge::start(resources.as_deref(), &directory.join("bridge-data"))?;
+    let pair = (process.base_url.clone(), process.token.clone());
+    let shell = app.state::<Shell>();
+    {
+        let mut guard = shell.bridge.lock().map_err(|_| "the bridge slot is poisoned".to_string())?;
+        // Replacing the old process drops it, which kills it.
+        *guard = Some(process);
+    }
+    if let Ok(mut slot) = shell.bridge_error.lock() {
+        *slot = None;
+    }
+    shell.generation.fetch_add(1, Ordering::SeqCst);
+    Ok(pair)
+}
+
+/// Start the runtime again after a crash and hand the web the new endpoint. The
+/// port and token can both change, so the page has to be reloaded with the pair
+/// the shell returns rather than guessing.
+#[tauri::command]
+async fn restart_bridge(app: AppHandle) -> Result<(String, String), String> {
+    tauri::async_runtime::spawn_blocking(move || start_bridge(&app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Watch the bridge for the whole life of the app. A dead runtime is a window
+/// with nothing behind it, so the web is told once per process and offered a
+/// restart instead of quietly failing every request.
+fn watch_bridge(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut reported: Option<u64> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let shell = app.state::<Shell>();
+            if shell.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let generation = shell.generation.load(Ordering::SeqCst);
+            let alive = shell
+                .bridge
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.as_mut().map(|process| process.is_alive()))
+                .unwrap_or(false);
+            if !alive && reported != Some(generation) {
+                reported = Some(generation);
+                let _ = app.emit("aira:bridge-down", serde_json::json!({ "generation": generation }));
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -137,16 +236,35 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     // the first render already has a live runtime rather than flashing the demo.
     if let Ok(guard) = shell.bridge.lock() {
         if let Some(process) = guard.as_ref() {
-            let script = format!(
-                "window.__AIRA_BRIDGE__ = {{ baseUrl: {}, token: {} }};",
-                serde_json::to_string(&process.base_url).unwrap_or_else(|_| "\"\"".into()),
-                serde_json::to_string(&process.token).unwrap_or_else(|_| "\"\"".into()),
-            );
-            builder = builder.initialization_script(&script);
+            builder = builder.initialization_script(endpoint_script(
+                &process.base_url,
+                &process.token,
+                &shell.launch,
+            ));
         }
     }
 
     let window = builder.build()?;
+
+    // A window remembered on a display that is no longer attached would open
+    // off-screen, which looks like the app failing to start.
+    if let Some(geometry) = saved {
+        if let Ok(monitors) = window.available_monitors() {
+            let rects: Vec<(i32, i32, u32, u32)> = monitors
+                .iter()
+                .map(|monitor| {
+                    let position = monitor.position();
+                    let size = monitor.size();
+                    (position.x, position.y, size.width, size.height)
+                })
+                .collect();
+            let placed = window_state::clamp_to_monitors(geometry, &rects);
+            if placed.x != geometry.x || placed.y != geometry.y {
+                let _ = window.set_position(tauri::PhysicalPosition::new(placed.x, placed.y));
+            }
+        }
+    }
+
     let handle = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
@@ -181,17 +299,30 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_notification::init())
         .manage(Shell {
             bridge: Mutex::new(None),
             geometry: Mutex::new(None),
             quitting: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            bridge_error: Mutex::new(None),
+            launch: format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis())
+                    .unwrap_or(0)
+            ),
         })
         .invoke_handler(tauri::generate_handler![
             minimize,
             toggle_maximize,
             is_maximized,
             hide_window,
-            bridge_endpoint
+            bridge_endpoint,
+            bridge_status,
+            restart_bridge
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -200,11 +331,24 @@ pub fn run() {
             let process = bridge::start(resources.as_deref(), &directory.join("bridge-data"));
             {
                 let shell = handle.state::<Shell>();
-                let mut guard = shell.bridge.lock().expect("bridge slot");
-                *guard = process.ok();
+                match process {
+                    Ok(started) => {
+                        *shell.bridge.lock().expect("bridge slot") = Some(started);
+                        shell.generation.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(error) => {
+                        // Not fatal: the window still opens and offers a restart,
+                        // which is better than a blank window that never appears.
+                        eprintln!("[aira] the bridge did not start: {error}");
+                        if let Ok(mut slot) = shell.bridge_error.lock() {
+                            *slot = Some(error);
+                        }
+                    }
+                }
             }
             build_window(&handle)?;
             tray::build(&handle)?;
+            watch_bridge(handle.clone());
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { isDesktopShell } from '../../lib/desktop'
 
 /**
  * The window's own bar. It renders only inside the desktop shell: in a browser
@@ -10,10 +11,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
  * window drag; a double click there maximizes and restores, the way a titlebar
  * does everywhere else.
  */
-export function isDesktopShell(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-}
-
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false)
 
