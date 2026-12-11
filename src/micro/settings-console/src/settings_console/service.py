@@ -1,6 +1,7 @@
 """Validated non-secret settings persistence for the desktop console."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from desktop_store import DesktopStore
@@ -24,6 +25,17 @@ _TRANSCRIBE_PROMPT_DEFAULT = (
 )
 SETTING_KINDS = frozenset({"bool", "enum", "int", "float", "text", "multiline_text", "url"})
 _MEGABYTE = 1024 * 1024
+
+#: The container image reference the bridge accepts for a sandbox: name, optional
+#: registry and namespace, optional ``:tag`` or ``@sha256:digest``. It is declared
+#: here as well as in the bridge because the save path has to refuse a reference
+#: the runtime would reject, instead of storing it and failing the next start.
+_SANDBOX_IMAGE_REFERENCE = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?/)?"
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*"
+    r"(?::[A-Za-z0-9._-]{1,128})?"
+    r"(?:@sha256:[a-f0-9]{64})?$"
+)
 _DEFINITIONS = (
     # This is a bridge lifecycle marker. GTK deliberately hides it from users.
     SettingDefinition(
@@ -663,6 +675,20 @@ _DEFINITIONS = (
         " separated from other sandboxes.",
         choices=(("none", "No internet"), ("host", "Share the host network")),
     ),
+    # The bridge reads this when it starts a chat's sandbox, and the web Sandbox
+    # panel writes it. It was read and written but never declared, so the panel's
+    # save came back "Unknown settings cannot be saved" and the field never showed
+    # the configured reference.
+    SettingDefinition(
+        "computer.sandbox_image",
+        SettingsSection.COMPUTER_TERMINAL,
+        "",
+        "next_machine",
+        kind="text",
+        label="Container image",
+        description="The image a new sandbox starts from, such as aira/desktop:latest."
+        " Leave empty to use the image the runtime ships with.",
+    ),
     SettingDefinition(
         "computer.preview_refresh_ms",
         SettingsSection.COMPUTER_TERMINAL,
@@ -1070,6 +1096,17 @@ class SettingsConsole:
             raise AiraError(ErrorCode.VALIDATION, "VM internet access must be a boolean.", "settings", False)
         if key == "computer.sandbox_network_fallback" and value not in {"none", "host"}:
             raise AiraError(ErrorCode.VALIDATION, "Sandbox network fallback must be none or host.", "settings", False)
+        if key == "computer.sandbox_image":
+            if not isinstance(value, str):
+                raise AiraError(ErrorCode.VALIDATION, "The sandbox image must be a text reference.", "settings", False)
+            reference = value.strip()
+            if reference and not _SANDBOX_IMAGE_REFERENCE.fullmatch(reference):
+                raise AiraError(
+                    ErrorCode.VALIDATION,
+                    f"{reference!r} is not a container image reference. Use name[:tag] or name@sha256:digest.",
+                    "settings",
+                    False,
+                )
         if key == "computer.preview_refresh_ms" and (not isinstance(value, int) or isinstance(value, bool) or not 100 <= value <= 5_000):
             raise AiraError(ErrorCode.VALIDATION, "VM preview refresh must be between 100 and 5000 milliseconds.", "settings", False)
         if key == "artifacts.max_file_bytes" and value is not None and (not isinstance(value, int) or isinstance(value, bool) or not 1_024 <= value <= 256 * 1024 * 1024):

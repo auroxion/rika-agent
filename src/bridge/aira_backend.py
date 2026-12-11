@@ -1297,28 +1297,9 @@ class DesktopRuntime:
 
     @staticmethod
     def _resolve_credential(reference: str) -> str:
-        if reference.startswith("env://"):
-            value = os.environ.get(reference.removeprefix("env://"))
-            if value:
-                return value
-        if reference.startswith("keyring://"):
-            remainder = reference.removeprefix("keyring://")
-            service, separator, key_name = remainder.partition("/")
-            if service == _KEYRING_SERVICE and separator and _KEY_NAME_PATTERN.fullmatch(key_name):
-                try:
-                    result = subprocess.run(
-                        ["secret-tool", "lookup", "service", service, "key_name", key_name],
-                        text=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        env=_host_keyring_environment(),
-                        timeout=10,
-                        check=False,
-                    )
-                except (OSError, subprocess.TimeoutExpired):
-                    result = None
-                if result and result.returncode == 0 and result.stdout.strip():
-                    return result.stdout.rstrip("\\n")
+        value = _stored_credential(reference, timeout=10.0)
+        if value:
+            return value
         raise AiraError(ErrorCode.AUTHENTICATION, "The configured provider credential is unavailable.", "provider", False)
 
     def _restore_provider_clients(self) -> None:
@@ -1677,40 +1658,38 @@ class DesktopRuntime:
         return self.chat(chat_id)
 
 
-def _scheduled_task_payload(record: Any) -> dict[str, Any]:
-    """Project one scheduled-task record for REST responses (durable fields only)."""
-    return {
-        "task_id": str(record.task_id),
-        "name": str(record.name),
-        "interval_seconds": int(record.interval_seconds),
-        "state": str(record.state),
-        "next_run_at": record.next_run_at.isoformat()
-        if hasattr(record.next_run_at, "isoformat")
-        else str(record.next_run_at),
-        "chat_id": str((record.payload or {}).get("chat_id") or ""),
-        "prompt": str((record.payload or {}).get("prompt") or ""),
-        "created_at": record.created_at.isoformat()
-        if hasattr(record.created_at, "isoformat")
-        else str(record.created_at),
-        "updated_at": record.updated_at.isoformat()
-        if hasattr(record.updated_at, "isoformat")
-        else str(record.updated_at),
-    }
+def _isoformat(value: Any) -> str:
+    """Render a stored or scheduler timestamp the same way from either side."""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 
-def _scheduled_task_payload_record(task: Any) -> dict[str, Any]:
-    """Project one scheduler ScheduledTask object for REST responses."""
-    return {
+def _scheduled_task_payload(task: Any, record: Any = None) -> dict[str, Any]:
+    """Project one scheduled task for REST responses.
+
+    Two objects describe the same task: the durable store record that the list
+    route reads, and the scheduler's ``ScheduledTask`` that create, pause and
+    enable return. They used to have a projection each, and the two drifted: the
+    list answered with ``created_at``/``updated_at`` and the others did not, so a
+    panel that reads a timestamp from a create response showed nothing. One
+    projection keeps the shape the panel reads the same on every route.
+
+    ``record`` supplies the durable fields the scheduler's object does not carry
+    (its timestamps), so a mutation route can answer in the list's shape.
+    """
+    payload = getattr(task, "payload", None) or {}
+    source = record if record is not None else task
+    fields = {
         "task_id": str(task.task_id),
         "name": str(task.name),
         "interval_seconds": int(task.interval_seconds),
-        "state": str(task.state.value if hasattr(task.state, "value") else task.state),
-        "next_run_at": task.next_run_at.isoformat()
-        if hasattr(task.next_run_at, "isoformat")
-        else str(task.next_run_at),
-        "chat_id": str((task.payload or {}).get("chat_id") or ""),
-        "prompt": str((task.payload or {}).get("prompt") or ""),
+        "state": str(task.state),
+        "next_run_at": _isoformat(task.next_run_at),
+        "chat_id": str(payload.get("chat_id") or ""),
+        "prompt": str(payload.get("prompt") or ""),
+        "created_at": _isoformat(getattr(source, "created_at", None)),
+        "updated_at": _isoformat(getattr(source, "updated_at", None)),
     }
+    return fields
 
 
 runtime = DesktopRuntime()
@@ -1918,7 +1897,26 @@ def _provider_payload(profile: ProviderProfile) -> dict[str, Any]:
     }
 
 
-def _keyring_lookup(key_name: str) -> str:
+def _stored_credential(reference: str, *, timeout: float = 3.0) -> str:
+    """The secret a credential reference names, or "" when nothing is stored.
+
+    Every read of a provider credential goes through here: the key the panel
+    stored is the key a request uses. The model-list route used to read the
+    keyring itself, under a different attribute name than the one
+    ``/api/keyring/store`` writes, so it sent every request unauthenticated and
+    reported the provider's 401 as if the provider were at fault.
+    """
+    if reference.startswith("env://"):
+        return os.environ.get(reference.removeprefix("env://"), "")
+    if not reference.startswith("keyring://"):
+        return ""
+    service, separator, key_name = reference.removeprefix("keyring://").partition("/")
+    if service != _KEYRING_SERVICE or not separator or not _KEY_NAME_PATTERN.fullmatch(key_name):
+        return ""
+    return _keyring_lookup(key_name, timeout=timeout)
+
+
+def _keyring_lookup(key_name: str, *, timeout: float = 3.0) -> str:
     """Read one stored secret by key name from the vault or the OS keyring."""
     try:
         if getattr(runtime, "vault", None) is not None:
@@ -1932,7 +1930,7 @@ def _keyring_lookup(key_name: str) -> str:
             out = subprocess.check_output(
                 ["secret-tool", "lookup", "service", _KEYRING_SERVICE, attribute, key_name],
                 text=True,
-                timeout=3,
+                timeout=timeout,
                 env=_host_keyring_environment(),
             )
             if str(out).strip():
@@ -2839,30 +2837,7 @@ async def get_remote_models_api(provider_id: str) -> dict[str, Any]:
         profile = next((p for p in runtime.providers.profiles() if p.provider_id == provider_id), None)
         if profile is None:
             raise HTTPException(404, detail={"code": "not_found", "message": "Provider profile not found."})
-        credential = ""
-        try:
-            if profile.credential_reference.startswith("keyring://"):
-                _, key = profile.credential_reference.split("://", 1)
-                # try vault then keyring
-                try:
-                    credential = runtime.vault.get(key) if hasattr(runtime, "vault") and runtime.vault else ""
-                except Exception:
-                    credential = ""
-                if not credential:
-                    try:
-                        out = await asyncio.to_thread(
-                            subprocess.check_output,
-                            ["secret-tool", "lookup", "service", "aira-desktop", "account", key],
-                            text=True,
-                            timeout=3,
-                        )
-                        credential = str(out).strip()
-                    except Exception as lookup_error:
-                        _LOG.debug("keyring lookup failed for %s: %s", key, lookup_error)
-            elif profile.credential_reference.startswith("env://"):
-                credential = os.environ.get(profile.credential_reference.split("://", 1)[1], "")
-        except Exception:
-            credential = ""
+        credential = await asyncio.to_thread(_stored_credential, profile.credential_reference)
         entry = CATALOG.get(profile.kind)
         base = str(profile.configuration.get("base_url") or (entry.default_base_url if entry else "") or "")
         if not base:
@@ -3350,7 +3325,7 @@ async def create_scheduled_task_api(payload: dict[str, Any]) -> dict[str, Any]:
                 "message": "The scheduled task could not be created.",
             },
         ) from error
-    return {"task": _scheduled_task_payload_record(task)}
+    return {"task": _scheduled_task_payload(task, runtime.store.get_scheduled_task(task_id))}
 
 
 @app.delete("/api/scheduled-tasks/{task_id}")
@@ -3374,9 +3349,11 @@ async def pause_scheduled_task_api(task_id: str) -> dict[str, Any]:
         raise HTTPException(400, detail={"code": "validation", "message": "Task identifier is invalid."})
     try:
         task = runtime.scheduler.pause(task_id)
-    except Exception as error:
+    except AiraError as error:
+        # The scheduler raises AiraError for a task that is not there. Any other
+        # fault is not a missing task, so it must not be reported as one.
         raise HTTPException(404, detail={"code": "not_found", "message": "Scheduled task was not found."}) from error
-    return {"task": _scheduled_task_payload_record(task)}
+    return {"task": _scheduled_task_payload(task, runtime.store.get_scheduled_task(task_id))}
 
 
 @app.post("/api/scheduled-tasks/{task_id}/enable")
@@ -3388,9 +3365,9 @@ async def enable_scheduled_task_api(task_id: str) -> dict[str, Any]:
         raise HTTPException(400, detail={"code": "validation", "message": "Task identifier is invalid."})
     try:
         task = runtime.scheduler.enable(task_id)
-    except Exception as error:
+    except AiraError as error:
         raise HTTPException(404, detail={"code": "not_found", "message": "Scheduled task was not found."}) from error
-    return {"task": _scheduled_task_payload_record(task)}
+    return {"task": _scheduled_task_payload(task, runtime.store.get_scheduled_task(task_id))}
 
 
 _JOB_STATE_LABELS = {

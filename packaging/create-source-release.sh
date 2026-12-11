@@ -34,7 +34,7 @@ copy_clean_tree() {
     --exclude='src/app' \
     --exclude='src/dist' \
     -cf - \
-    .gitignore COPYING README.md aira.py requirements.txt requirements-dev.txt requirements-gtk.txt pyproject.toml backend.toml.example packaging bin src/bridge src/micro src/skills src/external resources VERSION \
+    .gitignore COPYING README.md aira.py check.py conftest.py requirements.txt requirements-dev.txt requirements-gtk.txt pyproject.toml backend.toml.example packaging docs web src-tauri src/bridge src/micro src/skills src/external VERSION \
     | tar -xf - -C "$destination"
 
   find "$destination" -type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name 'node_modules' -o -name '.verify-venv' -o -name '.release-venv' -o -name wheels \) -prune -exec rm -rf {} +
@@ -71,7 +71,7 @@ copy_clean_tree "$SOURCE_REPO"
   git config user.email "piratheon@users.noreply.github.com"
   git remote add origin https://github.com/piratheon/aira-desktop.git
   git add -A
-  git commit -m "Prepare GTK source release" >/dev/null
+  git commit -m "Prepare source release" >/dev/null
 )
 rm -f "$SOURCE_ZIP"
 (cd "$OUTPUT_DIR" && zip -qr "$(basename "$SOURCE_ZIP")" "$(basename "$SOURCE_REPO")" -x '*/.git/*')
