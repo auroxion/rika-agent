@@ -78,6 +78,19 @@ jobs:
         continue-on-error: true
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
+      # The crate's lock file belongs in the repository: without it every build
+      # resolves dependencies fresh, so two builds of one commit can differ. This
+      # job is the only place cargo runs, so it hands the resolved lock back as an
+      # artifact to be committed; once it is in the tree, --locked is enforced.
+      - name: Hand back the resolved Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 14
+
   bundle:
     name: build the desktop bundle
     needs: check
@@ -121,11 +134,15 @@ jobs:
       - name: Build the bundle
         run: cargo tauri build --bundles deb appimage
 
+      # The deb and the AppImage are for people; the bare binary is for packages
+      # that carry their own layout (the Arch package), so they do not compile the
+      # crate a second time.
       - name: Upload the bundle
         uses: actions/upload-artifact@v4
         with:
           name: aira-desktop-linux
           path: |
+            src-tauri/target/release/aira-desktop
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
