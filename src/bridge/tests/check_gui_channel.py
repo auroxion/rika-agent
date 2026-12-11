@@ -29,6 +29,16 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         failures.append(name)
 
 
+def spec_of(source: str, tool: str) -> str:
+    """The ToolSpec block for one tool: what the model is actually offered."""
+    match = re.search(rf'\n    ToolSpec\(\n        name="{tool}",', source)
+    if not match:
+        return ""
+    rest = source[match.end():]
+    following = re.search(r"\n    ToolSpec\(", rest)
+    return rest[: following.start()] if following else rest
+
+
 def body_of(source: str, name: str) -> str:
     """The text of one handler, up to the next method at the same indent."""
     match = re.search(rf"\n    def {name}\(", source)
@@ -53,11 +63,34 @@ check("the GUI handler does not set a display of its own", "DISPLAY=" not in cod
 check("the GUI handler does not mask a failed command", "|| echo" not in code)
 for call, tool in (("client.click(", "gui_click"), ("client.type_text(", "gui_type"),
                    ("client.scroll(", "gui_scroll"), ("client.key(", "gui_key"),
-                   ("client.windows(", "gui_observe")):
+                   ("client.drag(", "gui_drag"), ("client.windows(", "gui_observe")):
     check(f"{tool} drives the desktop channel", call in gui)
 check("the browser tool drives CDP over the channel", "client.cdp(" in browser)
 
-for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_observe", "browser"):
+# A handler can read an argument the tool's schema never declares, and then the
+# model cannot ask for it: double-click and the scroll position both existed in
+# the handler and nowhere a caller could see.
+for tool, param in (("gui_click", '"clicks"'), ("gui_scroll", '"x"'), ("gui_scroll", '"y"'),
+                    ("gui_drag", '"x1"'), ("gui_drag", '"y2"'), ("gui_drag", '"duration_ms"')):
+    spec = spec_of(source, tool)
+    check(f"{tool} offers {param} in its schema", param in spec)
+
+# The other half of the same failure: a tool that calls a channel method the
+# container's own agent does not implement fails only at the far end, on a real
+# desktop, at the moment somebody is trying to use it.
+DESKTOP_PACKAGE = BACKEND.parents[1] / "external" / "desktopbox"
+desktopd = (DESKTOP_PACKAGE / "desktopd" / "desktopd.py").read_text()
+client = (DESKTOP_PACKAGE / "client.py").read_text()
+# The channel client and the control agent do not share method names: a chord is
+# ``key`` on the client and ``press`` on the agent, so both names are checked.
+for client_method, agent_method in (("click", "click"), ("type_text", "type_text"),
+                                    ("scroll", "scroll"), ("key", "press"),
+                                    ("windows", "windows"), ("drag", "drag")):
+    check(f"the control agent implements {agent_method}", f"def {agent_method}(" in desktopd)
+    check(f"the channel client exposes {client_method}", f"def {client_method}(" in client)
+check("the control agent dispatches drag", 'method == "drag"' in desktopd)
+
+for tool in ("gui_click", "gui_type", "gui_scroll", "gui_key", "gui_drag", "gui_observe", "browser"):
     entry = re.search(rf'\n        "{tool}": (handler_\w+),', source)
     check(f"{tool} is registered", bool(entry), entry.group(1) if entry else "not registered")
 

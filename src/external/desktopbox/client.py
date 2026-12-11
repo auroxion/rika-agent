@@ -124,6 +124,12 @@ class DesktopClient:
     def scroll(self, x: int, y: int, amount: int = 3, *, horizontal: bool = False) -> dict[str, Any]:
         return self.call("scroll", {"x": x, "y": y, "amount": amount, "horizontal": horizontal})[0]
 
+    def drag(self, x1: int, y1: int, x2: int, y2: int, *, button: int = 1,
+             steps: int = 12, duration_seconds: float = 0.25) -> dict[str, Any]:
+        return self.call("drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                                  "button": button, "steps": steps,
+                                  "duration_seconds": duration_seconds})[0]
+
     def windows(self) -> list[dict[str, Any]]:
         return self.call("windows")[0].get("windows", [])
 

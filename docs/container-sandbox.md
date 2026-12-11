@@ -165,12 +165,20 @@ see: handshake, one text frame out, frames in until the reply with our id arrive
 between an agent that reads a page and one that guesses from a screenshot.
 
 What the agent can do with it: `shell`, `read_file` / `write_file` / `list_dir`, `screenshot`,
-`gui_observe`, `gui_click`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard` and `browser`.
+`gui_observe`, `gui_click`, `gui_drag`, `gui_type`, `gui_key`, `gui_scroll`, `clipboard` and `browser`.
 `gui_observe` asks the window manager for its client list and returns the display size plus every
 window with its size and position, so a click is aimed at something rather than guessed from a
 picture. `gui_key` presses the keys that are not text (Return, Escape, Tab, ctrl+l). `gui_scroll`
 takes dx and dy and scrolls horizontally with X buttons 6 and 7; it used to accept dx and throw it
-away, which read as a successful scroll that never happened. Typing and chords focus the active
+away, which read as a successful scroll that never happened. `gui_drag` presses at one point, moves
+with the button held and releases at another, interpolated rather than teleported so a canvas or a
+drag-and-drop target sees a motion; it releases in a `finally`, because a button left down turns
+every later pointer move into a selection nobody asked for. Without it the agent could click and
+scroll but not select text, move a window, drag a slider or drop a file on a target. `gui_click`
+takes `clicks` (2 opens a file or selects a word) and `gui_scroll` takes the point to scroll at:
+both were read by the handler and missing from the schema a model sees, so neither could be asked
+for. `check_gui_channel.py` now fails when a handler reads a parameter its schema does not declare,
+and when a tool calls a channel method the container's agent does not implement. Typing and chords focus the active
 window first: XTEST keys follow input focus, and a channel that types with no focus reports success
 and delivers nothing.
 

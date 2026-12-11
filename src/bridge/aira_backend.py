@@ -7478,8 +7478,39 @@ _AGENT_TOOLS = (
                 "x": {"type": "integer", "minimum": 0, "maximum": 3840},
                 "y": {"type": "integer", "minimum": 0, "maximum": 2160},
                 "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "clicks": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "description": "How many times to click: 2 opens a file or selects a word.",
+                },
             },
             "required": ["x", "y"],
+        },
+    ),
+    ToolSpec(
+        name="gui_drag",
+        description=(
+            "Press at one point on the sandbox desktop, move with the button held, and release "
+            "at another: select text, move a window, drag a slider, drop a file on a target. "
+            "gui_click cannot do this because it never holds the button while moving."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "x1": {"type": "integer", "minimum": 0, "maximum": 3840},
+                "y1": {"type": "integer", "minimum": 0, "maximum": 2160},
+                "x2": {"type": "integer", "minimum": 0, "maximum": 3840},
+                "y2": {"type": "integer", "minimum": 0, "maximum": 2160},
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "duration_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "How long the drag takes. A canvas or a drag-and-drop target expects a real motion, not a jump.",
+                },
+            },
+            "required": ["x1", "y1", "x2", "y2"],
         },
     ),
     ToolSpec(
@@ -7499,7 +7530,13 @@ _AGENT_TOOLS = (
         description="Scroll the sandbox desktop. dy scrolls down (positive) or up (negative), dx scrolls right or left, in pixels.",
         parameters={
             "type": "object",
-            "properties": {"dx": {"type": "integer"}, "dy": {"type": "integer"}},
+            "properties": {
+                "dx": {"type": "integer", "description": "Horizontal delta in pixels; positive scrolls right."},
+                "dy": {"type": "integer", "description": "Vertical delta in pixels; positive scrolls down."},
+                "x": {"type": "integer", "minimum": 0, "maximum": 3840,
+                      "description": "Where to put the pointer first. Without it the wheel turns wherever the pointer was left, which may be another window."},
+                "y": {"type": "integer", "minimum": 0, "maximum": 2160},
+            },
             "required": [],
         },
     ),
@@ -7637,6 +7674,7 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("gui_type", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
         AgentToolMetadata("gui_key", timeout_seconds=15, category="gui", mutates=True),
+        AgentToolMetadata("gui_drag", timeout_seconds=20, category="gui", mutates=True),
         AgentToolMetadata("gui_observe", timeout_seconds=15, category="gui"),
         AgentToolMetadata("browser", timeout_seconds=45, category="gui", mutates=True),
         AgentToolMetadata("clipboard", timeout_seconds=20, category="gui", mutates=True),
@@ -8903,6 +8941,20 @@ def _agent_tool_executor(
                     client.scroll(x, y, steps if dx > 0 else -steps, horizontal=True)
                     moved.append(f"{abs(dx)} right" if dx > 0 else f"{abs(dx)} left")
                 out = "scrolled " + " and ".join(moved)
+            elif name == "gui_drag":
+                x1 = int(args.get("x1", 0))
+                y1 = int(args.get("y1", 0))
+                x2 = int(args.get("x2", 0))
+                y2 = int(args.get("y2", 0))
+                for value, limit in ((x1, 3840), (y1, 2160), (x2, 3840), (y2, 2160)):
+                    if not 0 <= value <= limit:
+                        return "gui_drag coordinates out of range"
+                if (x1, y1) == (x2, y2):
+                    return "gui_drag needs two different points"
+                button = {"left": 1, "middle": 2, "right": 3}.get(str(args.get("button") or "left"), 1)
+                duration_ms = max(0, min(5000, int(args.get("duration_ms") or 300)))
+                client.drag(x1, y1, x2, y2, button=button, duration_seconds=duration_ms / 1000.0)
+                out = f"dragged {x1},{y1} to {x2},{y2}"
             elif name == "gui_key":
                 combo = str(args.get("combo") or "").strip()
                 if not combo:
@@ -8934,6 +8986,9 @@ def _agent_tool_executor(
                 out = ""
             shot = vm.capture_screen()
             label = f"{name} {args.get('x')},{args.get('y')}" if name == "gui_click" else name
+            if name == "gui_drag":
+                label = (f"gui_drag {args.get('x1')},{args.get('y1')}"
+                         f" to {args.get('x2')},{args.get('y2')}")
             if block_queue is not None and block_loop is not None:
                 block_loop.call_soon_threadsafe(
                     block_queue.put_nowait,
@@ -8987,6 +9042,7 @@ def _agent_tool_executor(
         "gui_type": handler_gui_input,
         "gui_scroll": handler_gui_input,
         "gui_key": handler_gui_input,
+        "gui_drag": handler_gui_input,
         "gui_observe": handler_gui_input,
         "browser": handler_browser,
         "clipboard": handler_clipboard,

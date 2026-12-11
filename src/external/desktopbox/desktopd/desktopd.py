@@ -239,6 +239,38 @@ class Desktop:
                 d.sync()
                 time.sleep(0.02)
 
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: int = 1,
+             steps: int = 12, duration_seconds: float = 0.25) -> None:
+        """Press at one point, move with the button held, release at another.
+
+        A click and a scroll cannot express a drag, and a drag is how a desktop
+        is asked to do real work: select text, move a window, drag a slider,
+        drop a file on a target. The pointer has to move while the button is
+        held, so the motion is interpolated rather than teleported: an
+        application that samples it (a canvas, a drag-and-drop target) sees
+        nothing at all from one jump.
+        """
+        steps = max(1, min(60, int(steps)))
+        with self._lock:
+            d = self.display
+            xtest.fake_input(d, X.MotionNotify, x=int(x1), y=int(y1))
+            d.sync()
+            xtest.fake_input(d, X.ButtonPress, int(button))
+            d.sync()
+            try:
+                for step in range(1, steps + 1):
+                    x = int(round(x1 + (x2 - x1) * step / steps))
+                    y = int(round(y1 + (y2 - y1) * step / steps))
+                    xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+                    d.sync()
+                    if duration_seconds > 0:
+                        time.sleep(duration_seconds / steps)
+            finally:
+                # Release even if a move raised: a stuck button turns every
+                # later pointer move into a selection nobody asked for.
+                xtest.fake_input(d, X.ButtonRelease, int(button))
+                d.sync()
+
     def scroll(self, x: int, y: int, amount: int, horizontal: bool = False) -> None:
         # X maps the wheel to buttons: 4/5 are up/down, 6/7 are left/right. A
         # tool that accepts a horizontal delta and silently scrolls vertically
@@ -500,6 +532,15 @@ class DesktopHandler(socketserver.StreamRequestHandler):
         if method == "key":
             desktop.press(str(params["combo"]))
             return {"pressed": params["combo"]}, None
+        if method == "drag":
+            desktop.drag(
+                int(params["x1"]), int(params["y1"]), int(params["x2"]), int(params["y2"]),
+                int(params.get("button", 1)),
+                int(params.get("steps", 12)),
+                float(params.get("duration_seconds", 0.25)),
+            )
+            return {"dragged": [[int(params["x1"]), int(params["y1"])],
+                                [int(params["x2"]), int(params["y2"])]]}, None
         if method == "scroll":
             desktop.scroll(int(params["x"]), int(params["y"]), int(params.get("amount", 3)),
                            bool(params.get("horizontal", False)))
