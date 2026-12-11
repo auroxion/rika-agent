@@ -576,10 +576,7 @@ def main() -> int:
         return 0 if checks["backend_files"]["ok"] else 1
 
     debug = bool(getattr(args, "debug", False))
-    demo = bool(getattr(args, "demo", False))
     reset = bool(getattr(args, "reset", False))
-    if reset and demo:
-        raise SystemExit("aira: --reset has no meaning in --demo mode; demo state lives in memory only")
     if reset:
         if health_ready():
             raise SystemExit("aira: --reset requires Aira to be closed")
@@ -608,8 +605,6 @@ def main() -> int:
         atexit.register(os.close, lock_fd)
 
     env = _build_runtime_env(debug)
-    if demo:
-        env["AIRA_DEMO"] = "1"
     if command == "backend":
         _require_bridge()
         return _wait_for_backend(env, debug=debug)
@@ -620,8 +615,6 @@ def main() -> int:
     # `run` is the historical default: start the bridge and open the UI in a
     # browser. The native window is the Tauri shell in src-tauri, which owns its
     # own bridge process, so this launcher never starts a second one for it.
-    if demo:
-        env["AIRA_DEMO"] = "1"
     _require_bridge()
     _ensure_private_data_root()
     if health_ready():
