@@ -107,6 +107,24 @@ bridge sources at `<install root>/usr/share/aira-desktop/bridge`
 that path needs no change here. `AIRA_BRIDGE_DIR` exists to point a package at
 another location without a rebuild.
 
+## Background work
+
+`background_work.enabled` is off by default, and it changes where a chat turn
+runs. With it off, a chat message streams inline on the socket that asked, and
+that socket waits for the answer. With it on, the turn is queued as a durable
+job instead: the window is told the work was queued (`background_queued`), the
+chat is free immediately and accepts the next message, the job appears in
+`/api/jobs` with an identifier that can be cancelled or retried, and its answer
+lands in the conversation when the work finishes.
+
+Agentic runs (`/agent`) are not detached, by design: a tool may stop mid-run and
+ask the person to approve something, and that needs the socket the run started
+on. The setting governs chat turns, which are the ones that can outlive a window.
+
+`live:bridge-background-work` proves the four things a person would notice: the
+turn detaches, the chat is free at once, the job is listed and cancellable, and
+the answer arrives.
+
 ## When the runtime dies
 
 The bridge is a separate process, so it can exit while the window lives. A
