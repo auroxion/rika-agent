@@ -618,7 +618,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_internal, read_dropped, text_extension};
+    use super::{base64_encode, binary_mime, is_internal, read_dropped, text_extension};
 
     #[test]
     fn the_apps_own_pages_are_internal() {
@@ -660,6 +660,15 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].reason.contains("Only text, image and PDF files"));
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_screenshot_and_a_pdf_are_recognised_by_their_names() {
+        assert_eq!(binary_mime("shot.PNG"), Some("image/png"));
+        assert_eq!(binary_mime("photo.jpeg"), Some("image/jpeg"));
+        assert_eq!(binary_mime("report.pdf"), Some("application/pdf"));
+        assert_eq!(binary_mime("notes.md"), None);
+        assert_eq!(binary_mime("archive.zip"), None);
     }
 
     #[test]
