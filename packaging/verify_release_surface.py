@@ -182,6 +182,14 @@ def builder_ships_whole_bridge() -> None:
         raise AssertionError("the PKGBUILD must copy the whole bridge directory ($src_root/bridge/.)")
     if "src/micro/." in pkgbuild:
         raise AssertionError("the PKGBUILD copies the whole micro tree instead of the reviewed packages")
+    # Builtin skills live at parents[1]/skills from the bridge module, so the
+    # package has to put them beside the bridge. Without this the packaged app
+    # ships no skills at all while a source checkout has all of them.
+    if '"$resources/skills/"' not in pkgbuild or '"$src_root/skills/."' not in pkgbuild:
+        raise AssertionError(
+            "the PKGBUILD must install src/skills beside the bridge ($resources/skills/), "
+            "which is where the bridge module resolves its builtin skills"
+        )
     if '"$resources/micro/' not in pkgbuild and "share/micro" not in pkgbuild:
         raise AssertionError(
             "the PKGBUILD does not install the contract packages one by one under the "

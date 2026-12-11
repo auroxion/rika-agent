@@ -60,8 +60,13 @@ package() {
   install -Dm0755 src-tauri/target/release/aira-desktop "$pkgdir/usr/bin/aira-desktop"
 
   # the bridge the shell starts, and the contract packages it imports
-  install -d "$resources"/{bridge,micro,external}
+  install -d "$resources"/{bridge,micro,external,skills}
   cp -r "$src_root/bridge/." "$resources/bridge/"
+  # The bridge resolves builtin skills as parents[1]/skills from its own module,
+  # which for "$resources/bridge/aira_backend.py" is "$resources/skills". Same
+  # directory as the bridge, or the packaged app has no skills at all: this is
+  # the only place the packaged layout differs from a source checkout.
+  cp -r "$src_root/skills/." "$resources/skills/"
   # Only the reviewed contract packages, at the same path the AppImage uses:
   # shipping every directory in src/micro would install scaffolding stubs too.
   local reviewed=(

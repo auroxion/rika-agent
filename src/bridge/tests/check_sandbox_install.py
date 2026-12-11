@@ -73,8 +73,11 @@ estimate = packages.quote(apt, sandbox, ["poppler-utils"])
 check("an apt quote carries the download size", estimate.download_bytes == 12300, str(estimate.download_bytes))
 check("an apt quote lists what comes with it",
       estimate.plan == ("libpoppler126", "libfontconfig1"), str(estimate.plan))
-check("the prompt says where it installs", "inside the container only" in estimate.describe(),
-      estimate.describe())
+check("the prompt says where it installs", "inside the container only" in estimate.prompt(),
+      estimate.prompt())
+check("the prompt reads like the other permission cards",
+      estimate.prompt().startswith("The agent wants to install") and estimate.prompt().endswith("?"),
+      estimate.prompt())
 check("a quote does not install", not any(" install -y " in " ".join(argv) for argv, _ in sandbox.calls),
       str(sandbox.calls))
 
@@ -89,7 +92,7 @@ apk_quote = packages.quote(apk, FakeSandbox({"add --simulate": result(stdout="(1
                                             which="apk"), ["nano"])
 check("an unknown size is unknown, not invented", apk_quote.download_bytes is None,
       str(apk_quote.download_bytes))
-check("the prompt says the size is unknown", "unknown" in apk_quote.describe(), apk_quote.describe())
+check("the prompt says the size is unknown", "unknown" in apk_quote.prompt(), apk_quote.prompt())
 
 # Debian images ship without package lists, so the first simulate cannot answer.
 refresh = FakeSandbox({"apt-get update": result(), "install --simulate": result(

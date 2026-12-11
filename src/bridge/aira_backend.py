@@ -8333,7 +8333,7 @@ def _agent_tool_executor(
             estimate = sandbox_packages.quote(package_manager, run, packages)
         except Exception as error:
             return f"install: could not work out what this would download: {error}"
-        prompt = estimate.describe()
+        prompt = estimate.prompt()
         if reason.strip():
             prompt = f"Needed for: {reason.strip()[:300]}. {prompt}"
         try:

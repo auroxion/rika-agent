@@ -176,12 +176,11 @@ class Quote:
     note: str = ""
     plan: tuple[str, ...] = field(default=())
 
-    def describe(self) -> str:
-        """What a person is told before they decide."""
+    def _count(self) -> str:
+        return f"{len(self.packages)} package{'' if len(self.packages) == 1 else 's'}"
+
+    def _facts(self) -> list[str]:
         parts = [
-            f"{len(self.packages)} package{'' if len(self.packages) == 1 else 's'} "
-            f"in this chat's sandbox with {self.manager.kind}: "
-            + ", ".join(self.packages),
             f"Download: about {human_bytes(self.download_bytes)}"
             if self.download_bytes is not None
             else "Download size: unknown for this package manager",
@@ -191,7 +190,25 @@ class Quote:
         parts.append("It installs inside the container only; your machine is not touched.")
         if self.note:
             parts.append(self.note)
-        return ". ".join(part.rstrip(".") for part in parts) + "."
+        return parts
+
+    def describe(self) -> str:
+        """What was done, in one line, for the result the agent reads back."""
+        head = f"{self._count()} in this chat's sandbox with {self.manager.kind}: " + ", ".join(self.packages)
+        return ". ".join(part.rstrip(".") for part in [head, *self._facts()]) + "."
+
+    def prompt(self) -> str:
+        """The question a person is asked, in the shape the other cards use.
+
+        The other permission prompts read "The agent wants to <do the thing>.
+        <what it costs>. <question>?" with an imperative confirm label, and a
+        second style in the same app makes the same kind of decision feel
+        different when it is not.
+        """
+        head = (f"The agent wants to install {self._count()} in this chat's sandbox with "
+                f"{self.manager.kind}: " + ", ".join(self.packages))
+        question = "Install them?" if len(self.packages) > 1 else "Install it?"
+        return ". ".join(part.rstrip(".") for part in [head, *self._facts(), question])
 
 
 def _parse_size(text: str) -> int | None:
