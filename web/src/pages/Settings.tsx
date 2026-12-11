@@ -16,6 +16,7 @@ import { PromptsSection } from '../components/settings/PromptsSection'
 import { ProvidersSection } from '../components/settings/ProvidersSection'
 import { BridgeProvidersSection } from '../components/settings/BridgeProvidersSection'
 import { BridgeDataSection } from '../components/settings/BridgeDataSection'
+import { BridgeSandboxSection } from '../components/settings/BridgeSandboxSection'
 import { BridgeMcpSection } from '../components/settings/BridgeMcpSection'
 import { BridgeMemorySection } from '../components/settings/BridgeMemorySection'
 import { BridgeRuntimeSection } from '../components/settings/BridgeRuntimeSection'
@@ -83,7 +84,7 @@ const GROUPS: Group[] = [
     entries: [
       { id: 'mcp', label: 'MCP', icon: 'server', element: bridgeConfig() ? BridgeMcpSection : McpSection },
       { id: 'conversation-search', label: 'Conversation search', icon: 'search', element: bridgeConfig() ? BridgeConversationSearchSection : ConversationSearchSection },
-      { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: SandboxSection },
+      { id: 'sandbox', label: 'Sandbox', icon: 'terminal', element: bridgeConfig() ? BridgeSandboxSection : SandboxSection },
       { id: 'web-search', label: 'Web search', icon: 'globe', element: bridgeConfig() ? BridgeWebSearchSection : WebSearchSection },
       { id: 'automation', label: 'Automation', icon: 'clock', element: AutomationSurface },
     ],
