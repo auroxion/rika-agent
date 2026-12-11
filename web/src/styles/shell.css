@@ -60,6 +60,15 @@
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 16px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font: 600 17px var(--font-display); letter-spacing: -0.01em; text-decoration: none; }
 .brand-mark { width: 30px; height: 30px; object-fit: contain; flex: 0 0 auto; }
+/* The mark has a light and a dark colourway; the tile is part of the artwork, so one of them
+   always reads and neither needs a background of its own. Same rule shape as tokens.css. */
+.brand-mark-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .brand-mark-light { display: none; }
+  :root:not([data-theme='light']) .brand-mark-dark { display: block; }
+}
+:root[data-theme='dark'] .brand-mark-light { display: none; }
+:root[data-theme='dark'] .brand-mark-dark { display: block; }
 .brand-wordmark { display: inline-flex; align-items: baseline; gap: 6px; }
 .brand-wordmark small { font: 500 10px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
 

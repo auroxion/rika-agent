@@ -170,7 +170,8 @@ export function Sidebar() {
       <aside className="sidebar" data-open={open} aria-label="Sidebar">
         <div className="sidebar-head">
           <NavLink to="/" className="brand" onClick={() => setSidebarOpen(false)}>
-            <img className="brand-mark" src="/aira-mark.svg" alt="" />
+            <img className="brand-mark brand-mark-light" src="/aira-mark.svg" alt="" />
+            <img className="brand-mark brand-mark-dark" src="/aira-mark-dark.svg" alt="" />
             <span className="brand-wordmark">{APP_NAME}<small>{APP_DESCRIPTOR}</small></span>
           </NavLink>
           <button type="button" className="icon-btn sidebar-close" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)}>

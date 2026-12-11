@@ -1,13 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <title>Aira mark</title>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="a" x1="18" y1="15" x2="110" y2="112" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#345B91"/>
-      <stop offset="1" stop-color="#79AFFF"/>
-    </linearGradient>
+    <clipPath id="clip-path-1">
+      <path d="M228 0 L796 0 C921.921 0 1024 102.079 1024 228 L1024 796 C1024 921.921 921.921 1024 796 1024 L228 1024 C102.079 1024 0 921.921 0 796 L0 228 C0 102.079 102.079 0 228 0 Z"/>
+    </clipPath>
   </defs>
-  <path d="M64 8 108 33.5V84.5L64 110 20 84.5V33.5L64 8Z" stroke="url(#a)" stroke-width="7" stroke-linejoin="round"/>
-  <path d="M64 29 90 44V74L64 89 38 74V44L64 29Z" stroke="url(#a)" stroke-width="6" stroke-linejoin="round"/>
-  <path d="M64 47 78 55V71L64 79 50 71V55L64 47Z" fill="url(#a)"/>
-  <path d="M64 8V29M108 33.5 90 44M108 84.5 90 74M64 110V89M20 84.5 38 74M20 33.5 38 44" stroke="url(#a)" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+  <title>Aira</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M228 0 L796 0 C921.921 0 1024 102.079 1024 228 L1024 796 C1024 921.921 921.921 1024 796 1024 L228 1024 C102.079 1024 0 921.921 0 796 L0 228 C0 102.079 102.079 0 228 0 Z" fill="#f7f5f0"/>
+    <g>
+      <path d="M228 0 L796 0 C921.921 0 1024 102.079 1024 228 L1024 796 C1024 921.921 921.921 1024 796 1024 L228 1024 C102.079 1024 0 921.921 0 796 L0 228 C0 102.079 102.079 0 228 0 Z" fill="none" stroke="#dcd8d0" stroke-width="16" stroke-miterlimit="10" clip-path="url(#clip-path-1)"/>
+    </g>
+    <path d="M262 512 C262 650.071 373.929 762 512 762 C650.071 762 762 650.071 762 512 C762 373.929 650.071 262 512 262 C373.929 262 262 373.929 262 512 Z M392 512 C392 578.274 445.726 632 512 632 C578.274 632 632 578.274 632 512 C632 445.726 578.274 392 512 392 C445.726 392 392 445.726 392 512 Z" fill="#10131c" fill-rule="evenodd"/>
+    <rect x="632" y="292.7" width="130" height="469.3" fill="#10131c"/>
+    <rect x="512" y="632" width="120" height="130" fill="#10131c"/>
+  </g>
 </svg>
