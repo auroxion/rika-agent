@@ -158,8 +158,10 @@ def pytest_dirs() -> list[Path]:
     for parent in (ROOT / "src" / "micro", ROOT / "src" / "bridge", ROOT / "src" / "external"):
         if not parent.is_dir():
             continue
-        for directory in sorted(parent.glob("*/tests")):
-            if any(directory.glob("test_*.py")):
+        # A tests directory can sit directly under the parent (src/bridge/tests)
+        # or inside a package (src/micro/<package>/tests). Both count.
+        for directory in [parent / "tests", *sorted(parent.glob("*/tests"))]:
+            if directory.is_dir() and any(directory.glob("test_*.py")):
                 found.append(directory)
     return found
 

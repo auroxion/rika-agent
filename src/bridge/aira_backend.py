@@ -233,6 +233,27 @@ def _debug(event: str, **fields: Any) -> None:
         _LOG.debug("%s %s", event, " ".join(f"{key}={value}" for key, value in sorted(safe_fields.items())))
 
 
+#: Categories whose tools work against the local store or the local process, so
+#: they never need a sandbox to exist. A tool can still declare otherwise.
+_LOCAL_TOOL_CATEGORIES = frozenset({"memory", "host", "network", "mcp", "skill", "workspace"})
+
+
+def _tool_needs_machine(name: str) -> bool:
+    """Whether this tool needs a sandbox machine before it can run.
+
+    Asked per tool rather than per category alone, because the category is a
+    permission preset and not a statement about isolation: run_dev_server is a
+    network tool that starts a process inside the guest, and the memory tools are
+    local store calls that were needlessly waiting for a container to boot.
+    """
+    metadata = _AGENT_TOOL_METADATA.get(name)
+    if metadata is None:
+        return True
+    if metadata.needs_machine is not None:
+        return metadata.needs_machine
+    return metadata.category not in _LOCAL_TOOL_CATEGORIES
+
+
 #: Fire-and-forget tasks (title generation) hold a strong reference until they
 #: finish; asyncio keeps only weak references, so an unreferenced task can be
 #: garbage-collected mid-flight.
@@ -7308,6 +7329,10 @@ class AgentToolMetadata:
     category: str = "guest"
     mutates: bool = False
     approval: str = "auto"
+    #: Whether running this tool needs a sandbox machine. Declared per tool,
+    #: defaulted per category, and true for anything unknown: a tool that ran
+    #: without the isolation it needed is the failure this guards against.
+    needs_machine: bool | None = None
 
 
 _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
@@ -7323,23 +7348,27 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("ask_user", timeout_seconds=10, category="session"),
         AgentToolMetadata("todo_write", timeout_seconds=10, category="session"),
         AgentToolMetadata("conversation_search", timeout_seconds=15, category="session"),
-        AgentToolMetadata("web_search", timeout_seconds=30, category="network"),
-        AgentToolMetadata("generate_image", timeout_seconds=300, category="network", mutates=True),
-        AgentToolMetadata("fetch_url", timeout_seconds=30, category="network"),
-        AgentToolMetadata("run_dev_server", timeout_seconds=20, category="network", mutates=True),
-        AgentToolMetadata("search_docs", timeout_seconds=30, category="workspace"),
+        AgentToolMetadata("web_search", timeout_seconds=30, category="network", needs_machine=False),
+        AgentToolMetadata("generate_image", timeout_seconds=300, category="network", mutates=True, needs_machine=False),
+        AgentToolMetadata("fetch_url", timeout_seconds=30, category="network", needs_machine=False),
+        AgentToolMetadata(
+            # A network tool that starts a process inside the guest, so it is the
+            # exception in its category: it does need the machine.
+            "run_dev_server", timeout_seconds=20, category="network", mutates=True, needs_machine=True
+        ),
+        AgentToolMetadata("search_docs", timeout_seconds=30, category="workspace", needs_machine=False),
         AgentToolMetadata("read_spill", timeout_seconds=60, category="guest"),
-        AgentToolMetadata("skill_list", timeout_seconds=15, category="skill"),
-        AgentToolMetadata("skill_read", timeout_seconds=15, category="skill"),
+        AgentToolMetadata("skill_list", timeout_seconds=15, category="skill", needs_machine=False),
+        AgentToolMetadata("skill_read", timeout_seconds=15, category="skill", needs_machine=False),
         AgentToolMetadata("scaffold_project", timeout_seconds=45, category="guest", mutates=True),
-        AgentToolMetadata("memory_save", timeout_seconds=15, category="memory", mutates=True),
-        AgentToolMetadata("memory_search", timeout_seconds=15, category="memory"),
-        AgentToolMetadata("host_read_file", timeout_seconds=60, category="host", approval="ask"),
-        AgentToolMetadata("host_write_file", timeout_seconds=60, category="host", mutates=True, approval="ask"),
-        AgentToolMetadata("host_list_dir", timeout_seconds=60, category="host", approval="ask"),
-        AgentToolMetadata("host_run_command", timeout_seconds=60, category="host", mutates=True, approval="ask"),
+        AgentToolMetadata("memory_save", timeout_seconds=15, category="memory", mutates=True, needs_machine=False),
+        AgentToolMetadata("memory_search", timeout_seconds=15, category="memory", needs_machine=False),
+        AgentToolMetadata("host_read_file", timeout_seconds=60, category="host", approval="ask", needs_machine=False),
+        AgentToolMetadata("host_write_file", timeout_seconds=60, category="host", mutates=True, approval="ask", needs_machine=False),
+        AgentToolMetadata("host_list_dir", timeout_seconds=60, category="host", approval="ask", needs_machine=False),
+        AgentToolMetadata("host_run_command", timeout_seconds=60, category="host", mutates=True, approval="ask", needs_machine=False),
         AgentToolMetadata("export_project", timeout_seconds=30, category="guest", mutates=True),
-        AgentToolMetadata("mcp_tool_execute", timeout_seconds=60, category="mcp", approval="ask"),
+        AgentToolMetadata("mcp_tool_execute", timeout_seconds=60, category="mcp", approval="ask", needs_machine=False),
         AgentToolMetadata("gui_click", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_type", timeout_seconds=15, category="gui", mutates=True),
         AgentToolMetadata("gui_scroll", timeout_seconds=15, category="gui"),
@@ -7585,6 +7614,18 @@ def _lazy_agent_tool_executor(
     holder: dict[str, Any] = {}
 
     def executor(name: str, args: dict[str, Any]) -> str:
+        if not _tool_needs_machine(name):
+            # A tool that declares it needs no machine runs without one: no
+            # sandbox is started and the user is not asked for one.
+            if "local" not in holder:
+                holder["local"] = _agent_tool_executor(
+                    None,
+                    chat_id=chat_id,
+                    block_queue=block_queue,
+                    block_loop=block_loop,
+                    cancel_event=cancel_event,
+                )
+            return holder["local"](name, args)
         if "run" not in holder:
             sandbox = runtime.machines.get(chat_id)
             if sandbox is None:
@@ -7667,17 +7708,32 @@ def _lazy_spill_handler(chat_id: str):
     return spill
 
 
+class _NoMachine:
+    """Stands in for the machine parts of the executor when a tool needs none.
+
+    Reaching for the machine through this raises a clear tool error instead of an
+    AttributeError, so a tool that was declared local by mistake fails loudly
+    rather than silently doing nothing.
+    """
+
+    def __getattr__(self, attribute: str) -> Any:
+        raise ToolExecutionError(
+            "this tool needs a sandbox machine and was not given one",
+            code=ToolErrorCode.EXECUTION_FAILED,
+        )
+
+
 def _agent_tool_executor(
-    managed: ManagedChatMachine,
+    managed: ManagedChatMachine | None,
     *,
     chat_id: str | None = None,
     block_queue: asyncio.Queue[Any] | None = None,
     block_loop: asyncio.AbstractEventLoop | None = None,
     cancel_event: threading.Event | None = None,
 ):
-    manager = managed.manager
-    machine_id = managed.machine_id
-    vm = managed.vm
+    manager: Any = managed.manager if managed is not None else _NoMachine()
+    machine_id: Any = managed.machine_id if managed is not None else _NoMachine()
+    vm: Any = managed.vm if managed is not None else _NoMachine()
 
     def _timeout(name: str) -> int:
         """Per-tool guest command budget from the tool registry (finding W10)."""
