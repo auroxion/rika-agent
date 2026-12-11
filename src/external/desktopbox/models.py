@@ -13,7 +13,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
 
 
 class MachineState(StrEnum):
@@ -118,25 +117,8 @@ class MachineSpec:
     # one is a deliberate, visible act.
     allow_unverified_image: bool = False
     env: Mapping[str, str] = field(default_factory=dict)
-    # accepted from the VM-era call site, deliberately unused
-    disk_image: Any = None
-    disk_mode: Any = None
-    qemu_binary: str = ""
-    acceleration: Any = None
-    command_transport: Any = None
-    guest_utils: Any = None
-    guest_policy: Any = None
-    guest_compatibility: Any = None
-    guest_bootstrap: Any = None
-    ssh: Any = None
-    guest_agent: Any = None
-    extra_qemu_args: tuple[str, ...] = ()
-    boot_iso: Any = None
-    bridge_interface: str | None = None
-    host_forwards: tuple[tuple[str, int, int], ...] = ()
     gui: bool = False
     max_output_bytes: int = 1024 * 1024
-    cleanup_work_dir: bool = False
 
     @property
     def socket_dir(self) -> Path:

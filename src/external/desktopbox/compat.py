@@ -10,12 +10,11 @@ no guest to bootstrap and no disk to overlay.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
 
-from .engine import DockerEngine, EngineError
+from .engine import EngineError
 from .machine import (
     ContainerMachine,
     DisplayError,
@@ -108,6 +107,8 @@ def sandbox_image(default: str = "aira/desktop:latest") -> str:
     return os.environ.get("AIRA_SANDBOX_IMAGE", default)
 
 
+# Deliberate re-export shim: aira_backend.py imports this surface by name
+# ("from desktopbox.compat import ..."), so the names below are the contract.
 __all__ = [
     "AccelerationMode",
     "CommandResult",
