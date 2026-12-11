@@ -2017,7 +2017,11 @@ def _folder_payload(record: Any) -> dict[str, Any]:
 
 def _message_payload(record: Any) -> dict[str, Any]:
     return {
+        # The same message is named "id" by this route and "user_message_id" by
+        # the retry frame. Both names are accepted where a message is addressed,
+        # and both are published here, so a client never has to rename it.
         "id": record.message_id,
+        "message_id": record.message_id,
         "role": record.role,
         "content": record.content,
         "sequence": record.sequence,
@@ -8951,6 +8955,12 @@ async def _stream_agent_message_locked(
     _record_answer_model(chat.chat_id, assistant_message_id)
     runtime.store.update_run_status(chat.run_id, "completed")
     await websocket.send_json({"type": "message", "content": final_text or f"[agent stopped: {stop_reason}]", "final": True, "message_id": assistant_message_id, "chat_id": chat.chat_id})
+    # A turn ends with message_complete on both paths. The chat path has always
+    # sent it and the agent path only sent a final message frame, so a window had
+    # to know which path it was on to parse an ending, which is how a window ends
+    # up waiting. It comes last, after the text, so a client that stops at the
+    # ending has already been given the answer.
+    await websocket.send_json({"type": "message_complete", "run_id": chat.run_id, "chat_id": chat.chat_id})
 
 
 async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mode: str | None) -> None:
@@ -10042,7 +10052,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     f"message mode={frame.get('mode') or 'auto'} chars={len(str(frame.get('text', '')))}",
                 )
             elif frame_type == "retry_message":
-                message_id = frame.get("user_message_id")
+                message_id = frame.get("user_message_id") or frame.get("message_id") or frame.get("id")
                 if not isinstance(message_id, str) or not _KEY_NAME_PATTERN.fullmatch(message_id):
                     await websocket.send_json({"type": "error", "message": "The message selected for retry is invalid."})
                     continue

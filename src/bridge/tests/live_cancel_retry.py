@@ -93,10 +93,9 @@ def plain_turn(bridge, chat_id: str, text: str) -> list[dict]:
                 except asyncio.TimeoutError:
                     continue
                 frames.append(frame)
-                # The chat path ends a turn with message_complete; the agent path
-                # ends it with a final message frame. A helper that only knows one
-                # of them waits out its deadline on the other.
-                if frame.get("type") == "message_complete" or (frame.get("type") == "message" and frame.get("final")):
+                # message_complete is the one ending on both paths; the text
+                # arrives before it, in deltas or in a final message frame.
+                if frame.get("type") == "message_complete":
                     break
                 if frame.get("type") in {"error", "message_failed"}:
                     break
@@ -176,8 +175,15 @@ def main() -> int:
             messages = _messages(bridge, chat_id)
             user_messages = [item for item in messages if str(item.get("role")) == "user"]
             check("the turn stored one user message", len(user_messages) == 1, str([item.get("role") for item in messages]))
-            # The messages route names a message "id"; the retry frame calls it a user_message_id.
-            user_message_id = str((user_messages[0] if user_messages else {}).get("id") or "")
+            # One name for one message: the route publishes both, and the retry
+            # frame accepts either, so a window never has to rename it.
+            stored_message = user_messages[0] if user_messages else {}
+            check(
+                "a stored message is published under one id with both names",
+                bool(stored_message.get("id")) and stored_message.get("id") == stored_message.get("message_id"),
+                str(stored_message)[:200],
+            )
+            user_message_id = str(stored_message.get("message_id") or "")
 
             retried = retry_turn(bridge, chat_id, user_message_id)
             check(
@@ -203,6 +209,26 @@ def main() -> int:
                 "no row is left streaming after a retry",
                 all(str(item.get("status")) != "streaming" for item in messages),
                 str([(item.get("role"), item.get("status")) for item in messages])[:300],
+            )
+
+            # --- both paths end a turn the same way
+            agent_chat = _conversation(bridge, "Agent ending")
+            agent_frames = plain_turn(bridge, agent_chat, "/agent say hello")
+            agent_kinds = [str(frame.get("type")) for frame in agent_frames]
+            check(
+                "an agentic turn ends with message_complete like a chat turn",
+                "message_complete" in agent_kinds,
+                str(agent_kinds)[-200:],
+            )
+            check(
+                "the agentic turn still delivers its text in a final message frame",
+                any(frame.get("type") == "message" and frame.get("final") for frame in agent_frames),
+                str(agent_kinds)[-200:],
+            )
+            check(
+                "both paths report the same ending, so a window needs no branch",
+                "message_complete" in [str(frame.get("type")) for frame in first] and "message_complete" in agent_kinds,
+                f"chat={[str(f.get('type')) for f in first][-4:]} agent={agent_kinds[-4:]}",
             )
 
             retry_frames = retry_turn(bridge, chat_id, "message-does-not-exist")
