@@ -30,6 +30,12 @@ export function Dialog({ title, description, children, footer, onClose, onSubmit
   const descId = useId()
   const panel = useRef<HTMLElement | null>(null)
   const returnTo = useRef<HTMLElement | null>(null)
+  // A press that starts inside the panel must never dismiss it. The backdrop
+  // closes only when the press began and ended on the backdrop itself, which is
+  // what a click on the dimmed area means. Testing the press origin instead of
+  // stopping propagation on the panel also covers a press that starts on a
+  // label or a select and drifts out, and a panel that re-renders mid-press.
+  const pressedBackdrop = useRef(false)
 
   // Escape closes from anywhere in the dialog, including a field with focus.
   const onKeyDown = useCallback(
@@ -103,11 +109,21 @@ export function Dialog({ title, description, children, footer, onClose, onSubmit
     'aria-labelledby': titleId,
     'aria-describedby': description ? descId : undefined,
     tabIndex: -1,
-    onClick: (event: React.MouseEvent) => event.stopPropagation(),
   }
 
   return createPortal(
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        pressedBackdrop.current = event.target === event.currentTarget
+      }}
+      onClick={(event) => {
+        const endedOnBackdrop = event.target === event.currentTarget
+        if (pressedBackdrop.current && endedOnBackdrop) onClose()
+        pressedBackdrop.current = false
+      }}
+    >
       {onSubmit ? (
         <form {...panelProps} onSubmit={onSubmit}>{body}</form>
       ) : (
