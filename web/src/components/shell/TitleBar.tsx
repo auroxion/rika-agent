@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { isDesktopShell } from '../../lib/desktop'
+import { useChats } from '../../lib/store/chats'
 
 /**
  * The window's own bar. It renders only inside the desktop shell: in a browser
@@ -15,6 +16,10 @@ import { isDesktopShell } from '../../lib/desktop'
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false)
   const go = useNavigate()
+  const { pathname } = useLocation()
+  const chats = useChats((s) => s.chats)
+  const chatId = pathname.startsWith('/c/') ? pathname.slice(3) : ''
+  const chatTitle = chatId ? chats.find((chat) => chat.id === chatId)?.title : undefined
 
   useEffect(() => {
     if (!isDesktopShell()) return
@@ -30,6 +35,15 @@ export function TitleBar() {
       void unlisten.then((stop) => stop()).catch(() => undefined)
     }
   }, [])
+
+  // The window's own title follows the chat, the way a desktop app's does. The
+  // shell sets it on the OS window, which is what a task switcher shows.
+  useEffect(() => {
+    if (!isDesktopShell()) return
+    const title = chatTitle ? `${chatTitle} · Aira` : 'Aira'
+    document.title = title
+    void invoke('set_window_title', { title }).catch(() => undefined)
+  }, [chatTitle])
 
   // Window shortcuts belong to the window, not to the page: Ctrl+W hides to the
   // tray, Ctrl+Q quits, Ctrl+N starts a chat and F11 maximizes. A browser tab
@@ -67,6 +81,7 @@ export function TitleBar() {
       <div className="titlebar-brand" data-tauri-drag-region>
         <span className="titlebar-mark" aria-hidden="true" />
         <span className="titlebar-name" data-tauri-drag-region>Aira</span>
+        {chatTitle ? <span className="titlebar-doc" data-tauri-drag-region>{chatTitle}</span> : null}
       </div>
       <div className="titlebar-controls">
         <button type="button" className="titlebar-btn" aria-label="Minimize" onClick={() => void invoke('minimize').catch(() => undefined)}>

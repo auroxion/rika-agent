@@ -102,6 +102,13 @@ fn is_internal(scheme: &str, host: Option<&str>) -> bool {
 
 /// The titlebar's close button hides the window, exactly like the OS close
 /// button: the app stays in the tray.
+/// The window's title follows the chat, so a task switcher shows what is open.
+#[tauri::command]
+fn set_window_title(window: tauri::Window, title: String) {
+    let trimmed = title.trim();
+    let _ = window.set_title(if trimmed.is_empty() { "Aira" } else { trimmed });
+}
+
 #[tauri::command]
 fn hide_window(window: tauri::Window) {
     let _ = window.hide();
@@ -372,7 +379,8 @@ pub fn run() {
             bridge_endpoint,
             bridge_status,
             restart_bridge,
-            quit_app
+            quit_app,
+            set_window_title
         ])
         .setup(|app| {
             let handle = app.handle().clone();

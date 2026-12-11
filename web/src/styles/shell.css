@@ -307,6 +307,16 @@
   background: transparent;
   color: var(--ink-2);
 }
+.titlebar-doc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
 .titlebar-btn:hover { background: var(--hl-strong); color: var(--ink); }
 .titlebar-close:hover { background: var(--danger); color: var(--paper); }
 
