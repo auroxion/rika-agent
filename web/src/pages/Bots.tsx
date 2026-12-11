@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState, ErrorState, SkeletonRows } from '../components/common/States'
 import { Icon } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
+import { Dialog } from '../components/common/Dialog'
+import { BotForm } from './BotDetail'
 import { formatRelative } from '../lib/format'
 import { useLenis } from '../lib/hooks/useLenis'
 import { useBots } from '../lib/store/bots'
@@ -21,21 +23,26 @@ export function BotsPage() {
   const load = useBots((s) => s.load)
   const scroll = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
+  // Adding a bot is a dialog over the list, not a page you have to come back from.
+  const [params, setParams] = useSearchParams()
+  const [creating, setCreating] = useState(params.get('new') === '1')
   useLenis(scroll, inner)
   useEffect(() => void load(true), [load])
 
   return (
     <div className="page">
-      <TopBar title={<h1 className="page-title">Chatbots</h1>}>
-        <Link to="/bots/new" className="btn btn-primary btn-sm"><Icon name="plus" size={16} /> New Telegram bot</Link>
+      <TopBar title={<h1 className="page-title">Bots</h1>}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
+          <Icon name="plus" size={16} /> New Telegram bot
+        </button>
       </TopBar>
       <div className="page-scroll" ref={scroll}>
         <div className="page-col" ref={inner}>
           <p className="page-lede desc">A bot is a way into the same Aira you chat with here: same agent, same skills, same tools. Message it on Telegram and the conversation appears in your chats.</p>
           {status === 'loading' && bots.length === 0 && <SkeletonRows rows={3} widths={['100%']} />}
-          {status === 'error' && <ErrorState message={error ?? 'Could not load chatbots.'} onRetry={() => void load(true)} />}
+          {status === 'error' && <ErrorState message={error ?? 'Could not load bots.'} onRetry={() => void load(true)} />}
           {status === 'ready' && bots.length === 0 && (
-            <EmptyState icon="bot" title="No chatbots yet" body="Create one with a token from BotFather. Aira keeps the token in your system keyring and starts polling as soon as it is saved." action={<Link to="/bots/new" className="btn btn-primary"><Icon name="plus" size={16} /> New Telegram bot</Link>} />
+            <EmptyState icon="bot" title="No bots yet" body="Create one with a token from BotFather. Aira keeps the token in your system keyring and starts polling as soon as it is saved." action={<button type="button" className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> New Telegram bot</button>} />
           )}
           {bots.length > 0 && (
             <ul className="rows">
@@ -62,6 +69,32 @@ export function BotsPage() {
           )}
         </div>
       </div>
+      {creating && (
+        <Dialog
+          title="New Telegram bot"
+          description="Create a bot with a token from BotFather. The token goes to your system keyring and polling starts as soon as it is saved."
+          size="lg"
+          onClose={() => {
+            setCreating(false)
+            if (params.get('new')) {
+              params.delete('new')
+              setParams(params, { replace: true })
+            }
+          }}
+        >
+          <BotForm
+            bot={null}
+            onCreated={() => {
+              setCreating(false)
+              if (params.get('new')) {
+                params.delete('new')
+                setParams(params, { replace: true })
+              }
+              void load(true)
+            }}
+          />
+        </Dialog>
+      )}
     </div>
   )
 }

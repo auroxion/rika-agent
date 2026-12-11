@@ -20,7 +20,7 @@ interface Entry {
 }
 
 const KIND_ICON: Record<SearchHit['kind'], IconName> = { chat: 'chat', project: 'folder', skill: 'bolt', bot: 'bot' }
-const KIND_GROUP: Record<SearchHit['kind'], string> = { chat: 'Chats', project: 'Projects', skill: 'Skills', bot: 'Chatbots' }
+const KIND_GROUP: Record<SearchHit['kind'], string> = { chat: 'Chats', project: 'Projects', skill: 'Skills', bot: 'Bots' }
 
 export function CommandPalette() {
   const open = useUi((s) => s.paletteOpen)

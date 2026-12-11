@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/shell/AppShell'
 import { NoRuntime } from './components/shell/NoRuntime'
 import { bridgeConfig } from './lib/bridge/config'
@@ -94,6 +94,7 @@ export function App() {
           <Route path="settings" element={<SettingsPage />} />
           <Route path="settings/:section" element={<SettingsPage />} />
           <Route path="bots" element={<BotsPage />} />
+          <Route path="bots/new" element={<Navigate to="/bots?new=1" replace />} />
           <Route path="bots/:botId" element={<BotDetailPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

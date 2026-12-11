@@ -27,7 +27,7 @@ interface Fields {
   groupReplyMode: BotGroupReplyMode
 }
 
-function BotForm({ bot }: { bot: TelegramBot | null }) {
+export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated?: (bot: TelegramBot) => void }) {
   const navigate = useNavigate()
   const create = useBots((s) => s.create)
   const update = useBots((s) => s.update)
@@ -72,7 +72,7 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
           token: fields.token.trim() || undefined,
         })
         set('token', '')
-        toast('Chatbot saved.')
+        toast('Bot saved.')
       } else {
         const created = await create({
           name: fields.name,
@@ -84,8 +84,9 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
           ownerIds: owners.ids.map(String),
           groupReplyMode: fields.groupReplyMode,
         })
-        toast('Chatbot created. The token is now masked.')
-        navigate(`/bots/${created.id}`, { replace: true })
+        toast('Bot created. The token is now masked.')
+        if (onCreated) onCreated(created)
+        else navigate(`/bots/${created.id}`, { replace: true })
       }
     } catch (err) {
       if (err instanceof ApiError && err.fields) setErrors(err.fields)
@@ -196,9 +197,9 @@ function BotForm({ bot }: { bot: TelegramBot | null }) {
       {bot && (
         <ConfirmDialog
           open={confirm}
-          title="Delete this chatbot?"
+          title="Delete this bot?"
           body={`"${bot.name}" stops polling and its message log is deleted. The token is removed from your keyring. Revoke it with BotFather too if you no longer use it.`}
-          confirmLabel="Delete chatbot"
+          confirmLabel="Delete bot"
           onCancel={() => setConfirm(false)}
           onConfirm={async () => {
             setConfirm(false)
@@ -312,13 +313,13 @@ export function BotDetailPage() {
   const logs = (botId && logsByBot[botId]) || []
 
   if (!isNew && (status === 'loading' || status === 'idle')) {
-    return <div className="page"><TopBar title="Chatbot" /><div className="page-scroll"><div className="page-col"><SkeletonRows rows={6} /></div></div></div>
+    return <div className="page"><TopBar title="Bots" /><div className="page-scroll"><div className="page-col"><SkeletonRows rows={6} /></div></div></div>
   }
   if (!isNew && status === 'error') {
-    return <div className="page"><TopBar title="Chatbot" /><div className="page-scroll"><ErrorState message={error ?? 'Could not load this chatbot.'} onRetry={() => void load(true)} /></div></div>
+    return <div className="page"><TopBar title="Bots" /><div className="page-scroll"><ErrorState message={error ?? 'Could not load this bot.'} onRetry={() => void load(true)} /></div></div>
   }
   if (!isNew && !bot) {
-    return <div className="page"><TopBar title="Not found" /><div className="page-scroll"><NotFoundState what="chatbot" /></div></div>
+    return <div className="page"><TopBar title="Not found" /><div className="page-scroll"><NotFoundState what="bot" /></div></div>
   }
 
   return (

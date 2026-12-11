@@ -199,7 +199,7 @@ export function Sidebar() {
         <nav className="sidebar-nav" aria-label="Sections">
           <NavLink to="/projects" onClick={() => setSidebarOpen(false)}><Icon name="layers" size={18} /> Projects</NavLink>
           <NavLink to="/skills" onClick={() => setSidebarOpen(false)}><Icon name="bolt" size={18} /> Skills</NavLink>
-          <NavLink to="/bots" onClick={() => setSidebarOpen(false)}><Icon name="bot" size={18} /> Chatbots</NavLink>
+          <NavLink to="/bots" onClick={() => setSidebarOpen(false)}><Icon name="bot" size={18} /> Bots</NavLink>
         </nav>
 
         <div

@@ -157,7 +157,7 @@ export function SkillsPage() {
       <ConfirmDialog
         open={doomed !== null}
         title="Delete this skill?"
-        body={`"${doomed?.name ?? ''}" will be removed. Chatbots that use it keep working without it.`}
+        body={`"${doomed?.name ?? ''}" will be removed. Bots that use it keep working without it.`}
         confirmLabel="Delete skill"
         onCancel={() => setDoomed(null)}
         onConfirm={async () => {
