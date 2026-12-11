@@ -77,12 +77,15 @@ build() {
   # the first packaged builds did.
   npm ci --prefix web
   npm run build --prefix web
-  cargo install tauri-cli --version '^2' --locked --root "$srcdir/tauri-cli"
+  # The published CLI binary, not a build of it: compiling tauri-cli here needs a
+  # toolchain that links its `ring` dependency, and on Arch that failed with
+  # undefined ring_core symbols. npm fetches the prebuilt binary for this platform.
+  npm install --no-save --prefix . "@tauri-apps/cli@^2"
   # beforeBuildCommand shells out to git to find the web directory, and a makepkg
   # source tree is a tarball with no repository, so it is cleared here: the
   # frontend was built on the two lines above.
   printf '%s' '{"build":{"beforeBuildCommand":""}}' > "$srcdir/tauri-build.json"
-  "$srcdir/tauri-cli/bin/cargo-tauri" build --no-bundle --config "$srcdir/tauri-build.json"
+  ./node_modules/.bin/tauri build --no-bundle --config "$srcdir/tauri-build.json"
 }
 
 package() {

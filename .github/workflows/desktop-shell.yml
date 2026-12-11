@@ -306,6 +306,9 @@ jobs:
       - name: Start the installed app and wait for /health
         run: |
           set -o pipefail
+          # A headless WebKitGTK needs compositing and dmabuf off, or the web
+          # process never gets far enough to run the page's own scripts.
+          export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
           xvfb-run -a aira-desktop > /tmp/app.log 2>&1 &
           for i in $(seq 1 90); do
             port=$(ss -ltnp 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\([0-9]*\) .*/\1/p' | sort -u | while read -r candidate; do
