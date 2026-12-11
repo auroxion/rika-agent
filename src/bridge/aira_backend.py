@@ -3659,7 +3659,17 @@ async def archive_memory_api(node_id: str) -> dict[str, Any]:
     except Exception as error:
         _LOG.warning("memory archive failed: %s", error)
         raise HTTPException(404, detail={"code": "not_found", "message": "Memory node was not found."}) from error
-    return {"node": {"node_id": capture.node_id, "path": capture.path, "consent_state": capture.consent_state}}
+    # Archiving keeps the consent record (it was approved) and moves the node out
+    # of the tree, so say which happened: a caller that only saw consent_state
+    # would read "approved" as "nothing changed".
+    return {
+        "node": {
+            "node_id": capture.node_id,
+            "path": capture.path,
+            "consent_state": capture.consent_state,
+            "archived": True,
+        }
+    }
 
 
 @app.post("/api/memory/{node_id}/restore")
@@ -3692,7 +3702,14 @@ async def restore_memory_api(node_id: str) -> dict[str, Any]:
                 "message": "The memory node could not be restored.",
             },
         ) from error
-    return {"node": {"node_id": capture.node_id, "path": capture.path, "consent_state": capture.consent_state}}
+    return {
+        "node": {
+            "node_id": capture.node_id,
+            "path": capture.path,
+            "consent_state": capture.consent_state,
+            "archived": False,
+        }
+    }
 
 
 @app.get("/api/memory/{node_id}/history")

@@ -190,7 +190,7 @@ def plan(slow: bool) -> list[Suite]:
     # live: scripts that drive a real bridge, socket and turn against local
     # fakes. The sandbox's live scripts need a container engine and are planned
     # with that group further down.
-    live_scripts = [ROOT / "src" / "bridge" / "tests" / "live_bridge.py"]
+    live_scripts = sorted((ROOT / "src" / "bridge" / "tests").glob("live_*.py"))
     live_scripts += sorted((ROOT / "src" / "micro").glob("*/tests/live_*.py"))
     gap = missing_modules(interpreter, BRIDGE_MODULES)
     live_skip = (
@@ -200,7 +200,10 @@ def plan(slow: bool) -> list[Suite]:
         if not script.is_file():
             continue
         package = script.parent.parent.name
-        name = "live:bridge-harness" if script.parent.parent.name == "bridge" else f"live:{package}"
+        if script.parent.parent.name == "bridge":
+            name = "live:bridge-harness" if script.name == "live_bridge.py" else f"live:bridge-{script.stem.removeprefix('live_')}"
+        else:
+            name = f"live:{package}"
         suites.append(
             Suite(
                 name=name,
