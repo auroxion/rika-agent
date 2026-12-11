@@ -4262,6 +4262,16 @@ async def restore_machine_snapshot_api(chat_id: str, payload: dict[str, Any]) ->
     return {"restored": name}
 
 
+@app.get("/api/host-access/{chat_id}")
+async def get_host_access_api(chat_id: str) -> dict[str, Any]:
+    """Whether host access is consented for this chat in this bridge session."""
+    if not _KEY_NAME_PATTERN.fullmatch(chat_id):
+        raise HTTPException(400, detail={"code": "validation", "message": "Chat identifier is invalid."})
+    if runtime.store.get_conversation(chat_id) is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Conversation was not found."})
+    return {"chat_id": chat_id, "host_access_enabled": chat_id in runtime.host_access_consented}
+
+
 @app.post("/api/host-access/{chat_id}")
 async def set_host_access_api(chat_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Enable or disable host access consent for one chat session.
