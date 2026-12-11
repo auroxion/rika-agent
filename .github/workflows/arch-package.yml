@@ -206,10 +206,14 @@ jobs:
           raise SystemExit(1)
           PY
           # /health answering says a bridge started; this says which Python ran it.
+          # Compare against the interpreter's own realpath: bin/python3 is a symlink
+          # to bin/python3.12, and /proc/<pid>/exe reports the file, not the link.
           pid=$(cat /tmp/bridge.pid)
           exe=$(readlink -f "/proc/${pid}/exe")
+          interpreter=$(readlink -f /usr/lib/aira-desktop/python-runtime/bin/python3)
           echo "the bridge process is ${exe} (pid ${pid})"
-          test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
+          echo "the bundled interpreter is ${interpreter}"
+          test "$exe" = "$interpreter"
           kill "$pid" 2>/dev/null || true
           for _ in $(seq 1 10); do
             kill -0 "$pid" 2>/dev/null || exit 0
@@ -234,8 +238,10 @@ jobs:
               echo "the installed app's runtime answered /health on ${port}"
               pid=$(ss -ltnp "sport = :${port}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
               exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null)
+              interpreter=$(readlink -f /usr/lib/aira-desktop/python-runtime/bin/python3)
               echo "the runtime process is ${exe:-unknown} (pid ${pid:-unknown})"
-              test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
+              echo "the bundled interpreter is ${interpreter}"
+              test "$exe" = "$interpreter"
               exit 0
             fi
             sleep 2
