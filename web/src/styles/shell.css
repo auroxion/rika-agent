@@ -330,18 +330,57 @@
 .titlebar-close:hover { background: var(--danger); color: var(--paper); }
 
 /* The runtime process died: say so over the top of the window, under the bar. */
+.bridge-gate-detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }
+.bridge-gate-label { font-size: 12px; color: var(--ink-2); }
+.bridge-gate-reason {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.bridge-gate-actions { display: flex; gap: 8px; justify-content: center; }
 .bridge-down {
-  position: fixed;
-  top: var(--titlebar-h);
-  left: 0;
-  right: 0;
-  z-index: 60;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 16px;
-  padding: 10px 16px;
+  padding: 12px 16px;
   background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-strong);
+}
+/* A dead runtime is not a toast over the app: it takes its own row, so nothing
+   behind it is hidden and the shell's reason has the width to be read. */
+.shell[data-desktop='true']:has(> .bridge-down) {
+  grid-template-rows: var(--titlebar-h) auto minmax(0, 1fr);
+}
+.shell[data-desktop='true'] > .bridge-down { grid-column: 1 / -1; grid-row: 2; }
+.shell[data-desktop='true']:has(> .bridge-down) > .sidebar,
+.shell[data-desktop='true']:has(> .bridge-down) > .main,
+.shell[data-desktop='true']:has(> .bridge-down) > .inspector { grid-row: 3; }
+/* The shell's own words, given the room to be read rather than hunted for. */
+.bridge-down-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.bridge-down-detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.bridge-down-label { font-size: 12px; color: var(--ink-2); }
+.bridge-down-reason {
+  max-height: 140px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink); }
 .bridge-down-text strong { font-weight: 600; }

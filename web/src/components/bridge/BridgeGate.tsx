@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
+import { isDesktopShell, setDesktopEndpoint } from '../../lib/desktop'
 import { Icon } from '../common/Icon'
+
+interface ShellRuntime {
+  running: boolean
+  error: string | null
+}
 
 type GateState = 'checking' | 'ready' | 'locked' | 'unreachable'
 
@@ -26,6 +33,12 @@ export function BridgeGate({ children }: { children: ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | undefined>()
   const [busy, setBusy] = useState(false)
+  // In the desktop shell there is no bridge to start by hand: the window starts
+  // it, so a refusal here means the window's own start failed and its reason is
+  // the only useful thing to show.
+  const shell = isDesktopShell()
+  const [shellReason, setShellReason] = useState<string | null>(null)
+  const [shellFailed, setShellFailed] = useState<string | null>(null)
 
   const check = useCallback(async () => {
     if (!config) return
@@ -37,6 +50,14 @@ export function BridgeGate({ children }: { children: ReactNode }) {
     } catch (failure) {
       setState('unreachable')
       setError(failure instanceof ApiError ? failure.message : 'The bridge did not answer.')
+      if (isDesktopShell()) {
+        try {
+          const status = await invoke<ShellRuntime>('bridge_status')
+          setShellReason(status.error?.trim() ? status.error.trim() : null)
+        } catch {
+          setShellReason(null)
+        }
+      }
     }
   }, [config])
 
@@ -46,6 +67,19 @@ export function BridgeGate({ children }: { children: ReactNode }) {
 
   if (!config) return <>{children}</>
   if (state === 'ready') return <>{children}</>
+
+  const startRuntime = async () => {
+    setBusy(true)
+    setShellFailed(null)
+    try {
+      const [baseUrl, token] = await invoke<[string, string]>('restart_bridge')
+      setDesktopEndpoint({ baseUrl, token })
+      window.location.reload()
+    } catch (failure) {
+      setShellFailed(failure instanceof Error ? failure.message : String(failure))
+      setBusy(false)
+    }
+  }
 
   const unlock = async (event: FormEvent) => {
     event.preventDefault()
@@ -73,7 +107,13 @@ export function BridgeGate({ children }: { children: ReactNode }) {
           <Icon name={state === 'locked' ? 'lock' : 'server'} size={18} />
         </span>
         <h1 className="bridge-gate-title">
-          {state === 'checking' ? 'Connecting to Aira' : state === 'locked' ? 'Unlock Aira' : 'Bridge not reachable'}
+          {state === 'checking'
+            ? 'Connecting to Aira'
+            : state === 'locked'
+              ? 'Unlock Aira'
+              : shell && shellReason
+                ? 'Aira’s local runtime did not start.'
+                : 'Bridge not reachable'}
         </h1>
         {state === 'checking' && <p className="bridge-gate-text">Checking the local bridge at {config.baseUrl}.</p>}
         {state === 'locked' && (
@@ -98,13 +138,45 @@ export function BridgeGate({ children }: { children: ReactNode }) {
         )}
         {state === 'unreachable' && (
           <div className="bridge-gate-form">
-            <p className="bridge-gate-text">
-              Nothing answered at {config.baseUrl}. Start the Aira bridge, then try again.
-            </p>
-            {error && <p className="field-error">{error}</p>}
-            <button type="button" className="btn" onClick={() => void check()}>
-              Try again
-            </button>
+            {shell ? (
+              <>
+                <p className="bridge-gate-text">
+                  {shellReason
+                    ? 'The window tried to start the process that serves your chats and it did not come up. Nothing is lost: your chats are on disk.'
+                    : 'The process that serves your chats is not running, and the window cannot reach it.'}
+                </p>
+                {shellReason && (
+                  <div className="bridge-gate-detail">
+                    <span className="bridge-gate-label">The shell reported</span>
+                    <pre className="bridge-gate-reason mono">{shellReason}</pre>
+                  </div>
+                )}
+                {shellFailed && (
+                  <div className="bridge-gate-detail">
+                    <span className="bridge-gate-label">Starting it again failed with</span>
+                    <pre className="bridge-gate-reason mono">{shellFailed}</pre>
+                  </div>
+                )}
+                <div className="bridge-gate-actions">
+                  <button type="button" className="btn btn-primary" onClick={() => void startRuntime()} disabled={busy}>
+                    {busy ? 'Starting…' : 'Start the runtime'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => void check()} disabled={busy}>
+                    Try again
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="bridge-gate-text">
+                  Nothing answered at {config.baseUrl}. Start the Aira bridge, then try again.
+                </p>
+                {error && <p className="field-error">{error}</p>}
+                <button type="button" className="btn" onClick={() => void check()}>
+                  Try again
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
