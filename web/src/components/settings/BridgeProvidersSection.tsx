@@ -158,10 +158,7 @@ export function BridgeProvidersSection() {
             ))}
           </div>
         )}
-      </Panel>
-
-      <Panel title="Add a provider" intro="A dialog over this page, not a second page: the key goes to the OS keyring, and the models come from the provider itself.">
-        <button type="button" className="btn btn-primary" onClick={() => setAdding(true)} disabled={body === null}>
+        <button type="button" className="btn btn-primary provider-add" onClick={() => setAdding(true)} disabled={body === null}>
           Add provider
         </button>
       </Panel>
