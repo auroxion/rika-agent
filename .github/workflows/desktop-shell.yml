@@ -69,27 +69,19 @@ jobs:
         run: python3 packaging/check_desktop_shell.py
 
       - name: cargo check
-        run: cargo check --all-targets --manifest-path src-tauri/Cargo.toml
+        run: cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
 
       - name: cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: cargo clippy
         continue-on-error: true
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-      # The crate's lock file belongs in the repository: without it every build
-      # resolves dependencies fresh, so two builds of one commit can differ. This
-      # job is the only place cargo runs, so it hands the resolved lock back as an
-      # artifact to be committed; once it is in the tree, --locked is enforced.
-      - name: Hand back the resolved Cargo.lock
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock
-          path: src-tauri/Cargo.lock
-          if-no-files-found: warn
-          retention-days: 14
+      # src-tauri/Cargo.lock is committed and every cargo command runs --locked,
+      # so a dependency change has to arrive as a lock change in the same commit.
+      - name: The lock file is committed
+        run: git ls-files --error-unmatch src-tauri/Cargo.lock
 
   wheelhouse:
     name: prepare the Python wheelhouse
@@ -164,6 +156,11 @@ jobs:
 
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
+
+      # The lock file is in the tree now, so a build that would resolve anything
+      # differently fails here instead of shipping different code than the check.
+      - name: Fetch the locked dependency set
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build the bundle
         run: cargo tauri build --bundles deb appimage
