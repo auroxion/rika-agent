@@ -2182,6 +2182,7 @@ def _configured_model_options(chat_id: str) -> tuple[dict[str, Any], ...]:
                     "provider_name": profile.display_name,
                     "model_id": model.model_id,
                     "capabilities": sorted(capability.value for capability in model.capabilities),
+                    "context_window": model.context_window,
                     "priority": profile.priority,
                 })
     return tuple(sorted(values, key=lambda item: (int(item["priority"]), item["provider_name"].casefold(), item["model_id"])))
@@ -3227,6 +3228,36 @@ async def get_remote_models_api(provider_id: str) -> dict[str, Any]:
         raise HTTPException(
             500, detail={"code": "internal", "message": "The provider's model list could not be read."}
         ) from exc
+
+
+#: Provider kinds that authenticate nothing: a local server is reached, not signed in to.
+_KEYLESS_PROVIDER_KINDS = frozenset({"ollama", "local", "lm-studio", "llama-cpp"})
+
+
+@app.get("/api/providers/credential-status")
+async def provider_credential_status_api() -> dict[str, Any]:
+    """Which configured providers can actually authenticate as they stand.
+
+    A model switcher that offers a provider whose key was never stored is offering
+    a choice that fails one turn later, with the failure arriving as a message
+    error rather than as a problem with the provider. One lookup per profile with
+    a short timeout, and only when a panel asks, so the chip's own load stays a
+    single request.
+    """
+    profiles = runtime.providers.profiles()
+
+    async def ready(profile: Any) -> dict[str, Any]:
+        reference = str(getattr(profile, "credential_reference", "") or "")
+        if profile.kind.value in _KEYLESS_PROVIDER_KINDS:
+            return {"provider_id": profile.provider_id, "ready": True}
+        if not reference:
+            return {"provider_id": profile.provider_id, "ready": False}
+        if reference.startswith("env://"):
+            return {"provider_id": profile.provider_id, "ready": bool(os.environ.get(reference.removeprefix("env://"), ""))}
+        value = await asyncio.to_thread(_stored_credential, reference, timeout=1.5)
+        return {"provider_id": profile.provider_id, "ready": bool(value)}
+
+    return {"providers": list(await asyncio.gather(*(ready(profile) for profile in profiles)))}
 
 
 @app.post("/api/providers/models-preview")

@@ -13,7 +13,7 @@ import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
 import { Icon } from '../common/Icon'
-import { ChatModelChip } from './ChatModelChip'
+import { ChatModelSwitcher } from './ChatModelSwitcher'
 import { CloneRepository } from './CloneRepository'
 
 interface Props {
@@ -396,7 +396,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
               <Icon name="code" />
             </button>
           )}
-          {modelChatId && <ChatModelChip chatId={modelChatId} />}
+          {modelChatId && <ChatModelSwitcher chatId={modelChatId} />}
           <div className="segmented" role="group" aria-label="Mode">
             <button type="button" aria-pressed={mode === 'auto'} onClick={() => switchMode('auto')} title="Aira decides: a plain reply, or tools when the request needs them">Auto</button>
             <button type="button" aria-pressed={mode === 'fast'} onClick={() => switchMode('fast')} title="Always one streamed reply">Fast</button>
