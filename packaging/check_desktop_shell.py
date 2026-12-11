@@ -130,6 +130,20 @@ def main() -> int:
         "aira:bridge-down" in status_tsx and "restart_bridge" in status_tsx,
     )
 
+    shell_tsx = (ROOT / "web" / "src" / "components" / "shell" / "AppShell.tsx").read_text()
+    check(
+        "a dropped file is either attached or refused out loud",
+        "aira:files-dropped" in main_rs
+        and "aira:files-refused" in main_rs
+        and "aira:files-dropped" in shell_tsx
+        and "aira:files-refused" in shell_tsx
+        and "useDrops" in (ROOT / "web" / "src" / "components" / "chat" / "Composer.tsx").read_text(),
+    )
+    check(
+        "the shell refuses a drop it cannot read, with a reason",
+        "Only text and code files" in main_rs,
+    )
+
     check(
         "a link opens in the desktop browser instead of replacing the app",
         "on_navigation" in main_rs and "open_externally" in main_rs,

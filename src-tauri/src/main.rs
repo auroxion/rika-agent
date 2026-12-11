@@ -80,6 +80,108 @@ fn is_maximized(window: tauri::Window) -> bool {
     window.is_maximized().unwrap_or(false)
 }
 
+/// What the window can take from a drop. The composer reads text and code, so
+/// that is what a drop offers; anything else is refused out loud rather than
+/// accepted and ignored.
+const DROP_TEXT_LIMIT: u64 = 1_000_000;
+
+#[derive(Clone, serde::Serialize)]
+struct DroppedFile {
+    name: String,
+    size: u64,
+    mime: String,
+    text: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct RefusedFile {
+    name: String,
+    reason: String,
+}
+
+fn text_extension(name: &str) -> bool {
+    let extension = std::path::Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "txt" | "md" | "markdown" | "csv" | "tsv" | "json" | "yaml" | "yml" | "toml" | "log"
+            | "html" | "css" | "js" | "jsx" | "ts" | "tsx" | "py" | "rs" | "go" | "java" | "c"
+            | "h" | "cpp" | "sh" | "sql" | "xml" | "ini" | "cfg"
+    )
+}
+
+fn mime_for(name: &str) -> String {
+    let extension = std::path::Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "html" => "text/html",
+        "css" => "text/css",
+        "js" | "jsx" => "text/javascript",
+        "ts" | "tsx" => "text/typescript",
+        "xml" => "application/xml",
+        _ => "text/plain",
+    }
+    .to_string()
+}
+
+/// Split a drop into what the composer can take and what it cannot, with the
+/// reason for each refusal.
+fn read_dropped(paths: &[std::path::PathBuf]) -> (Vec<DroppedFile>, Vec<RefusedFile>) {
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        if path.is_dir() {
+            refused.push(RefusedFile { name, reason: "A folder cannot be attached, only a file.".into() });
+            continue;
+        }
+        let Ok(metadata) = path.metadata() else {
+            refused.push(RefusedFile { name, reason: "That file cannot be read.".into() });
+            continue;
+        };
+        if !text_extension(&name) {
+            refused.push(RefusedFile {
+                name,
+                reason: "Only text and code files can be attached by dropping them.".into(),
+            });
+            continue;
+        }
+        if metadata.len() > DROP_TEXT_LIMIT {
+            refused.push(RefusedFile {
+                name,
+                reason: "It is larger than 1 MB, which is more than a dropped file can carry.".into(),
+            });
+            continue;
+        }
+        match std::fs::read_to_string(path) {
+            Ok(text) => accepted.push(DroppedFile {
+                mime: mime_for(&name),
+                size: metadata.len(),
+                name,
+                text,
+            }),
+            Err(_) => refused.push(RefusedFile {
+                name,
+                reason: "That file is not text Aira can read.".into(),
+            }),
+        }
+    }
+    (accepted, refused)
+}
+
 /// Hand a link to the desktop instead of letting it replace the app.
 fn open_externally(url: &str) {
     #[cfg(target_os = "linux")]
@@ -328,6 +430,20 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
                 remember_geometry(&handle, &window);
             }
         }
+        WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+            // A drop is answered: the files the composer can take are handed to
+            // it, and everything else comes back with a reason to show.
+            let (accepted, refused) = read_dropped(&paths);
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+            if !accepted.is_empty() {
+                let _ = handle.emit("aira:files-dropped", accepted);
+            }
+            if !refused.is_empty() {
+                let _ = handle.emit("aira:files-refused", refused);
+            }
+        }
         WindowEvent::CloseRequested { api, .. } => {
             let shell = handle.state::<Shell>();
             if !shell.quitting.load(Ordering::SeqCst) {
@@ -425,13 +541,48 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_internal;
+    use super::{is_internal, read_dropped, text_extension};
 
     #[test]
     fn the_apps_own_pages_are_internal() {
         assert!(is_internal("tauri", Some("localhost")));
         assert!(is_internal("http", Some("127.0.0.1")));
         assert!(is_internal("blob", None));
+    }
+
+    #[test]
+    fn only_text_and_code_files_can_be_dropped() {
+        assert!(text_extension("notes.md"));
+        assert!(text_extension("main.rs"));
+        assert!(!text_extension("photo.png"));
+        assert!(!text_extension("archive.zip"));
+    }
+
+    #[test]
+    fn a_dropped_text_file_arrives_with_its_name_and_body() {
+        let directory = std::env::temp_dir().join(format!("aira-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("todo.txt");
+        std::fs::write(&path, "buy milk").unwrap();
+        let (accepted, refused) = read_dropped(std::slice::from_ref(&path));
+        assert!(refused.is_empty());
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].name, "todo.txt");
+        assert_eq!(accepted[0].text, "buy milk");
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_dropped_binary_is_refused_with_a_reason() {
+        let directory = std::env::temp_dir().join(format!("aira-drop-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("photo.png");
+        std::fs::write(&path, [0u8, 1, 2, 3]).unwrap();
+        let (accepted, refused) = read_dropped(std::slice::from_ref(&path));
+        assert!(accepted.is_empty());
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].reason.contains("Only text and code files"));
+        std::fs::remove_dir_all(&directory).ok();
     }
 
     #[test]

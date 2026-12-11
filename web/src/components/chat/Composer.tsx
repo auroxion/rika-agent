@@ -8,6 +8,7 @@ import { useSkills } from '../../lib/store/skills'
 import { useChatSkills } from '../../lib/bridge/chatSkills'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { useCommands } from '../../lib/bridge/commands'
+import { useDrops } from '../../lib/store/drops'
 import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
@@ -47,6 +48,8 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
   const [text, setText] = useState('')
   const [mode, setMode] = useState<Mode>(initialMode)
   const [files, setFiles] = useState<Attachment[]>([])
+  const pendingDrops = useDrops((s) => s.pending)
+  const takeDrops = useDrops((s) => s.take)
   const [dragging, setDragging] = useState(false)
   const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
@@ -203,6 +206,13 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
     }
     if (accepted.length) setFiles((prev) => [...prev, ...accepted])
   }, [files.length, toast])
+
+  // Files dropped on the window arrive through the shell; they are already read.
+  useEffect(() => {
+    if (!pendingDrops.length) return
+    const incoming = takeDrops()
+    setFiles((prev) => [...prev, ...incoming].slice(0, LIMITS.attachmentsPerMessage))
+  }, [pendingDrops.length, takeDrops])
 
   const submit = () => {
     if (busy || disabled) return

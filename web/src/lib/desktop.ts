@@ -6,6 +6,20 @@
  * check rather than sprinkled through components.
  */
 
+/** A file the shell read from a drop and handed to the page. */
+export interface DroppedFile {
+  name: string
+  size: number
+  mime: string
+  text: string
+}
+
+/** A dropped file the shell would not take, and why. */
+export interface RefusedFile {
+  name: string
+  reason: string
+}
+
 export interface BridgeEndpoint {
   baseUrl: string
   token: string

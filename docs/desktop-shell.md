@@ -132,6 +132,15 @@ to the desktop (`xdg-open` on Linux, `open` on macOS, `start` on Windows), so a
 link in a chat opens in the browser the user already has instead of replacing
 Aira with a web page. In-app routing is client-side and never triggers this.
 
+## Dropping a file
+
+A file dropped on the window is read by the shell and handed to the page
+(`aira:files-dropped`), which puts it in the open chat's composer as an
+attachment. The composer reads text and code, so that is what a drop accepts: up
+to 1 MB, by extension. Anything else comes back as `aira:files-refused` with the
+reason, and the window shows it. A drop on a page with no composer says to open a
+chat first. Nothing is accepted and then ignored.
+
 ## When the runtime dies
 
 The bridge is a separate process, so it can exit while the window lives. A
