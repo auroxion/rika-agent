@@ -7384,7 +7384,10 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("screenshot", timeout_seconds=15, category="gui"),
         AgentToolMetadata("ask_user", timeout_seconds=10, category="session"),
         AgentToolMetadata("todo_write", timeout_seconds=10, category="session"),
-        AgentToolMetadata("conversation_search", timeout_seconds=15, category="session"),
+        # It reads the local message store, so it must not demand a sandbox: with
+        # one declared, a person without a running container lost conversation
+        # search entirely, with an error about a sandbox they never asked for.
+        AgentToolMetadata("conversation_search", timeout_seconds=15, category="session", needs_machine=False),
         AgentToolMetadata("web_search", timeout_seconds=30, category="network", needs_machine=False),
         AgentToolMetadata("generate_image", timeout_seconds=300, category="network", mutates=True, needs_machine=False),
         AgentToolMetadata("fetch_url", timeout_seconds=30, category="network", needs_machine=False),
@@ -7681,7 +7684,7 @@ def _lazy_agent_tool_executor(
                 except AiraError as error:
                     raise ToolExecutionError(
                         f"a sandbox is required for {name} and could not be started: {error.message}",
-                        code=ToolErrorCode.EXECUTION_FAILED,
+                        code=ToolErrorCode.INTERNAL,
                     ) from error
             holder["run"] = _agent_tool_executor(
                 sandbox,
@@ -7762,7 +7765,7 @@ class _NoMachine:
     def __getattr__(self, attribute: str) -> Any:
         raise ToolExecutionError(
             "this tool needs a sandbox machine and was not given one",
-            code=ToolErrorCode.EXECUTION_FAILED,
+            code=ToolErrorCode.INTERNAL,
         )
 
 
@@ -7848,7 +7851,7 @@ def _agent_tool_executor(
         try:
             capability = resolve_capability(str(args.get("capability_id", "")))
         except ValueError as error:
-            raise ToolExecutionError(str(error), code=ToolErrorCode.INVALID_ARGUMENT) from error
+            raise ToolExecutionError(str(error), code=ToolErrorCode.INVALID_ARGUMENTS) from error
         import json as _json
         modules = list(capability.python_modules)
         commands = list(capability.commands)
@@ -7866,21 +7869,21 @@ def _agent_tool_executor(
         try:
             capability = resolve_capability(str(args.get("capability_id", "")))
         except ValueError as error:
-            raise ToolExecutionError(str(error), code=ToolErrorCode.INVALID_ARGUMENT) from error
+            raise ToolExecutionError(str(error), code=ToolErrorCode.INVALID_ARGUMENTS) from error
         results: list[str] = []
         if capability.pip_packages:
             packages = " ".join(shlex.quote(package) for package in capability.pip_packages)
             result = manager.exec_iter(machine_id, ["bash", "-lc", f"python3 -m pip install --user {packages}"], timeout_seconds=_timeout(name))
             final = next((item for item in reversed(list(result)) if not item.running), None)
             if final is None or final.exit_code != 0:
-                raise ToolExecutionError("Guest Python dependency installation failed; inspect guest pip/network configuration.", code=ToolErrorCode.EXECUTION)
+                raise ToolExecutionError("Guest Python dependency installation failed; inspect guest pip/network configuration.", code=ToolErrorCode.INTERNAL)
             results.append("Python packages installed: " + ", ".join(capability.pip_packages))
         if capability.apt_packages:
             packages = " ".join(shlex.quote(package) for package in capability.apt_packages)
             result = manager.exec_iter(machine_id, ["bash", "-lc", f"sudo apt-get update && sudo apt-get install -y {packages}"], timeout_seconds=_timeout(name))
             final = next((item for item in reversed(list(result)) if not item.running), None)
             if final is None or final.exit_code != 0:
-                raise ToolExecutionError("Guest system dependency installation failed; check guest package manager/network.", code=ToolErrorCode.EXECUTION)
+                raise ToolExecutionError("Guest system dependency installation failed; check guest package manager/network.", code=ToolErrorCode.INTERNAL)
             results.append("System packages installed: " + ", ".join(capability.apt_packages))
         if not results:
             return f"{capability.title} has no automated installer."

@@ -85,3 +85,21 @@ def test_a_tool_that_needs_a_machine_refuses_without_one():
     with pytest.raises(bridge.ToolExecutionError) as failure:
         run("shell", {"command": "echo hello"})
     assert "sandbox" in str(failure.value).lower()
+
+def test_every_tool_error_code_the_bridge_uses_exists() -> None:
+    """A misspelled member is an AttributeError inside the error path itself.
+
+    The bridge raised ``ToolErrorCode.EXECUTION_FAILED``, which the enum does not
+    have, so a tool that failed was reported to the model as
+    "AttributeError: type object 'ToolErrorCode' has no attribute ..." instead of
+    the real reason. Reading the members from the enum catches a rename too.
+    """
+    import re
+
+    from agent_loop import ToolErrorCode
+
+    source = (Path(__file__).resolve().parents[1] / "aira_backend.py").read_text()
+    referenced = set(re.findall(r"ToolErrorCode\.([A-Z_]+)", source))
+    assert referenced, "no ToolErrorCode member is referenced; this check would pass for nothing"
+    missing = sorted(name for name in referenced if not hasattr(ToolErrorCode, name))
+    assert not missing, f"the bridge uses ToolErrorCode members that do not exist: {missing}"

@@ -34,6 +34,30 @@ def _conversation(bridge, title: str) -> str:
     return str(((payload.get("conversation") or {}) if isinstance(payload, dict) else {}).get("id") or "")
 
 
+def _plain_turn(bridge, chat_id: str, text: str) -> list[dict]:
+    """One ordinary chat turn, to put real messages in the store."""
+
+    async def run() -> list[dict]:
+        import websockets
+
+        frames: list[dict] = []
+        async with websockets.connect(f"ws://127.0.0.1:{bridge.port}/ws", open_timeout=20) as client:
+            await client.send(json.dumps({"type": "authenticate", "token": bridge.token}))
+            await client.send(json.dumps({"type": "message", "text": text, "chat_id": chat_id}))
+            deadline = time.time() + 40
+            while time.time() < deadline:
+                try:
+                    frame = json.loads(await asyncio.wait_for(client.recv(), timeout=5))
+                except asyncio.TimeoutError:
+                    continue
+                frames.append(frame)
+                if frame.get("type") in {"message_complete", "message_failed"}:
+                    break
+        return frames
+
+    return asyncio.run(run())
+
+
 def _agent_turn(bridge, chat_id: str, text: str = "/agent what did we decide about tea?") -> list[dict]:
     """One agentic turn over the socket, read until it ends."""
 
@@ -51,6 +75,15 @@ def _agent_turn(bridge, chat_id: str, text: str = "/agent what did we decide abo
                 except asyncio.TimeoutError:
                     continue
                 frames.append(frame)
+                if frame.get("type") == "block":
+                    # A tool that asks before it runs waits for the window's answer;
+                    # the suite answers the way a person does.
+                    block = frame.get("block") or {}
+                    await client.send(json.dumps({
+                        "type": "block_answer",
+                        "block_id": str(block.get("id") or ""),
+                        "answer": {"decision": "approved"},
+                    }))
                 if frame.get("type") == "message_complete" or frame.get("type") == "message_failed":
                     break
         return frames
@@ -105,6 +138,30 @@ def main() -> int:
                 SEARCH_TOOL not in _offered_tools(),
                 str(_offered_tools())[:300],
             )
+
+            # --- the cap setting has to cap, not merely not break
+            chat_id = _conversation(bridge, "Search cap")
+            for index in (1, 2, 3, 4):
+                _plain_turn(bridge, chat_id, f"Teacup note {index} about brewing.")
+            bridge.put(
+                "/api/settings",
+                {"values": {"tools.conversation_search": True, "tools.conversation_search_max_results": 2}},
+            )
+            bridge_process._ProviderHandler.tool_call = {
+                "name": "conversation_search",
+                "arguments": {"query": "teacup"},
+            }
+            frames = _agent_turn(bridge, chat_id, "/agent search my chats for teacup")
+            results = [frame for frame in frames if frame.get("type") == "tool_result"]
+            output = str(results[0].get("output") or "") if results else ""
+            hits = [line for line in output.splitlines() if line.startswith("- ")]
+            check("the search tool really ran", bool(results) and bool(output), str([f.get("type") for f in frames])[-200:])
+            check(
+                "the result cap setting caps the hits it returns",
+                bool(hits) and len(hits) <= 2,
+                f"{len(hits)} hits: {output[:300]}",
+            )
+            bridge_process._ProviderHandler.tool_call = None
 
             # --- a stored value the tool cannot use falls back instead of breaking
             status, payload = bridge.put("/api/settings", {"values": {"tools.conversation_search": True, "tools.conversation_search_max_results": 99}})
