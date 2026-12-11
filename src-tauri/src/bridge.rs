@@ -145,6 +145,13 @@ fn open_bridge_log(data_dir: &Path) -> Result<std::fs::File, String> {
         .map_err(|error| format!("bridge log {}: {error}", path.display()))
 }
 
+/// Which build wrote this log. Packaging sets AIRA_BUILD_VERSION to the version
+/// with its pkgrel, because two packages that behave differently must not be
+/// indistinguishable from a log file or from `pacman -Q`.
+fn build_version() -> &'static str {
+    option_env!("AIRA_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 fn launch_stamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -258,8 +265,9 @@ fn start_with(
     let mut log = open_bridge_log(data_dir)?;
     let _ = writeln!(
         log,
-        "=== {} starting: {interpreter} -m uvicorn aira_backend:app --host 127.0.0.1 --port {port} --log-level warning\n    cwd {}\n    AIRA_DATA_DIR {}\n    PYTHONPATH {}",
+        "=== {} shell {} starting: {interpreter} -m uvicorn aira_backend:app --host 127.0.0.1 --port {port} --log-level warning\n    cwd {}\n    AIRA_DATA_DIR {}\n    PYTHONPATH {}",
         launch_stamp(),
+        build_version(),
         directory.display(),
         data_dir.display(),
         python_path

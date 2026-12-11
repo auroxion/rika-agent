@@ -280,6 +280,8 @@ jobs:
           # the installed shell the way a desktop session does, then reads the
           # process behind the port to prove it is the interpreter the package
           # carries rather than the machine's python3.
+          pkgver=$(sed -n 's/^pkgver=//p' packaging/aur/aira-desktop/PKGBUILD)
+          pkgrel=$(sed -n 's/^pkgrel=//p' packaging/aur/aira-desktop/PKGBUILD)
           xvfb-run -a aira-desktop > /tmp/app.log 2>&1 &
           for i in $(seq 1 90); do
             port=$(ss -ltnp 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\([0-9]*\) .*/\1/p' | sort -u | while read -r candidate; do
@@ -299,6 +301,9 @@ jobs:
               log="$HOME/.local/share/io.github.airadesktop/bridge-data/bridge.log"
               test -s "$log" || { echo "the shell left no bridge log at ${log}" >&2; exit 1; }
               grep -q 'starting:' "$log" || { echo "the bridge log has no launch header" >&2; cat "$log" >&2; exit 1; }
+              # The header names the build, so a log cannot be mistaken for one
+              # written by a different package.
+              grep -q "shell ${pkgver}-${pkgrel}" "$log" || { echo "the log does not name the build that wrote it" >&2; cat "$log" >&2; exit 1; }
               # A header alone cannot tell a healthy start from a silent death, so
               # the launch must have recorded how it ended.
               grep -q 'ready:' "$log" || { echo "the bridge log has no outcome line" >&2; cat "$log" >&2; exit 1; }

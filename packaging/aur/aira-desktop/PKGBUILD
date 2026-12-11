@@ -7,7 +7,10 @@
 
 pkgname=aira-desktop
 pkgver=0.2.0
-pkgrel=1
+# Every content change gets a new pkgrel: two packages that behave differently
+# must not both call themselves 0.2.0-1, because then neither pacman nor the user
+# can tell which one is installed.
+pkgrel=2
 pkgdesc='Local-first agentic workbench: Tauri shell, local bridge and web frontend'
 # The pinned interpreter is an x86_64 build, so the package is x86_64 only:
 # listing aarch64 would produce a package whose shell cannot start its bridge.
@@ -48,6 +51,9 @@ options=('!strip')
 
 build() {
   cd "${pkgname}"
+  # The shell stamps this into every bridge log line it writes, so a log always
+  # says which build produced it.
+  export AIRA_BUILD_VERSION="${pkgver}-${pkgrel}"
   # tauri.conf.json declares the bridge's Python as bundle resources, and a build
   # script fails outright on a declared resource that is missing: without both of
   # these there is no shell to package at all.
