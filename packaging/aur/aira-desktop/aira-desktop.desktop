@@ -2,9 +2,9 @@
 Type=Application
 Name=Aira Desktop
 Comment=Local-first agentic workbench
-# The shell finds the bridge this package installs by deriving <prefix>/share
-# from its own path, so the entry launches it directly and a launcher start
-# behaves the same as a start from a terminal.
+# The shell loads the bridge from Tauri's resource dir, <prefix>/lib/aira-desktop,
+# which is where this package installs it, so the entry launches it directly and
+# a launcher start behaves the same as a start from a terminal.
 Exec=/usr/bin/aira-desktop %U
 Icon=io.github.airadesktop
 Terminal=false

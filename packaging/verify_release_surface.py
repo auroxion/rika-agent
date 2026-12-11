@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
-"""Fail closed when the GTK AppImage would ship dormant Aira micro-libraries."""
+"""Fail closed when a package would ship dormant Aira micro-libraries.
+
+The desktop shell loads its bridge, the reviewed micro packages, the sandbox and
+the wheelhouse from Tauri's resource directory: ``<prefix>/lib/<binary name>`` on
+Linux, which is where ``bundle.resources`` puts them and where the Arch package
+installs them. This checks that surface against the bridge's own imports, and
+against a real installed tree when one is given with ``--appdir``.
+"""
 from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "src" / "bridge" / "aira_backend.py"
-BUILDER = ROOT / "packaging" / "build-appimage.sh"
+WHEEL_BUILDER = ROOT / "packaging" / "prepare-wheelhouse.sh"
+SHELL_CONFIG = ROOT / "src-tauri" / "tauri.conf.json"
+PKGBUILD = ROOT / "packaging" / "aur" / "aira-desktop" / "PKGBUILD"
 WHEELHOUSE = ROOT / "resources" / "wheels"
+#: Where a package may put the bridge, the contract packages and the sandbox.
+#: Tauri's resource dir on Linux is <prefix>/lib/<binary name>; share/ is the
+#: older layout, still accepted so a tree installed before the move reads.
+RESOURCE_ROOTS = ("usr/lib/aira-desktop", "usr/share/aira-desktop")
 
 # Every entry is imported directly by the local desktop bridge. Their declared
 # Python dependencies are resolved by uv into the prepared runtime site-packages tree.
@@ -67,20 +81,32 @@ def direct_bridge_imports() -> frozenset[str]:
     return frozenset(imported) - {"desktopbox"}
 
 
+def package_root(appdir: Path) -> Path:
+    """The directory a package installed the bridge and contract packages into."""
+    for candidate in RESOURCE_ROOTS:
+        root = appdir / candidate
+        if (root / "bridge" / "aira_backend.py").is_file():
+            return root
+    raise AssertionError(
+        "the installed tree has no packaged bridge: looked for "
+        + ", ".join(f"{name}/bridge/aira_backend.py" for name in RESOURCE_ROOTS)
+    )
+
+
 def builder_allowlist() -> frozenset[str]:
-    content = BUILDER.read_text(encoding="utf-8")
+    content = WHEEL_BUILDER.read_text(encoding="utf-8")
     match = re.search(
         r"AIRA_RUNTIME_WHEEL_NAMES=\(\n(?P<body>.*?)\n\)",
         content,
         flags=re.DOTALL,
     )
     if match is None:
-        raise AssertionError("GTK AppImage builder has no explicit Aira runtime-wheel allowlist")
+        raise AssertionError("the wheelhouse builder has no explicit Aira runtime-wheel allowlist")
     names = frozenset(re.findall(r'^\s*"([a-z0-9_]+)"\s*$', match.group("body"), flags=re.MULTILINE))
     if not names:
-        raise AssertionError("GTK AppImage runtime-wheel allowlist is empty")
-    if '"$WHEELS"/*.whl' in content or '$WHEELS/*.whl' in content:
-        raise AssertionError("GTK AppImage builder still installs every wheel by wildcard")
+        raise AssertionError("the runtime-wheel allowlist is empty")
+    if "src/micro/*" in content:
+        raise AssertionError("the wheelhouse builder globs the whole micro tree instead of the allowlist")
     return names
 
 
@@ -94,13 +120,13 @@ def wheelhouse_packages() -> frozenset[str]:
 def appdir_packages(appdir: Path) -> frozenset[str]:
     """Which reviewed contract packages the AppDir actually shipped.
 
-    Both packages install them as source at share/aira-desktop/micro/<name>/src,
-    which is the one layout _bootstrap_contract_packages expects. Anything else
-    sitting there is a package nobody reviewed, and it is reported as such.
+    Packages install them as source at <package>/micro/<name>/src, which is the
+    one layout _bootstrap_contract_packages expects. Anything else sitting there
+    is a package nobody reviewed, and it is reported as such.
     """
-    root = appdir / "usr" / "share" / "aira-desktop" / "micro"
+    root = package_root(appdir) / "micro"
     if not root.is_dir():
-        raise AssertionError("AppDir has no packaged micro directory")
+        raise AssertionError("the installed tree has no packaged micro directory")
     packages: set[str] = set()
     for candidate in root.iterdir():
         if not candidate.is_dir():
@@ -134,36 +160,46 @@ def bridge_sibling_imports() -> frozenset[str]:
 
 
 def builder_ships_whole_bridge() -> None:
-    """Both builders must copy the bridge directory, not enumerate its files."""
-    appimage = BUILDER.read_text(encoding="utf-8")
-    if '"$ROOT/src/bridge/."' not in appimage:
-        raise AssertionError(
-            "build-appimage.sh must copy the whole bridge directory ($ROOT/src/bridge/.), "
-            "not a list of files: a list drops every module added later"
-        )
-    pkgbuild = (ROOT / "packaging" / "aur" / "aira-desktop" / "PKGBUILD").read_text(encoding="utf-8")
+    """Every builder must carry the bridge directory, not a list of its files.
+
+    A list drops every module added later, which is how the AppImage shipped a
+    bridge that died on its first sibling import. The shell's bundle.resources
+    maps whole directories, and the PKGBUILD copies them with a trailing dot.
+    """
+    config = json.loads(SHELL_CONFIG.read_text(encoding="utf-8"))
+    resources = config.get("bundle", {}).get("resources") or {}
+    if isinstance(resources, list):
+        resources = {entry: entry for entry in resources}
+    for source, destination in (("../src/bridge", "bridge"), ("../src/external", "external"),
+                                ("../src/micro", "micro")):
+        if resources.get(source) != destination:
+            raise AssertionError(
+                f"tauri.conf.json must bundle {source} as {destination} so the shell finds it "
+                f"beside itself; it has {resources.get(source)!r}"
+            )
+    pkgbuild = PKGBUILD.read_text(encoding="utf-8")
     if '"$src_root/bridge/."' not in pkgbuild:
         raise AssertionError("the PKGBUILD must copy the whole bridge directory ($src_root/bridge/.)")
-    # Both packages install the same layout, and neither copies src/micro
-    # wholesale: that would ship every scaffolding stub in the tree (audit S2).
-    for name, content in (("build-appimage.sh", appimage), ("PKGBUILD", pkgbuild)):
-        if "share/aira-desktop/micro" not in content and "share/micro" not in content:
-            raise AssertionError(f"{name} does not install the contract packages at share/aira-desktop/micro")
-        if 'src/micro/."' in content:
-            raise AssertionError(f"{name} copies the whole micro tree instead of the reviewed packages")
+    if "src/micro/." in pkgbuild:
+        raise AssertionError("the PKGBUILD copies the whole micro tree instead of the reviewed packages")
+    if '"$resources/micro/' not in pkgbuild and "share/micro" not in pkgbuild:
+        raise AssertionError(
+            "the PKGBUILD does not install the contract packages one by one under the "
+            "package's micro directory"
+        )
 
 
 def appdir_bridge_modules(appdir: Path) -> frozenset[str]:
-    bridge = appdir / "usr" / "share" / "aira-desktop" / "bridge"
+    bridge = package_root(appdir) / "bridge"
     if not bridge.is_dir():
-        raise AssertionError("AppDir has no packaged bridge directory")
+        raise AssertionError("the installed tree has no packaged bridge directory")
     return frozenset(path.stem for path in bridge.glob("*.py"))
 
 
 def appdir_external(appdir: Path) -> Path:
-    external = appdir / "usr" / "share" / "aira-desktop" / "external"
+    external = package_root(appdir) / "external"
     if not (external / "desktopbox" / "__init__.py").is_file():
-        raise AssertionError("AppDir has no packaged sandbox at share/aira-desktop/external")
+        raise AssertionError("the installed tree has no packaged sandbox at <package>/external")
     return external
 
 

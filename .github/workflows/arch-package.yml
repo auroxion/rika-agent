@@ -96,12 +96,13 @@ jobs:
             echo "the installed shell cannot load a library it links against" >&2
             exit 1
           fi
-          test -f /usr/share/aira-desktop/bridge/aira_backend.py
-          test -f /usr/share/aira-desktop/external/desktopbox/desktopd/desktopd.py
+          # Tauri's resource dir: the shell looks for the bridge beside itself.
+          test -f /usr/lib/aira-desktop/bridge/aira_backend.py
+          test -f /usr/lib/aira-desktop/external/desktopbox/desktopd/desktopd.py
           test -f /usr/share/applications/aira-desktop.desktop
-          # The GTK client is not part of this package.
-          test ! -d /usr/share/aira-desktop/gtk
-          ls /usr/share/aira-desktop
+          # One layout, not two, and no GTK client.
+          test ! -e /usr/share/aira-desktop
+          ls /usr/lib/aira-desktop
           pacman -Ql aira-desktop | wc -l
 
       - name: The installed layout is the reviewed one
@@ -129,7 +130,7 @@ jobs:
           assert "AIRA_BRIDGE_DIR" not in desktop, "the launcher overrides the bridge location instead of letting the shell find it"
           exec_line = re.search(r"^Exec=(.+)$", desktop, re.M).group(1).strip()
           assert exec_line.startswith("/usr/bin/aira-desktop"), exec_line
-          assert Path("/usr/share/aira-desktop/bridge/aira_backend.py").is_file(), "the shell derives <prefix>/share/aira-desktop/bridge from its own path, and that is not where the bridge landed"
+          assert Path("/usr/lib/aira-desktop/bridge/aira_backend.py").is_file(), "the shell resolves Tauri's resource dir (<prefix>/lib/aira-desktop) and the bridge is not there"
           print("launcher: Exec", exec_line)
           print("launcher: icon", icon, "installed at", installed[0])
           print("launcher: StartupWMClass", wm_class, "matches the shell identifier")
@@ -143,7 +144,7 @@ jobs:
           # it gets is a data directory. Importing the module proved the files
           # are there; this proves the runtime works.
           install -d /tmp/aira-home
-          cd /usr/share/aira-desktop/bridge
+          cd /usr/lib/aira-desktop/bridge
           env -i PATH=/usr/bin:/bin HOME=/tmp/aira-home AIRA_DATA_DIR=/tmp/aira-home/data \
             PYTHONUNBUFFERED=1 python -m uvicorn aira_backend:app \
             --host 127.0.0.1 --port 8799 --log-level warning > /tmp/bridge.log 2>&1 &
@@ -179,6 +180,6 @@ jobs:
         if: failure()
         run: |
           pacman -Q aira-desktop || true
-          ls -R /usr/share/aira-desktop 2>/dev/null | head -50 || true
+          ls -R /usr/lib/aira-desktop 2>/dev/null | head -50 || true
           tail -50 /tmp/bridge.log 2>/dev/null || true
           tail -60 /tmp/build/aira-desktop/src/aira-desktop/build/aira-desktop-*/pkgbuild.log 2>/dev/null || true

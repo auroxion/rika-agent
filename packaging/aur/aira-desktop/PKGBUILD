@@ -44,7 +44,11 @@ build() {
 }
 
 package() {
-  local share="$pkgdir/usr/share/aira-desktop"
+  # Tauri's resource dir on Linux is <prefix>/lib/<binary name>, and that is
+  # where bundle.resources puts the bridge, the sandbox and the contract
+  # packages for the deb and the AppImage. Installing the same layout here means
+  # one path for every package, and the shell finds it without being told.
+  local resources="$pkgdir/usr/lib/aira-desktop"
   cd "${pkgname}"
   # support both old (src/ at repo root) and new (aira/src/ at repo root) layouts
   local src_root="src"
@@ -56,8 +60,8 @@ package() {
   install -Dm0755 src-tauri/target/release/aira-desktop "$pkgdir/usr/bin/aira-desktop"
 
   # the bridge the shell starts, and the contract packages it imports
-  install -d "$share"/{bridge,micro,external}
-  cp -r "$src_root/bridge/." "$share/bridge/"
+  install -d "$resources"/{bridge,micro,external}
+  cp -r "$src_root/bridge/." "$resources/bridge/"
   # Only the reviewed contract packages, at the same path the AppImage uses:
   # shipping every directory in src/micro would install scaffolding stubs too.
   local reviewed=(
@@ -72,9 +76,9 @@ package() {
     # Tree directories use hyphens, the import name uses underscores.
     source_dir="$src_root/micro/$package"
     [[ -d "$source_dir" ]] || source_dir="$src_root/micro/${package//_/-}"
-    cp -r "$source_dir" "$share/micro/$package"
+    cp -r "$source_dir" "$resources/micro/$package"
   done
-  cp -r "$src_root/external/desktopbox/." "$share/external/desktopbox/"
+  cp -r "$src_root/external/desktopbox/." "$resources/external/desktopbox/"
 
   # launcher entry: it points the shell at the installed bridge, because the
   # shell looks for the bridge beside itself and this package installs it once,
