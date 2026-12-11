@@ -9921,7 +9921,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     message_tasks: set[asyncio.Task[Any]] = set()
     socket_chat_ids: set[str] = {chat_id}
 
-    async def _run_message_operation(operation: Any, target_chat: ChatRuntime) -> None:
+    async def _run_message_operation(
+        operation: Any, target_chat: ChatRuntime, request_label: str = "unknown"
+    ) -> None:
         """Run a long request without blocking this socket's control-frame reader."""
         try:
             await operation
@@ -9937,13 +9939,25 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            _LOG.error("websocket_message_operation_failed chat_id=%s type=%s", target_chat.chat_id, type(error).__name__)
+            # Log what failed and what it was doing, with the traceback: the type
+            # alone ("StoreValidationError") is not enough to act on, and this is
+            # the only record of a failed chat turn once the socket is gone.
+            _LOG.error(
+                "websocket_message_operation_failed chat_id=%s request=%s type=%s error=%s",
+                target_chat.chat_id,
+                request_label,
+                type(error).__name__,
+                redact_for_log(str(error), limit=600),
+                exc_info=True,
+            )
             try:
                 await websocket.send_json({"type": "error", "message": "The request failed inside the local bridge.", "chat_id": target_chat.chat_id})
             except (WebSocketDisconnect, RuntimeError):
                 pass
 
-    async def _schedule_message_operation(operation: Any, target_chat: ChatRuntime) -> None:
+    async def _schedule_message_operation(
+        operation: Any, target_chat: ChatRuntime, request_label: str = "unknown"
+    ) -> None:
         if len(message_tasks) >= 8:
             await websocket.send_json({
                 "type": "error", "code": "busy",
@@ -9953,7 +9967,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             if hasattr(operation, "close"):
                 operation.close()
             return
-        task = asyncio.create_task(_run_message_operation(operation, target_chat))
+        task = asyncio.create_task(_run_message_operation(operation, target_chat, request_label))
         message_tasks.add(task)
         task.add_done_callback(message_tasks.discard)
 
@@ -9985,6 +9999,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await _schedule_message_operation(
                     handle_message(websocket, chat, str(frame.get("text", "")), frame.get("mode")),
                     chat,
+                    f"message mode={frame.get('mode') or 'auto'} chars={len(str(frame.get('text', '')))}",
                 )
             elif frame_type == "retry_message":
                 message_id = frame.get("user_message_id")
@@ -9994,6 +10009,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await _schedule_message_operation(
                     stream_provider_message(websocket, chat, "", retry_user_message_id=message_id),
                     chat,
+                    f"retry_message id={message_id}",
                 )
             elif frame_type == "cancel":
                 cancel_event = runtime.chat_runs.cancel_event(chat.chat_id)

@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from uuid import uuid4
 
 # The bridge is a module in src/bridge, not an installed package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -71,7 +72,7 @@ def test_an_unknown_tool_needs_a_machine():
 
 
 def test_a_local_tool_runs_with_no_engine():
-    conversation = bridge.runtime.store.create_conversation("chat-tool-req-1", "Tool requirement")
+    conversation = bridge.runtime.store.create_conversation(f"chat-{uuid4().hex}", "Tool requirement")
     run = _executor(conversation.conversation_id)
     result = run("memory_search", {"query": "anything at all"})
     assert isinstance(result, str)
@@ -79,7 +80,7 @@ def test_a_local_tool_runs_with_no_engine():
 
 
 def test_a_tool_that_needs_a_machine_refuses_without_one():
-    conversation = bridge.runtime.store.create_conversation("chat-tool-req-2", "Tool requirement")
+    conversation = bridge.runtime.store.create_conversation(f"chat-{uuid4().hex}", "Tool requirement")
     run = _executor(conversation.conversation_id)
     with pytest.raises(bridge.ToolExecutionError) as failure:
         run("shell", {"command": "echo hello"})

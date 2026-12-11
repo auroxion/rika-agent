@@ -324,7 +324,10 @@ alongside it. Before calling a release stable, the project still needs:
   python3 check.py --only bot # suites whose name contains "bot"
   ```
 
-  It exits non-zero on any failure, and every suite it cannot run here is listed
+  It finds a tests directory one level deep under `src` and also directly under
+  `src/bridge`, which is where the bridge's own tests live: before that, a whole
+  directory of tests silently was not in the run, and a green run was a lie about
+  them. It exits non-zero on any failure, and every suite it cannot run here is listed
   as skipped with the reason (no container engine, no cargo toolchain, no built
   frontend) instead of quietly dropping out of the run. The suites it finds are
   `src/micro/*/tests` (store migrations, provider adapters, bot hosts),
