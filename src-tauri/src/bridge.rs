@@ -265,6 +265,12 @@ fn start_with(
         python_path
     );
     let log_stdout = log.try_clone().map_err(|error| format!("bridge log: {error}"))?;
+    // The child's own stdout and stderr go to the log, but the shell's verdict on
+    // the launch has to go there too: with the runtime at --log-level warning a
+    // healthy start and a silent death both left the log holding only the header,
+    // which is exactly the ambiguity that made a real install impossible to read.
+    let mut outcome = log.try_clone().map_err(|error| format!("bridge log: {error}"))?;
+    let _ = writeln!(outcome, "    waiting for /health on 127.0.0.1:{port} (45s)");
     // Anything the bridge reports from here belongs to this launch.
     let _ = std::fs::remove_file(data_dir.join("bridge.startup-error"));
 
@@ -287,18 +293,32 @@ fn start_with(
         .stderr(Stdio::from(log))
         .spawn()
         .map_err(|error| {
+            let _ = writeln!(outcome, "    spawn failed: {error}");
             with_log(format!("could not start the bridge with {interpreter}: {error}"), data_dir)
         })?;
+    let _ = writeln!(outcome, "    spawned, pid {}", child.id());
 
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let started_at = Instant::now();
+    let deadline = started_at + Duration::from_secs(45);
     loop {
         if health_ok(port) {
+            let _ = writeln!(
+                outcome,
+                "    ready: /health answered after {} ms",
+                started_at.elapsed().as_millis()
+            );
             break;
         }
         if let Ok(Some(status)) = child.try_wait() {
+            let _ = writeln!(outcome, "    the child exited while starting: {status}");
             return Err(with_log(format!("the bridge exited while starting ({status})"), data_dir));
         }
         if Instant::now() >= deadline {
+            let _ = writeln!(
+                outcome,
+                "    timeout: no /health after 45 s, killing pid {}",
+                child.id()
+            );
             let _ = child.kill();
             let _ = child.wait();
             return Err(with_log(
@@ -309,8 +329,16 @@ fn start_with(
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    let token = read_token(&data_dir.join("bridge.token"), deadline)
-        .map_err(|error| with_log(error, data_dir))?;
+    let token = match read_token(&data_dir.join("bridge.token"), deadline) {
+        Ok(token) => {
+            let _ = writeln!(outcome, "    handover: token read, the window gets 127.0.0.1:{port}");
+            token
+        }
+        Err(error) => {
+            let _ = writeln!(outcome, "    handover failed: {error}");
+            return Err(with_log(error, data_dir));
+        }
+    };
     Ok(BridgeProcess {
         child,
         base_url: format!("http://127.0.0.1:{port}"),
@@ -393,6 +421,10 @@ mod tests {
         assert!(error.contains("bridge.log"), "the error names the log: {error}");
         let logged = std::fs::read_to_string(data_dir.join("bridge.log")).unwrap();
         assert!(logged.contains("starting:"), "the log opens with the invocation: {logged}");
+        assert!(
+            logged.contains("the child exited while starting"),
+            "the log records how the launch ended, not only that it began: {logged}"
+        );
         assert!(logged.contains("failing-python"), "the header names the interpreter: {logged}");
         std::fs::remove_dir_all(&root).ok();
     }
