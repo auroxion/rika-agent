@@ -145,6 +145,15 @@ fn open_bridge_log(data_dir: &Path) -> Result<std::fs::File, String> {
         .map_err(|error| format!("bridge log {}: {error}", path.display()))
 }
 
+/// Append one line to a bridge log from outside a launch, so the shell's own
+/// steps land in the same file as the runtime's output.
+pub fn note(data_dir: &Path, line: &str) {
+    let path = bridge_log_path(data_dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "    {line}");
+    }
+}
+
 /// Which build wrote this log. Packaging sets AIRA_BUILD_VERSION to the version
 /// with its pkgrel, because two packages that behave differently must not be
 /// indistinguishable from a log file or from `pacman -Q`.

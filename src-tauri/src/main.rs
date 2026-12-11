@@ -304,6 +304,16 @@ fn bridge_status(app: AppHandle) -> serde_json::Value {
         .and_then(|mut guard| guard.as_mut().map(|process| process.is_alive()))
         .unwrap_or(false);
     let error = app.state::<Shell>().bridge_error.lock().ok().and_then(|slot| slot.clone());
+    // The page asks for this on mount. Seeing it in the log proves the page is
+    // talking to the shell at all, which is the difference between "the window
+    // never got the endpoint" and "the window has no shell IPC".
+    bridge::note(
+        &data_dir(app),
+        &format!(
+            "page asked for bridge status: running={running} error={}",
+            error.as_deref().unwrap_or("none")
+        ),
+    );
     serde_json::json!({ "running": running, "error": error })
 }
 
@@ -482,11 +492,19 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
                 .map(|process| endpoint_script(&process.base_url, &process.token, &shell.launch))
         })
     };
+    // Whether the page was handed an endpoint at all is the difference between
+    // "the window never learned where the runtime is" and "it knew and could not
+    // reach it", and only the shell knows it.
+    let injected = script.is_some();
     if let Some(script) = script {
         builder = builder.initialization_script(&script);
     }
 
     let window = builder.build()?;
+    bridge::note(
+        &directory,
+        &format!("window built: endpoint injected={injected}"),
+    );
 
     // A window remembered on a display that is no longer attached would open
     // off-screen, which looks like the app failing to start.

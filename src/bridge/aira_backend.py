@@ -1767,6 +1767,35 @@ async def _bridge_lifespan(_app: FastAPI):
 
 app = FastAPI(title="Aira Desktop Artifact Bridge", lifespan=_bridge_lifespan)
 
+#: A window that says it cannot connect while /health answers is a question about
+#: who is talking to whom, and the bridge is the only party that sees both sides.
+#: The first few requests are logged at warning level, which is what the shell runs
+#: at, so they land in its log; a handful, so a busy runtime stays quiet.
+_FIRST_REQUESTS_LOGGED = 0
+_FIRST_REQUESTS_LIMIT = 10
+
+
+def _note_first_request(method: str, path: str, status: int, request: Request) -> None:
+    global _FIRST_REQUESTS_LOGGED
+    if _FIRST_REQUESTS_LOGGED >= _FIRST_REQUESTS_LIMIT:
+        return
+    _FIRST_REQUESTS_LOGGED += 1
+    _LOG.warning(
+        "first_request %s %s -> %s origin=%s token=%s",
+        method,
+        path,
+        status,
+        "yes" if request.headers.get("origin") else "no",
+        "yes" if request.headers.get("x-aira-bridge-token") else "no",
+    )
+
+
+@app.middleware("http")
+async def _log_first_requests(request: Request, call_next):
+    response = await call_next(request)
+    _note_first_request(request.method, request.url.path, response.status_code, request)
+    return response
+
 # The web frontend runs on its own origin (vite dev server, later the Tauri shell),
 # so browser preflights have to be answered here. The bridge token remains the
 # authorization boundary; this pattern only decides which local pages may try a
@@ -1878,6 +1907,10 @@ async def require_local_bridge_auth(request: Request, call_next: Any) -> Any:
     if request.url.path != "/health":
         supplied = request.headers.get("x-aira-bridge-token", "")
         if not supplied or not hmac.compare_digest(supplied, runtime.bridge_token):
+            # A request refused here never reaches the logging middleware inside
+            # this one, and "the page called without a token" is exactly the case
+            # worth seeing, so it is recorded here under the same budget.
+            _note_first_request(request.method, request.url.path, 401, request)
             return JSONResponse(
                 status_code=401,
                 content={"detail": {"code": "authentication", "message": "Authenticate with the local Aira desktop client."}},
