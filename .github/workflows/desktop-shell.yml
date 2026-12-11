@@ -223,6 +223,23 @@ jobs:
           test ! -e /usr/share/aira-desktop
           PYTHONPATH=/usr/lib/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
 
+      # The bridge finds its built-in skills at parents[1]/skills from its own
+      # module, which in an installed package is /usr/lib/aira-desktop/skills. A
+      # bundle.resources entry that leaves skills out installs cleanly and ships
+      # an app with no built-in skill at all, so the path is resolved the way the
+      # bridge resolves it rather than asserted by hand.
+      - name: The built-in skills are where the bridge resolves them
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('/usr/lib/aira-desktop/bridge/aira_backend.py').resolve().parents[1] / 'skills'
+          assert root.is_dir(), f'no built-in skills directory at {root}'
+          skills = sorted(p.parent.name for p in root.glob('*/SKILL.md'))
+          assert skills, f'{root} holds no skill'
+          assert 'code-review' in skills, skills
+          print(f'{len(skills)} built-in skills at {root}')
+          PY
+
       # The check that would have caught a deb with no bridge in it: install it,
       # start it the way a desktop session does, and wait for the runtime's own
       # health route to answer.

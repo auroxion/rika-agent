@@ -49,6 +49,7 @@
       "../src/bridge": "bridge",
       "../src/external": "external",
       "../src/micro": "micro",
+      "../src/skills": "skills",
       "../resources/wheels/site-packages": "python"
     }
   },
