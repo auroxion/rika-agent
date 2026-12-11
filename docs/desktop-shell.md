@@ -97,10 +97,12 @@ from `src/`, and declares `python3` and `xdg-utils` next to the WebKit, GTK and
 appindicator libraries. The product name is `aira-desktop` (no space) with
 `mainBinaryName` set, so the binary, the launcher and `/usr/lib/aira-desktop`
 are all space-free; `packaging/aira-desktop.desktop` names the window class
-`io.github.airadesktop`. The bridge's Python dependencies are not in the deb yet:
-the wheelhouse `packaging/prepare-wheelhouse.sh` builds is not in the tree, so CI
-installs them with pip to prove the installed app starts its runtime and answers
-`/health`.
+`io.github.airadesktop`. The bridge's Python dependencies come from the `wheelhouse` job:
+`prepare-wheelhouse.sh` resolves them for the oldest supported interpreter (3.10,
+`x86_64-manylinux_2_28`) rather than the runner's, the bundle job copies
+`resources/wheels` in, and the deb installs `site-packages` at
+`/usr/share/aira-desktop/python`, which the shell puts on `PYTHONPATH`. The
+install job then installs the deb, starts it under xvfb and waits for `/health`.
 
 ## Bridge sidecar
 

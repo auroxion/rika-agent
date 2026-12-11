@@ -46,7 +46,8 @@
         "files": {
           "/usr/share/aira-desktop/bridge": "../src/bridge",
           "/usr/share/aira-desktop/external": "../src/external",
-          "/usr/share/aira-desktop/micro": "../src/micro"
+          "/usr/share/aira-desktop/micro": "../src/micro",
+          "/usr/share/aira-desktop/python": "../resources/wheels/site-packages"
         }
       }
     }

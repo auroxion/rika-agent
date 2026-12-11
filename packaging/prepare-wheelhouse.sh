@@ -113,7 +113,15 @@ done
 # Third-party dependencies only. The reviewed Aira packages ship as source at
 # share/aira-desktop/micro in both packages, so installing them here as well
 # would put two copies of the same module on the path and let the wheel win.
-"$UV" pip install --python "$PYTHON" --target "$RUNTIME_SITE" \
+# Resolve for the oldest interpreter the package supports, on the oldest glibc
+# the wheels may assume. Resolving with the runner's own Python produces wheels
+# tied to that ABI (a cp312 argon2-cffi-bindings fails to import on a user's
+# 3.13), which is a package that only works on the machine that built it.
+AIRA_TARGET_PYTHON="${AIRA_TARGET_PYTHON:-3.10}"
+AIRA_TARGET_PLATFORM="${AIRA_TARGET_PLATFORM:-x86_64-manylinux_2_28}"
+"$UV" pip install --target "$RUNTIME_SITE" \
+  --python-version "$AIRA_TARGET_PYTHON" \
+  --python-platform "$AIRA_TARGET_PLATFORM" \
   -r "$WHEELS/runtime-requirements.txt"
 
 (

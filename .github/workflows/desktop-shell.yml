@@ -91,9 +91,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  wheelhouse:
+    name: prepare the Python wheelhouse
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      # The wheels are resolved for the oldest supported interpreter, not for the
+      # runner's, so the package does not depend on the ABI of the build machine.
+      - name: Build the wheelhouse
+        run: PYTHON=python3 bash packaging/prepare-wheelhouse.sh
+
+      - name: Upload the wheelhouse
+        uses: actions/upload-artifact@v4
+        with:
+          name: aira-wheelhouse
+          path: resources/wheels
+          if-no-files-found: error
+          retention-days: 14
+
   bundle:
     name: build the desktop bundle
-    needs: check
+    needs: [check, wheelhouse]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout source
@@ -106,6 +134,12 @@ jobs:
             build-essential curl file pkg-config \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libxdo-dev libfuse2
+
+      - name: Download the wheelhouse
+        uses: actions/download-artifact@v4
+        with:
+          name: aira-wheelhouse
+          path: resources/wheels
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -170,22 +204,14 @@ jobs:
             libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1
           sudo dpkg -i bundle/*.deb || (sudo apt-get install -f -y && sudo dpkg -i bundle/*.deb)
 
-      # The bridge is not a Debian package, so its Python deps are installed the
-      # same way prepare-wheelhouse.sh collects them. Bundling them is the next
-      # step; this run proves the installed app finds its bridge and starts it.
-      - name: Install the bridge's Python dependencies
-        run: |
-          names=$(python3 - <<'PY'
-          import re, pathlib
-          text = pathlib.Path('packaging/prepare-wheelhouse.sh').read_text()
-          block = text.split('AIRA_RUNTIME_WHEEL_NAMES=(', 1)[1].split(')', 1)[0]
-          print(' '.join(line.strip().strip('"') for line in block.splitlines() if line.strip().strip('"')))
-          PY
-          )
-          python3 -m pip install --break-system-packages $names
-
+      # The package is self-contained: the bridge and its dependencies are both
+      # inside it, so nothing is installed with pip here.
       - name: The packaged bridge is where the shell looks for it
-        run: test -f /usr/share/aira-desktop/bridge/aira_backend.py
+        run: |
+          test -f /usr/share/aira-desktop/bridge/aira_backend.py
+          test -d /usr/share/aira-desktop/python/fastapi
+          test -d /usr/share/aira-desktop/python/uvicorn
+          PYTHONPATH=/usr/share/aira-desktop/python python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import")'
 
       # The check that would have caught a deb with no bridge in it: install it,
       # start it the way a desktop session does, and wait for the runtime's own

@@ -169,6 +169,32 @@ def main() -> int:
         "WindowEvent::Focused(true)" in main_rs and "clear_finished" in main_rs,
     )
 
+    deb = config["bundle"]["linux"]["deb"]
+    files = deb.get("files", {})
+    check(
+        "the deb carries the bridge, its siblings and its dependencies",
+        all(target in files for target in (
+            "/usr/share/aira-desktop/bridge",
+            "/usr/share/aira-desktop/external",
+            "/usr/share/aira-desktop/micro",
+            "/usr/share/aira-desktop/python",
+        )),
+        ", ".join(sorted(files)),
+    )
+    check(
+        "the deb declares what the app actually needs at runtime",
+        {"python3", "xdg-utils", "libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"}
+        <= set(deb.get("depends", [])),
+        ", ".join(deb.get("depends", [])),
+    )
+    check(
+        "installed paths have no spaces in them",
+        " " not in config["productName"]
+        and all(" " not in target for target in files)
+        and " " not in str(config.get("mainBinaryName", "")),
+        config["productName"],
+    )
+
     bridge_rs = (ROOT / "src-tauri" / "src" / "bridge.rs").read_text()
     check(
         "the shell finds the bridge where the release package puts it",
