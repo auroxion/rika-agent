@@ -5901,6 +5901,21 @@ async def _pump_terminal(websocket: WebSocket, chat: ChatRuntime, guest_session_
         raise
 
 
+#: Titles the client sets on a chat it just created. A generated title may
+#: replace one of these, and nothing a person typed.
+_AUTO_TITLE_PLACEHOLDERS = frozenset({"New chat"})
+
+
+def _title_is_automatic(title: str, user_text: str) -> bool:
+    """Whether the app chose this conversation title rather than the person.
+
+    Automatic naming exists to improve the placeholder a new chat starts with.
+    It used to replace any unchanged title, so a chat a person named before its
+    first message came back with a generated name and their words were gone.
+    """
+    return title.strip() in _AUTO_TITLE_PLACEHOLDERS or title == _title_from_first_message(user_text)
+
+
 def _title_from_first_message(text: str) -> str:
     """Derive a readable, user-authored initial title before automatic naming."""
     normalized = " ".join(text.split())
@@ -5942,6 +5957,8 @@ async def _auto_name_conversation(
         return
     current = runtime.store.get_conversation(chat.chat_id)
     if current is None or current.title != expected_title:
+        return
+    if not _title_is_automatic(current.title, user_text):
         return
     if not runtime.chat_runs.begin_naming(chat.chat_id):
         return

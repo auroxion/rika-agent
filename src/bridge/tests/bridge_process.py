@@ -206,7 +206,9 @@ class Bridge:
                         continue
                     frames.append(frame)
                     kind = str(frame.get("type") or "")
-                    if kind in {stop, "message_complete", "message_failed", "background_queued"}:
+                    if kind in {"message_complete", "message_failed", "background_queued"}:
+                        break
+                    if kind == stop and (stop != "message" or frame.get("final")):
                         break
             return frames
 
