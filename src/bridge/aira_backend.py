@@ -7427,30 +7427,37 @@ assert {tool.name for tool in _AGENT_TOOLS} == set(_AGENT_TOOL_METADATA), (
 # parts end-to-end; a provider's catalog flag alone is not an image pipeline.
 _PROVIDER_IMAGE_INPUT_ENABLED = False
 
+def _tool_may_be_offered(tool: ToolSpec, *, vision_capable: bool) -> bool:
+    """Whether the model may be shown this tool at all, given the user's settings.
+
+    One function decides, because the failure this replaces was per-tool: a
+    setting enforced where the tool runs and forgotten where the tool is offered,
+    so a person turned something off and the model kept being handed a tool that
+    could only refuse. Every setting that governs a tool belongs here, next to
+    the others, and a tool with no setting is offered.
+    """
+    metadata = _AGENT_TOOL_METADATA.get(tool.name)
+    if metadata is None:
+        return True
+    if metadata.category == "gui" and not (vision_capable and _PROVIDER_IMAGE_INPUT_ENABLED):
+        return False
+    if tool.name == "generate_image":
+        # Only when the user turned drawing on and named a model that can draw.
+        return _resilience_setting("image.generation_enabled", False) is True and _model_reference(
+            _resilience_setting("image.model", None)
+        ) is not None
+    if tool.name == "conversation_search":
+        return _conversation_search_enabled()
+    if tool.name == "web_search":
+        return _web_search_setting("tools.web_search", True) is True
+    return True
+
+
 def _agent_tools_for_model(chat_id: str) -> tuple[ToolSpec, ...]:
-    """Expose GUI tools only when model capability and image transport both exist."""
+    """The tools this chat may be offered, filtered in one place."""
     selected = _selected_model_option(chat_id)
     vision_capable = selected is not None and Capability.VISION.value in selected.get("capabilities", ())
-    tools = _AGENT_TOOLS if vision_capable and _PROVIDER_IMAGE_INPUT_ENABLED else tuple(
-        tool for tool in _AGENT_TOOLS if _AGENT_TOOL_METADATA[tool.name].category != "gui"
-    )
-    # Drawing pictures is only offered when the user turned it on and named a
-    # model that can draw, so the model never sees a tool that would refuse.
-    if _resilience_setting("image.generation_enabled", False) is not True or _model_reference(
-        _resilience_setting("image.model", None)
-    ) is None:
-        tools = tuple(tool for tool in tools if tool.name != "generate_image")
-    # Same rule for conversation search: it is opt-in, so a person who has not
-    # turned it on should not have the model spending a call on it only to be
-    # told it is disabled. The executor still refuses if it is reached another
-    # way, so the setting is enforced twice, not assumed once.
-    if not _conversation_search_enabled():
-        tools = tuple(tool for tool in tools if tool.name != "conversation_search")
-    # Web search is on by default and can be turned off; when it is off the model
-    # should not be offered a tool that will only refuse. Same rule as above.
-    if _web_search_setting("tools.web_search", True) is not True:
-        tools = tuple(tool for tool in tools if tool.name != "web_search")
-    return tools
+    return tuple(tool for tool in _AGENT_TOOLS if _tool_may_be_offered(tool, vision_capable=vision_capable))
 
 _AGENT_TOOL_CATEGORIES = frozenset(metadata.category for metadata in _AGENT_TOOL_METADATA.values())
 
