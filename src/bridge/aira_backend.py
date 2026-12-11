@@ -1784,12 +1784,16 @@ def _note_first_request(method: str, path: str, status: int, request: Request) -
     if _FIRST_REQUESTS_LOGGED >= _FIRST_REQUESTS_LIMIT:
         return
     _FIRST_REQUESTS_LOGGED += 1
+    # The origin's value, not just its presence: "the window reached us from
+    # tauri://localhost" and "something reached us from http://127.0.0.1:5173" are
+    # different answers to the same question, and this log is where that question
+    # gets asked.
     _LOG.warning(
         "first_request %s %s -> %s origin=%s token=%s",
         method,
         path,
         status,
-        "yes" if request.headers.get("origin") else "no",
+        (request.headers.get("origin") or "(none)")[:120],
         "yes" if request.headers.get("x-aira-bridge-token") else "no",
     )
 
@@ -1805,7 +1809,12 @@ async def _log_first_requests(request: Request, call_next):
 # authorization boundary; this pattern only decides which local pages may try a
 # call. It matches the socket's own origin rule: any loopback host on any port,
 # because a harness or a second dev server may serve the UI from its own port.
-_WEB_ORIGIN_PATTERN = r"^https?://(localhost|127\.0\.0\.1|\[::1\]|tauri\.localhost)(:\d+)?$"
+# The packaged window loads the app over Tauri's custom scheme, so its origin is
+# `tauri://localhost`, not an http one. The socket has always accepted that scheme;
+# this pattern did not, which left the window's own page refused by CORS.
+_WEB_ORIGIN_PATTERN = (
+    r"^(https?://(localhost|127\.0\.0\.1|\[::1\]|tauri\.localhost)(:\d+)?|(tauri|app)://localhost)$"
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=_WEB_ORIGIN_PATTERN,

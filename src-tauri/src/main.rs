@@ -453,6 +453,42 @@ fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
     }
 }
 
+/// Let the window's own page call the runtime.
+///
+/// The packaged window loads the app over Tauri's custom scheme, so on Linux its
+/// origin is `tauri://localhost`. WebKit refuses cross-origin requests from a
+/// page on a custom scheme unless that scheme is registered as CORS-enabled, and
+/// wry registers `tauri` as secure but not CORS-enabled. The result is the
+/// failure that looks like a dead runtime: the page renders, its first request to
+/// the bridge never leaves the webview, and the bridge log shows nothing at all -
+/// not even a preflight.
+///
+/// This is the registration wry does not make. It changes no permission the page
+/// has: the bridge still checks its token on every call.
+#[cfg(target_os = "linux")]
+fn allow_app_scheme_cross_origin(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let result = window.with_webview(|webview| {
+        use webkit2gtk::{SecurityManagerExt, WebContextExt, WebViewExt};
+        let Some(context) = webview.inner().context() else {
+            return;
+        };
+        let Some(manager) = context.security_manager() else {
+            return;
+        };
+        manager.register_uri_scheme_as_cors_enabled("tauri");
+    });
+    if let Err(error) = result {
+        // Worth saying out loud: without it the window cannot reach its runtime.
+        eprintln!("[aira] could not allow the app scheme to make cross-origin requests: {error}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn allow_app_scheme_cross_origin(_app: &AppHandle) {}
+
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let directory = data_dir(app);
     let saved = window_state::load(&directory);
@@ -645,6 +681,7 @@ pub fn run() {
                 }
             }
             build_window(&handle)?;
+            allow_app_scheme_cross_origin(&handle);
             tray::build(&handle)?;
             watch_bridge(handle.clone());
             Ok(())

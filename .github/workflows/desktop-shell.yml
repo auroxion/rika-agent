@@ -352,6 +352,16 @@ jobs:
                 echo "note: no page asked the shell for its bridge; either the runner did not render a webview or the window did not load the app" >&2
                 tail -20 "$log" >&2
               fi
+              # Advisory for the same reason, and the more interesting half: if a
+              # webview did render, the page's own request to the bridge should be
+              # in this log, with the origin it came from. A page that mounted but
+              # never reached the bridge is the failure this log exists to show.
+              if grep -q 'first_request' "$log"; then
+                echo "the page reached the bridge:"
+                grep -m3 'first_request' "$log"
+              else
+                echo "note: no request from a page in the bridge log; either no webview rendered here or the page could not reach the bridge" >&2
+              fi
               echo "bridge log: ${log}"
               head -5 "$log"
               exit 0
