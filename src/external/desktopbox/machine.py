@@ -52,6 +52,17 @@ def create_kwargs(spec: MachineSpec, image: str | None = None, *,
     else is mounted: no workspace, no engine socket, no home directory.
     """
     spec.socket_dir.mkdir(parents=True, exist_ok=True)
+    # The desktop runs as the image's own unprivileged user, and the host cannot
+    # map that uid to itself without root, so the channel directory has to be
+    # writable by a uid this process does not own. Sticky, like /tmp: whoever can
+    # reach it can use the control channel, which is the same trust as the
+    # desktop itself. Without this the desktop dies at startup with
+    # "PermissionError: [Errno 13] Permission denied" binding its socket, which
+    # is exactly what the first real image did in CI.
+    try:
+        spec.socket_dir.chmod(0o1777)
+    except OSError:
+        pass
     requested = network_override or str(spec.network.value)
     network = {
         "none": "none",
