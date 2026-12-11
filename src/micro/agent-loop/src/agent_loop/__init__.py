@@ -5,8 +5,8 @@ typed events, executes requested tools through a caller-supplied executor, and
 feeds results back until the model stops calling tools, the step budget is
 exhausted, or cancellation is requested. It owns no I/O and no secrets.
 
-Loop hardening rules are adapted from the DeepSeek harness, re-specified for
-this project's stdlib-first design (see ``etc/TODO.md`` §1d (archived)):
+Loop hardening rules are adapted from the DeepSeek harness and re-specified for
+this project's stdlib-first design:
 
 * caller history is validated and tool-call/result pairing is enforced before
   the first request, so the provider never sees an unanswered assistant turn;
