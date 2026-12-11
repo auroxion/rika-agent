@@ -151,6 +151,20 @@ def main() -> int:
         and "fn base64_encode" in main_rs,
     )
 
+    tray_rs = (ROOT / "src-tauri" / "src" / "tray.rs").read_text()
+    check(
+        "the tray says what the app is doing, not just its name",
+        "pub fn describe" in tray_rs
+        and "set_tooltip" in tray_rs
+        and "finished replies" in tray_rs
+        and "set_tray_status" in main_rs,
+    )
+
+    check(
+        "the tray count clears when the window is looked at again",
+        "WindowEvent::Focused(true)" in main_rs and "clear_finished" in main_rs,
+    )
+
     check(
         "a link opens in the desktop browser instead of replacing the app",
         "on_navigation" in main_rs and "open_externally" in main_rs,

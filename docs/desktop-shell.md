@@ -73,6 +73,13 @@ Show/hide, New chat, Quit. Left click toggles the window. New chat emits
 `aira:new-chat` into the webview, which the router turns into a navigation to
 `/`.
 
+The tooltip carries state, because the icon stays the placeholder until the real
+artwork is chosen: `Aira Desktop`, `Aira Desktop: working` while a run is in
+flight, and `Aira Desktop: N finished replies` once replies land while the window
+is hidden. The page calls `set_tray_status` when a backgrounded run finishes
+(the same moment it raises the notification); focusing the window clears the
+count.
+
 Single instance: a second launch focuses the window that is already running
 instead of starting a second bridge.
 

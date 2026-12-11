@@ -272,6 +272,14 @@ fn set_window_title(window: tauri::Window, title: String) {
     let _ = window.set_title(if trimmed.is_empty() { "Aira" } else { trimmed });
 }
 
+/// What the page knows and the shell cannot: a run started, or a run finished
+/// while the window was hidden. The tray turns that into its tooltip.
+#[tauri::command]
+fn set_tray_status(app: tauri::AppHandle, working: bool, finished: u32) {
+    app.state::<tray::Status>().set(working, finished);
+    tray::refresh(&app);
+}
+
 #[tauri::command]
 fn hide_window(window: tauri::Window) {
     let _ = window.hide();
@@ -505,6 +513,12 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
                 let _ = handle.emit("aira:files-refused", refused);
             }
         }
+        WindowEvent::Focused(true) => {
+            // The user is looking at the window again, so the tray stops
+            // counting replies they have already seen.
+            handle.state::<tray::Status>().clear_finished();
+            tray::refresh(&handle);
+        }
         WindowEvent::CloseRequested { api, .. } => {
             let shell = handle.state::<Shell>();
             if !shell.quitting.load(Ordering::SeqCst) {
@@ -533,6 +547,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_notification::init())
+        .manage(tray::Status::default())
         .manage(Shell {
             bridge: Mutex::new(None),
             geometry: Mutex::new(None),
@@ -557,7 +572,8 @@ pub fn run() {
             bridge_status,
             restart_bridge,
             quit_app,
-            set_window_title
+            set_window_title,
+            set_tray_status
         ])
         .setup(|app| {
             let handle = app.handle().clone();

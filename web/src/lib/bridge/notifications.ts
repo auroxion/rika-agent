@@ -74,6 +74,22 @@ async function notifyFromShell(body: string): Promise<boolean> {
   }
 }
 
+let finishedWhileHidden = 0
+
+/**
+ * The tray cannot see the page's state, so the page tells it. The icon stays the
+ * placeholder, which leaves the tooltip as the surface that can carry this.
+ */
+async function tellTray(working: boolean, finished: number): Promise<void> {
+  if (!isDesktopShell()) return
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('set_tray_status', { working, finished })
+  } catch {
+    // An older shell without the command is not a reason to fail a notification.
+  }
+}
+
 export async function notifyWorkEvent(event: WorkEvent, title: string): Promise<void> {
   if (typeof window === 'undefined') return
   // Only when the window is in the background; a visible chat already shows the reply.
@@ -81,6 +97,10 @@ export async function notifyWorkEvent(event: WorkEvent, title: string): Promise<
   const values = await loadPreferences()
   if (!allowed(event, values)) return
   const body = BODY[event](title)
+  // Counted only while the window is hidden, which is the only time the count is
+  // news; the shell clears it when the window is focused again.
+  finishedWhileHidden += 1
+  void tellTray(false, finishedWhileHidden)
   if (await notifyFromShell(body)) return
   if (typeof Notification === 'undefined') return
   let permission = Notification.permission
