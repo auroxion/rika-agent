@@ -140,7 +140,14 @@ code, kbd, pre, samp {
   .btn-sm { min-height: 40px; }
 }
 
-.field { display: grid; gap: 6px; }
+/* One column, and it is the container's width. Without the explicit track a
+   grid takes its columns from the content's intrinsic size, and inside a
+   <fieldset> - whose box is sized by its content - that collapsed to the width
+   of a radio button: the labels then wrapped in a 64px column, and because the
+   row centres its items they spilled upward over the fields above. */
+.field { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.field > * { min-width: 0; }
+fieldset.field { min-inline-size: 0; }
 .field > label, .field-label { font-size: 13px; font-weight: 500; color: var(--ink-2); }
 .field-hint { font-size: 13px; color: var(--ink-3); }
 .field-error { font-size: 13px; color: var(--danger); }

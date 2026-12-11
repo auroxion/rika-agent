@@ -40,7 +40,10 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .input-prefix .input { border: 0; background: transparent; box-shadow: none; }
 .input-prefix .input:focus-visible { box-shadow: none; }
 .skill-picks { margin: 0; padding: 0; border: 0; display: grid; gap: 4px; min-width: 0; }
-.check { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+/* A label whose text wraps must grow downward from its own row. Centring a tall
+   item in a short row is what let wrapped text draw over the row above. */
+.check { display: flex; align-items: flex-start; gap: 10px; min-height: 36px; min-width: 0; padding: 6px 0; }
+.check > span { min-width: 0; flex: 1 1 auto; line-height: 1.45; }
 .check input { width: 18px; height: 18px; accent-color: var(--ink); }
 @media (pointer: coarse) { .check { min-height: var(--tap); } }
 .avatar { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface-2); font: 500 18px var(--font-display); }

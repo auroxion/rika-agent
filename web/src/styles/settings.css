@@ -86,7 +86,11 @@
 @container page (max-width: 640px) { .modelselect { justify-items: stretch; } .modelselect .select { width: 100%; } }
 .setting-control .select { min-width: min(220px, 100%); max-width: 100%; }
 
-.check { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); flex: none; }
+/* Scoped to the input. As a bare `.check` this rule also matched the bot form's
+   `<label class="check">` rows - stylesheets are global - and gave each row a
+   18px width: the label text wrapped in a 64px column, grew to 242px tall, and
+   the row's centring drew it over the fields above and below. */
+input.check { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); flex: none; }
 .checks { display: grid; gap: 6px; }
 .checkrow { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14.5px; cursor: pointer; }
 @media (pointer: coarse) { .checkrow { min-height: var(--tap); } .check { width: 22px; height: 22px; } }
