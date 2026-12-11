@@ -902,3 +902,126 @@ def test_the_test_console_shows_what_a_group_would_do() -> None:
 
     answered = asyncio.run(manager.test_turn(record, "@aira_test_bot are we on for lunch", as_group=True))
     assert [entry.method for entry in answered] == ["test console", "test reply"]
+
+
+def test_a_two_minute_run_costs_a_bounded_number_of_edits() -> None:
+    """The rhythm, not luck, is what keeps a long run under Telegram's limit."""
+    api = FakeApi()
+    now = [0.0]
+    sink = TelegramSink(
+        api=api,
+        chat_id=9001,
+        message_id=1,
+        bubble=WorkBubble(agent_name="Aira"),
+        on_block_answer=_no_answer,
+        throttle=0.8,
+        clock=lambda: now[0],
+    )
+
+    async def scenario() -> None:
+        for second in range(120):
+            now[0] = float(second)
+            sink._dirty = True  # noqa: SLF001
+            await sink._maybe_flush()  # noqa: SLF001
+
+    asyncio.run(scenario())
+    edits = len([call for call in api.calls if call[0] == "editMessageText"])
+    # A flat 0.8s throttle would be 150 edits; the ramp keeps it well under.
+    assert 10 < edits < 90, f"{edits} edits in two minutes"
+
+
+def test_a_long_run_slows_the_bubble_instead_of_flooding_it() -> None:
+    now = [0.0]
+    sink = TelegramSink(
+        api=FakeApi(),
+        chat_id=9001,
+        message_id=1,
+        bubble=WorkBubble(agent_name="Aira"),
+        on_block_answer=_no_answer,
+        throttle=0.8,
+        clock=lambda: now[0],
+    )
+    assert sink._edit_interval() == 0.8  # noqa: SLF001
+    now[0] = 30.0
+    assert sink._edit_interval() == 1.5  # noqa: SLF001
+    now[0] = 90.0
+    assert sink._edit_interval() == 2.5  # noqa: SLF001
+
+
+def test_a_telegram_429_quiets_the_bubble_then_draws_it_again() -> None:
+    api = FakeApi()
+    now = [0.0]
+    sink = TelegramSink(
+        api=api,
+        chat_id=9001,
+        message_id=1,
+        bubble=WorkBubble(agent_name="Aira"),
+        on_block_answer=_no_answer,
+        throttle=0.0,
+        clock=lambda: now[0],
+    )
+    attempts = {"n": 0}
+
+    async def limited(chat_id: int, message_id: int, text: str, **kwargs: Any) -> None:
+        attempts["n"] += 1
+        raise TelegramError("editMessageText", "Too Many Requests: retry after 7", code=429, retry_after=7.0)
+
+    api.edit_message_text = limited  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        sink.bubble.note("working")
+        sink._dirty = True  # noqa: SLF001
+        await sink.flush()
+        assert attempts["n"] == 1
+        # Within the quiet window nothing is attempted, and the bubble stays dirty.
+        now[0] = 3.0
+        sink._dirty = True  # noqa: SLF001
+        await sink._maybe_flush()  # noqa: SLF001
+        assert attempts["n"] == 1
+        assert sink._dirty is True  # noqa: SLF001
+        # After it, the bubble is drawn again.
+        now[0] = 8.0
+        sink._dirty = True  # noqa: SLF001
+        await sink._maybe_flush()  # noqa: SLF001
+        assert attempts["n"] == 2
+
+    asyncio.run(scenario())
+
+
+def test_retry_now_says_so_before_the_next_turn_takes_over() -> None:
+    api = FakeApi()
+    host = _host_with(api, FakeRunner())
+
+    async def scenario() -> None:
+        task = asyncio.create_task(host._countdown_retry(9001, "bot-bot-test-9001", 100, 30))  # noqa: SLF001
+        await asyncio.sleep(0)
+        await host._on_callback({  # noqa: SLF001
+            "id": "cb4",
+            "data": "retry",
+            "from": {"id": 42},
+            "message": {"message_id": 100, "chat": {"id": 9001}},
+        })
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(scenario())
+    texts = [call[1]["text"] for call in api.calls if call[0] == "editMessageText"]
+    assert any("retrying now" in text.lower() for text in texts), texts
+
+
+def test_a_telegram_429_shortens_the_countdown_instead_of_deepening_it() -> None:
+    """Counting down through Telegram's own limit would only make it worse."""
+    api = FakeApi()
+    edits = {"n": 0}
+
+    async def limited(chat_id: int, message_id: int, text: str, **kwargs: Any) -> None:
+        edits["n"] += 1
+        raise TelegramError("editMessageText", "Too Many Requests: retry after 10", code=429, retry_after=10.0)
+
+    api.edit_message_text = limited  # type: ignore[method-assign]
+    host = _host_with(api, FakeRunner())
+
+    result = asyncio.run(host._countdown_retry(9001, "bot-bot-test-9001", 100, 30))  # noqa: SLF001
+    assert result is True
+    # 30 seconds at 1s per step would be 30 edits; skipping ahead by the asked 10
+    # leaves three attempts.
+    assert edits["n"] == 3, edits["n"]

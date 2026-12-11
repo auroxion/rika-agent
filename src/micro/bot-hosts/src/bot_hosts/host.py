@@ -556,8 +556,9 @@ class BotHost:
         event = asyncio.Event()
         self._retry_events[chat_id] = event
         self.logger.info("bot_rate_limited", extra={"bot_id": self.record.bot_id})
+        remaining = max(1, seconds)
         try:
-            for remaining in range(max(1, seconds), 0, -1):
+            while remaining > 0:
                 try:
                     await self.api.edit_message_text(
                         telegram_chat_id,
@@ -566,13 +567,29 @@ class BotHost:
                         f"Retrying in {remaining}s.",
                         reply_markup=retry_keyboard(),
                     )
-                except TelegramError:
-                    pass
+                except TelegramError as error:
+                    if error.code == 429 or error.retry_after:
+                        # Telegram itself is rate limiting the countdown edits.
+                        # Counting down at one per second would only deepen it, so
+                        # the wait skips ahead by exactly what it asked for.
+                        remaining = max(0, remaining - int(error.retry_after or 1))
                 try:
                     await asyncio.wait_for(event.wait(), timeout=1.0)
-                    return True
                 except asyncio.TimeoutError:
+                    remaining -= 1
                     continue
+                # "Retry now": say so before the next turn replaces the bubble, so
+                # the button never looks like it did nothing.
+                try:
+                    await self.api.edit_message_text(
+                        telegram_chat_id,
+                        message_id,
+                        f"<b>{escape_html(self.record.agent_name)}</b> is retrying now…",
+                        reply_markup=stop_keyboard(),
+                    )
+                except TelegramError:
+                    pass
+                return True
             return True
         finally:
             self._retry_events.pop(chat_id, None)

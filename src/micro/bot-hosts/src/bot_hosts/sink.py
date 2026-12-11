@@ -96,6 +96,10 @@ class TelegramSink:
     export: dict[str, str] | None = None
     attachments: list[Path] = field(default_factory=list)
     _last_flush: float = 0.0
+    #: When the run started, so the edit rhythm can slow down as it gets long.
+    _started_at: float | None = None
+    #: Telegram asked us to wait: no edit before this clock reading.
+    _quiet_until: float = 0.0
     _dirty: bool = False
     _closed: bool = False
     _counter: int = 0
@@ -256,10 +260,32 @@ class TelegramSink:
         return
 
     # -- flushing -----------------------------------------------------------
+    def _edit_interval(self) -> float:
+        """How often the bubble may be edited, given how long the run has been going.
+
+        Telegram throttles edits to one message, and a long run would otherwise
+        spend its whole budget on spinner frames: a 60-second turn at the base
+        throttle is 75 edits. The rhythm starts responsive, because that is when
+        the user is watching, and stretches out so the last minute of a long run
+        costs a handful of edits instead of a wall of 429s.
+        """
+        if self._started_at is None:
+            self._started_at = self.clock()
+        age = self.clock() - self._started_at
+        if age < 20:
+            return self.throttle
+        if age < 60:
+            return max(self.throttle, 1.5)
+        return max(self.throttle, 2.5)
+
     async def _maybe_flush(self) -> None:
         if self._closed:
             return
-        if self.clock() - self._last_flush < self.throttle:
+        now = self.clock()
+        if now < self._quiet_until:
+            # Telegram asked for quiet; the bubble stays dirty and is drawn later.
+            return
+        if now - self._last_flush < self._edit_interval():
             return
         await self.flush()
 
@@ -276,6 +302,12 @@ class TelegramSink:
             await self.api.edit_message_text(self.chat_id, self.message_id, text, reply_markup=markup)
         except TelegramError as error:
             if "not modified" in error.description.lower():
+                return
+            if error.code == 429 or error.retry_after:
+                # Telegram's own limit, not the bridge's: wait exactly as long as
+                # it asked, keep the bubble dirty, and draw the state afterwards.
+                self._quiet_until = self.clock() + float(error.retry_after or 1.0)
+                self._dirty = True
                 return
             # A rejected entity usually means the model emitted HTML-looking
             # text; retry once as plain text so the answer is never lost.
