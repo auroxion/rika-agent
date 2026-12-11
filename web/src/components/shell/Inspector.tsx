@@ -13,6 +13,7 @@ import { ToolCallView } from '../chat/ToolCallView'
 import { Icon } from '../common/Icon'
 import { ChatFiles } from './ChatFiles'
 import { ChatPromptPicker } from '../chat/ChatPromptPicker'
+import { ChatGoal } from '../chat/ChatGoal'
 import { ChatMachine } from '../chat/ChatMachine'
 import { ChatBranches } from '../chat/ChatBranches'
 import { ChatToolPolicy } from '../chat/ChatToolPolicy'
@@ -151,6 +152,7 @@ export function Inspector() {
               </div>
               <p className="muted desc">{DENSITY_LABEL[density]} transcript size. The same setting as Appearance in Settings.</p>
 
+              <ChatGoal chatId={chat.id} />
               <ChatMachine chatId={chat.id} />
               <ChatBranches chatId={chat.id} />
               <ChatToolPolicy chatId={chat.id} />
