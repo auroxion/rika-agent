@@ -653,7 +653,9 @@ mod tests {
     fn a_dropped_binary_is_refused_with_a_reason() {
         let directory = std::env::temp_dir().join(format!("aira-drop-bin-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("photo.png");
+        // A zip is the case with no path through the composer: images and PDFs
+        // are accepted as bytes, everything else is refused out loud.
+        let path = directory.join("archive.zip");
         std::fs::write(&path, [0u8, 1, 2, 3]).unwrap();
         let (accepted, refused) = read_dropped(std::slice::from_ref(&path));
         assert!(accepted.is_empty());
