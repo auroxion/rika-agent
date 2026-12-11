@@ -308,7 +308,7 @@ fn bridge_status(app: AppHandle) -> serde_json::Value {
     // talking to the shell at all, which is the difference between "the window
     // never got the endpoint" and "the window has no shell IPC".
     bridge::note(
-        &data_dir(app),
+        &data_dir(&app),
         &format!(
             "page asked for bridge status: running={running} error={}",
             error.as_deref().unwrap_or("none")
