@@ -119,6 +119,13 @@ try:
     shot, meta = machine.client().screenshot()
     check("the display is live after the restart", shot[:4] == b"\x89PNG" and meta.get("width", 0) > 0,
           f"{meta.get('width')}x{meta.get('height')}")
+    # A screenshot of the empty root looks exactly like a working desktop from
+    # the socket side. What matters is that something is mapped to look at.
+    mapped = machine.client().ping().get("windows")
+    check("a window is mapped after the restart", bool(mapped), f"mapped windows={mapped}")
+    readiness = manager.readiness(NAME)
+    check("readiness says when the display is blank",
+          (readiness.windows != 0) or ("blank" in readiness.detail), readiness.detail)
 
     client = machine.client()
     pages = [entry for entry in client.cdp_targets() if entry.get("type") == "page"]

@@ -36,6 +36,18 @@ fi
 
 echo "[aira-desktop] starting openbox"
 openbox --sm-disable >/tmp/openbox.log 2>&1 &
+OPENBOX_PID=$!
+
+# A desktop with no window manager maps nothing: the browser's window stays
+# unmapped, every screenshot is the empty root, and clicks and keys have no
+# target while the control agent still answers. Refuse instead of serving a
+# blank desktop that looks healthy from the socket side.
+sleep 1
+if ! kill -0 "$OPENBOX_PID" 2>/dev/null; then
+    echo "[aira-desktop] openbox did not stay up; the desktop would have no window manager" >&2
+    tail -5 /tmp/openbox.log >&2 2>/dev/null || true
+    exit 78
+fi
 
 echo "[aira-desktop] starting chromium (devtools on ${CHROMIUM_PORT})"
 # Chromium refuses to run as root with its own sandbox on. Dropping that sandbox

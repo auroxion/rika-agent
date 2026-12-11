@@ -319,11 +319,15 @@ class DesktopHandler(socketserver.StreamRequestHandler):
     def dispatch(self, method: str, params: dict[str, Any]) -> tuple[dict[str, Any], bytes | None]:
         desktop = self.desktop
         if method == "ping":
+            # ``windows`` is how many top-level windows are actually mapped. A
+            # desktop whose control agent answers but draws nothing is not
+            # ready, and only the display itself can say which it is.
             return {
                 "protocol": PROTOCOL_VERSION,
                 "pid": os.getpid(),
                 "display": desktop.display_name,
                 "geometry": self._geometry(),
+                "windows": len(desktop.windows()),
                 "chromium": chromium_devtools(),
             }, None
         if method == "screenshot":

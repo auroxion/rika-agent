@@ -27,10 +27,12 @@ class MachineReadiness:
     ready: bool
     detail: str = ""
     checked_at: float = field(default_factory=time.time)
+    windows: int = -1
 
     def to_dict(self) -> dict[str, Any]:
         return {"machine_id": self.machine_id, "state": self.state.value,
-                "ready": self.ready, "detail": self.detail, "checked_at": self.checked_at}
+                "ready": self.ready, "detail": self.detail, "checked_at": self.checked_at,
+                "windows": self.windows}
 
 
 @dataclass
@@ -237,10 +239,20 @@ class ContainerMachineManager:
         if machine is None:
             return MachineReadiness(machine_id, MachineState.ABSENT, False, "no such machine")
         try:
-            machine.client().ping()
-            return MachineReadiness(machine_id, machine.state, True, "control channel answering")
+            ping = machine.client().ping()
         except Exception as error:
             return MachineReadiness(machine_id, machine.state, False, str(error))
+        # An answering channel is not a drawn desktop. Say which one it is: a
+        # blank display looks identical to a working one from the socket side,
+        # and every click and keystroke lands nowhere on it.
+        mapped = int(ping.get("windows", -1))
+        if mapped == 0:
+            return MachineReadiness(machine_id, machine.state, True,
+                                    "control channel answering; no window is mapped, "
+                                    "so the display is blank and input has no target",
+                                    windows=0)
+        return MachineReadiness(machine_id, machine.state, True, "control channel answering",
+                                windows=mapped)
 
     def wait_ready(self, machine_id: str, *, timeout_seconds: float = 180.0) -> None:
         deadline = time.monotonic() + timeout_seconds
