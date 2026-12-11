@@ -1,5 +1,7 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { bridgeConfig } from '../../lib/bridge/config'
+import { bridgeFetch } from '../../lib/bridge/rest'
 import { useSettings } from '../../lib/store/settings'
 import { useSkills } from '../../lib/store/skills'
 import { reportError } from '../../lib/store/ui'
@@ -9,6 +11,55 @@ import { Group, Panel, Row, Switch } from './controls'
  * The skills the runtime offers, and one local switch: turning the @ menu off
  * only hides what this app can pick, so the hint says exactly that.
  */
+interface SkillCapability {
+  id: string
+  title: string
+  skills: string[]
+  description: string
+  python_modules: string[]
+  commands: string[]
+  installable: boolean
+}
+
+/**
+ * The optional runtime capabilities a skill may need, and whether they can be
+ * installed safely. The bridge lists them and nothing showed them, so a skill
+ * that silently needs a module looked the same as one that needs nothing.
+ */
+function SkillCapabilities() {
+  const [items, setItems] = useState<SkillCapability[] | null>(null)
+  useEffect(() => {
+    const config = bridgeConfig()
+    if (!config) return
+    let live = true
+    bridgeFetch<{ capabilities: SkillCapability[] }>(config, '/api/skill-capabilities')
+      .then((body) => { if (live) setItems(body.capabilities ?? []) })
+      .catch(() => { if (live) setItems([]) })
+    return () => { live = false }
+  }, [])
+  if (!items || items.length === 0) return null
+  return (
+    <Group title="Optional capabilities">
+      <ul className="plainlist">
+        {items.map((item) => (
+          <li key={item.id} className="setting-row">
+            <div className="setting-text">
+              <p className="setting-title">{item.title}</p>
+              <p className="setting-hint desc">{item.description}</p>
+              {item.skills.length > 0 && (
+                <p className="setting-hint mono">needed by {item.skills.join(', ')}</p>
+              )}
+            </div>
+            <div className="setting-control">
+              <span className="tool-meta muted">{item.installable ? 'installable' : 'built in'}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Group>
+  )
+}
+
 export function SkillsSection() {
   const enabled = useSettings((s) => s.skills.enabled)
   const patch = useSettings((s) => s.patch)
@@ -41,6 +92,7 @@ export function SkillsSection() {
           ))}
         </ul>
       </Group>
+      <SkillCapabilities />
     </Panel>
   )
 }

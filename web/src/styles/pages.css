@@ -22,6 +22,11 @@
 .row-meta { flex: none; font-size: 13px; }
 @media (max-width: 560px) { .row-meta { display: none; } }
 .row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+/* A history list opens under its row, so the actions wrap instead of squeezing it. */
+li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; }
+.memory-history { flex-basis: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
+.memory-revision + .memory-revision { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.memory-revision-text { font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
 .skill-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 4px; border-bottom: 1px solid var(--line); }
 .skill-row[data-enabled='false'] .row-title, .skill-row[data-enabled='false'] .row-sub { color: var(--ink-3); }
 .skill-trigger { font-weight: 400; font-size: 13px; }

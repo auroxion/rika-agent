@@ -83,6 +83,52 @@ function fullMemoryPath(scope: string, path: string): string {
   return `${root}/${trimmed}`
 }
 
+interface Revision {
+  revision_id: string
+  revision: number
+  content: string
+  author: string | null
+  created_at: string
+}
+
+/** Every saved version of one note, since the panel could restore an archived
+ *  node but never show what a note used to say. */
+function NodeHistory({ nodeId }: { nodeId: string }) {
+  const config = bridgeConfig()
+  const [revisions, setRevisions] = useState<Revision[] | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!config) return
+    let live = true
+    bridgeFetch<{ revisions: Revision[] }>(config, `/api/memory/${encodeURIComponent(nodeId)}/history`)
+      .then((body) => { if (live) setRevisions(body.revisions ?? []) })
+      .catch((failure) => { if (live) setError(failure instanceof ApiError ? failure.message : 'The history could not be read.') })
+    return () => { live = false }
+  }, [config, nodeId])
+
+  return (
+    <div className="memory-history">
+      {error && <p className="field-error">{error}</p>}
+      {!error && !revisions && <p className="field-hint">Reading the saved versions.</p>}
+      {revisions && revisions.length === 0 && <p className="field-hint">No saved versions yet.</p>}
+      {revisions && revisions.length > 0 && (
+        <ol className="plainlist">
+          {revisions.map((revision) => (
+            <li key={revision.revision_id} className="memory-revision">
+              <p className="field-hint">
+                v{revision.revision} · {new Date(revision.created_at).toLocaleString()}
+                {revision.author ? ` · ${revision.author}` : ''}
+              </p>
+              <p className="memory-revision-text">{revision.content}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
 export function BridgeMemorySection() {
   const config = useMemo(() => bridgeConfig(), [])
   const [body, setBody] = useState<MemoryBody | null>(null)
@@ -93,6 +139,7 @@ export function BridgeMemorySection() {
   const [path, setPath] = useState('notes/setup.md')
   const [scope, setScope] = useState('profile')
   const [note, setNote] = useState('')
+  const [historyFor, setHistoryFor] = useState<string | null>(null)
   const prefs = useBridgeSettings(['memory.write_enabled', 'memory.excerpt_enabled'])
 
   const load = useCallback(
@@ -306,6 +353,15 @@ export function BridgeMemorySection() {
                     </p>
                   </div>
                   <div className="row-actions">
+                    {!node.deleted && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setHistoryFor(historyFor === node.node_id ? null : node.node_id)}
+                      >
+                        {historyFor === node.node_id ? 'Hide history' : 'History'}
+                      </button>
+                    )}
                     {!node.deleted && node.consent_state === 'proposed' && (
                       <button
                         type="button"
@@ -336,6 +392,7 @@ export function BridgeMemorySection() {
                       </button>
                     )}
                   </div>
+                  {historyFor === node.node_id && <NodeHistory nodeId={node.node_id} />}
                 </li>
               ))}
             </ul>
