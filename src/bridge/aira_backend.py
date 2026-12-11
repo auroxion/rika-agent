@@ -4726,17 +4726,17 @@ async def _stage_chat_attachment(
     workspace = _select_workspace_root(path.parent)
     chat.workspace_root = Path(workspace.root_path)
     snapshot = runtime.workspaces.read_file(workspace, path.name)
-    text_content = _text_attachment_content(snapshot)
-    converted_with: str | None = None
-    if text_content is None and snapshot.media_type == "application/pdf":
-        text_content = await asyncio.to_thread(_pdf_attachment_text, chat, path, label=label or path.name)
-        if text_content is not None:
-            converted_with = "guest-pdftotext"
     resolved_media_type = snapshot.media_type
     if media_type and resolved_media_type in {"", "application/octet-stream"}:
         # A caller that knows what it sent (Telegram says image/jpeg) wins over a
         # generic guess from the file name.
         resolved_media_type = media_type
+    text_content = _text_attachment_content(snapshot)
+    converted_with: str | None = None
+    if text_content is None and resolved_media_type == "application/pdf":
+        text_content = await asyncio.to_thread(_pdf_attachment_text, chat, path, label=label or path.name)
+        if text_content is not None:
+            converted_with = "guest-pdftotext"
     item = PendingAttachment(
         attachment_id=f"attachment-{uuid4().hex}",
         workspace=workspace,
@@ -6362,80 +6362,6 @@ def _vision_model_reference(chat_id: str) -> tuple[ProviderProfile, str] | None:
     return None
 
 
-async def _transcribe_pending_images(chat: ChatRuntime) -> dict[str, Any]:
-    """Turn attached pictures into text with a vision model, before the request.
-
-    A chat request cannot carry image bytes, so without this an attached picture
-    reaches the model as a file name. Failures are reported per picture in run
-    metadata instead of silently dropping the attachment.
-    """
-    images = [
-        item
-        for item in chat.pending_attachments
-        if (item.media_type or "").startswith("image/") and not item.text_content
-    ]
-    if not images:
-        return {}
-    if _resilience_setting("multimodal.transcribe_images", True) is not True:
-        return {
-            "images_not_described": [item.label for item in images],
-            "image_note": "describing attached images is turned off",
-        }
-    target = _vision_model_reference(chat.chat_id)
-    if target is None:
-        return {
-            "images_not_described": [item.label for item in images],
-            "image_note": "no connected model can see images",
-        }
-    profile, model_id = target
-    configured_prompt = _resilience_setting("multimodal.transcribe_prompt", "")
-    prompt = configured_prompt if isinstance(configured_prompt, str) and configured_prompt.strip() else _TRANSCRIBE_PROMPT_FALLBACK
-    limit_mb = _resilience_setting("multimodal.max_image_mb", 8)
-    limit_bytes = (limit_mb if isinstance(limit_mb, int) and not isinstance(limit_mb, bool) else 8) * 1024 * 1024
-    described: list[str] = []
-    failed: dict[str, str] = {}
-    for item in images:
-        try:
-            snapshot = runtime.workspaces.read_file(item.workspace, item.relative_path)
-        except (AiraError, OSError):
-            failed[item.label] = "the file could not be read"
-            continue
-        content = bytes(getattr(snapshot, "content", b"") or b"")
-        if not content:
-            failed[item.label] = "the file is empty"
-            continue
-        if len(content) > limit_bytes:
-            failed[item.label] = f"larger than the {limit_bytes // (1024 * 1024)} MB limit"
-            continue
-        try:
-            text = await asyncio.to_thread(
-                describe_image,
-                profile,
-                model_id,
-                image=content,
-                media_type=getattr(snapshot, "media_type", None) or item.media_type,
-                prompt=prompt,
-                resolve_credential=DesktopRuntime._resolve_credential,
-            )
-        except AiraError as error:
-            failed[item.label] = error.message
-            continue
-        except Exception:  # a provider fault must not lose the whole turn
-            failed[item.label] = "the description failed"
-            continue
-        if not text:
-            failed[item.label] = "the model returned no description"
-            continue
-        item.text_content = f"[What this image shows, described by {model_id}]\n{text}"
-        described.append(item.label)
-    metadata: dict[str, Any] = {}
-    if described:
-        metadata["images_described"] = described
-    if failed:
-        metadata["images_not_described"] = failed
-    return metadata
-
-
 #: What a recording is asked to become. Kept in the settings so the wording is
 #: the user's, and plain by default: a transcript, not a summary.
 _TRANSCRIBE_AUDIO_PROMPT_DEFAULT = (
@@ -6483,44 +6409,121 @@ def _audio_transcription_note() -> str:
     return "No model that can hear audio is available for this chat."
 
 
-async def _transcribe_pending_audio(chat: ChatRuntime) -> dict[str, Any]:
-    """Turn attached voice notes into text before the request, like images.
+@dataclass(frozen=True)
+class _AttachmentText:
+    """How one kind of attachment becomes text before the request is sent.
 
-    A chat request cannot carry a recording, so without this a voice note reaches
-    the model as a file name. Failures are reported per recording in run metadata
-    with the exact reason, never a generic one.
+    A chat request cannot carry image bytes or a recording, so without this an
+    attachment reaches the model as a file name. Each row says what to pick out
+    of the pending attachments, which model reads it, and what to say when it
+    cannot be read. A new kind of attachment is a row here, not a second copy of
+    the loop below.
     """
-    recordings = [
+
+    #: run metadata: what was read, and what could not be (a list, then a map)
+    done_key: str
+    failed_key: str
+    #: run metadata: one sentence on why nothing was read at all
+    note_key: str
+    #: the setting that turns this kind off, and the sentence that says so
+    off_setting: str
+    off_note: str
+    #: the setting holding the instruction given to the model, and its default
+    prompt_setting: str
+    prompt_fallback: str
+    #: the setting holding the size ceiling, and its default in megabytes
+    limit_setting: str
+    limit_default_mb: int
+    #: which pending attachments are this kind
+    matches: Callable[[str], bool]
+    #: the model that can read this kind for a chat
+    model_reference: Callable[[str], tuple[ProviderProfile, str] | None]
+    #: why no model could, and what the user can do about it
+    unavailable_note: Callable[[], str]
+    #: the provider call, and the keyword it takes the bytes under
+    describe: Callable[..., Any]
+    payload_key: str
+    #: what to say per attachment when the provider call or the model fails
+    failed_note: str
+    empty_note: str
+    #: how the text is marked up before it reaches the model
+    prefix: str
+
+
+_IMAGE_TEXT = _AttachmentText(
+    done_key="images_described",
+    failed_key="images_not_described",
+    note_key="image_note",
+    off_setting="multimodal.transcribe_images",
+    off_note="describing attached images is turned off",
+    prompt_setting="multimodal.transcribe_prompt",
+    prompt_fallback=_TRANSCRIBE_PROMPT_FALLBACK,
+    limit_setting="multimodal.max_image_mb",
+    limit_default_mb=8,
+    matches=lambda media_type: media_type.startswith("image/"),
+    model_reference=_vision_model_reference,
+    unavailable_note=lambda: "no connected model can see images",
+    describe=describe_image,
+    payload_key="image",
+    failed_note="the description failed",
+    empty_note="the model returned no description",
+    prefix="[What this image shows, described by {model_id}]\n",
+)
+
+_AUDIO_TEXT = _AttachmentText(
+    done_key="audio_transcribed",
+    failed_key="audio_not_transcribed",
+    note_key="audio_note",
+    off_setting="multimodal.transcribe_audio",
+    off_note="transcribing voice notes is turned off",
+    prompt_setting="multimodal.transcribe_audio_prompt",
+    prompt_fallback=_TRANSCRIBE_AUDIO_PROMPT_DEFAULT,
+    limit_setting="multimodal.max_audio_mb",
+    limit_default_mb=20,
+    matches=lambda media_type: media_type.lower().startswith(_AUDIO_MEDIA_TYPES),
+    model_reference=_audio_model_reference,
+    unavailable_note=_audio_transcription_note,
+    describe=describe_audio,
+    payload_key="audio",
+    failed_note="the transcription failed",
+    empty_note="the model returned no transcript",
+    prefix="[Voice note, written down by {model_id}]\n",
+)
+
+
+async def _attachment_text(chat: ChatRuntime, kind: _AttachmentText) -> dict[str, Any]:
+    """Read one kind of pending attachment as text, per attachment.
+
+    A failure is reported against the attachment that caused it in run metadata,
+    with the real reason kept in the log, so one unreadable file never loses the
+    turn and never shows the user a provider's internal error text.
+    """
+    items = [
         item
         for item in chat.pending_attachments
-        if any((item.media_type or "").lower().startswith(prefix) for prefix in _AUDIO_MEDIA_TYPES)
-        and not item.text_content
+        if kind.matches(item.media_type or "") and not item.text_content
     ]
-    if not recordings:
+    if not items:
         return {}
-    if _resilience_setting("multimodal.transcribe_audio", True) is not True:
-        return {
-            "audio_not_transcribed": [item.label for item in recordings],
-            "audio_note": "transcribing voice notes is turned off",
-        }
-    target = _audio_model_reference(chat.chat_id)
+    if _resilience_setting(kind.off_setting, True) is not True:
+        return {kind.failed_key: [item.label for item in items], kind.note_key: kind.off_note}
+    target = kind.model_reference(chat.chat_id)
     if target is None:
-        return {
-            "audio_not_transcribed": [item.label for item in recordings],
-            "audio_note": _audio_transcription_note(),
-        }
+        return {kind.failed_key: [item.label for item in items], kind.note_key: kind.unavailable_note()}
     profile, model_id = target
-    configured_prompt = _resilience_setting("multimodal.transcribe_audio_prompt", "")
+    configured_prompt = _resilience_setting(kind.prompt_setting, "")
     prompt = (
         configured_prompt
         if isinstance(configured_prompt, str) and configured_prompt.strip()
-        else _TRANSCRIBE_AUDIO_PROMPT_DEFAULT
+        else kind.prompt_fallback
     )
-    limit_mb = _resilience_setting("multimodal.max_audio_mb", 20)
-    limit_bytes = (limit_mb if isinstance(limit_mb, int) and not isinstance(limit_mb, bool) else 20) * 1024 * 1024
-    transcribed: list[str] = []
+    limit_mb = _resilience_setting(kind.limit_setting, kind.limit_default_mb)
+    limit_bytes = (
+        limit_mb if isinstance(limit_mb, int) and not isinstance(limit_mb, bool) else kind.limit_default_mb
+    ) * 1024 * 1024
+    done: list[str] = []
     failed: dict[str, str] = {}
-    for item in recordings:
+    for item in items:
         try:
             snapshot = runtime.workspaces.read_file(item.workspace, item.relative_path)
         except (AiraError, OSError):
@@ -6535,31 +6538,42 @@ async def _transcribe_pending_audio(chat: ChatRuntime) -> dict[str, Any]:
             continue
         try:
             text = await asyncio.to_thread(
-                describe_audio,
+                kind.describe,
                 profile,
                 model_id,
-                audio=content,
-                media_type=getattr(snapshot, "media_type", None) or item.media_type,
+                media_type=item.media_type or getattr(snapshot, "media_type", None),
                 prompt=prompt,
                 resolve_credential=DesktopRuntime._resolve_credential,
+                **{kind.payload_key: content},
             )
         except AiraError as error:
             failed[item.label] = error.message
             continue
-        except Exception:  # a provider fault must not lose the whole turn
-            failed[item.label] = "the transcription failed"
+        except Exception as error:  # a provider fault must not lose the whole turn
+            _LOG.warning("%s failed for %s: %s", kind.describe.__name__, item.label, error)
+            failed[item.label] = kind.failed_note
             continue
         if not text:
-            failed[item.label] = "the model returned no transcript"
+            failed[item.label] = kind.empty_note
             continue
-        item.text_content = f"[Voice note, written down by {model_id}]\n{text}"
-        transcribed.append(item.label)
+        item.text_content = kind.prefix.format(model_id=model_id) + text
+        done.append(item.label)
     metadata: dict[str, Any] = {}
-    if transcribed:
-        metadata["audio_transcribed"] = transcribed
+    if done:
+        metadata[kind.done_key] = done
     if failed:
-        metadata["audio_not_transcribed"] = failed
+        metadata[kind.failed_key] = failed
     return metadata
+
+
+async def _transcribe_pending_images(chat: ChatRuntime) -> dict[str, Any]:
+    """Turn attached pictures into text with a vision model, before the request."""
+    return await _attachment_text(chat, _IMAGE_TEXT)
+
+
+async def _transcribe_pending_audio(chat: ChatRuntime) -> dict[str, Any]:
+    """Turn attached voice notes into text with a model that hears, before the request."""
+    return await _attachment_text(chat, _AUDIO_TEXT)
 
 
 #: Default agent-run budgets; all four are overridable from settings (finding W26).

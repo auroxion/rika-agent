@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import mimetypes
 import os
 import stat
 import subprocess
@@ -16,6 +17,34 @@ from desktop_store import DesktopStore
 from resilience_kit import AiraError, ErrorCode
 
 from .models import ChangeState, FileSnapshot, GitFileState, GitStatus, StagedChange, WorkspaceSelection
+
+
+#: Types this service reports by suffix. A snapshot's media type decides whether an
+#: attachment is inlined as text, sent to a model as a picture or a recording, or
+#: converted from a PDF, so a suffix missing here does not read as "unknown": it
+#: reads as a file nothing can open. The rest is left to the system's own table.
+_MEDIA_TYPES = {
+    ".py": "text/x-python",
+    ".md": "text/markdown",
+    ".json": "application/json",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
+    ".webm": "audio/webm",
+    ".flac": "audio/flac",
+    ".mp4": "video/mp4",
+}
 
 
 class WorkspaceService:
@@ -138,8 +167,8 @@ class WorkspaceService:
 
     @staticmethod
     def _media_type(path: Path) -> str:
-        suffixes = {".py": "text/x-python", ".md": "text/markdown", ".json": "application/json", ".txt": "text/plain"}
-        return suffixes.get(path.suffix.lower(), "application/octet-stream")
+        suffix = path.suffix.lower()
+        return _MEDIA_TYPES.get(suffix) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
     @staticmethod
     def _diff(relative_path: str, before: bytes | None, after: bytes) -> str:
