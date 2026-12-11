@@ -165,6 +165,12 @@ def main() -> int:
         "WindowEvent::Focused(true)" in main_rs and "clear_finished" in main_rs,
     )
 
+    bridge_rs = (ROOT / "src-tauri" / "src" / "bridge.rs").read_text()
+    check(
+        "the shell finds the bridge where the release package puts it",
+        'join("share").join("aira-desktop").join("bridge")' in bridge_rs,
+    )
+
     check(
         "a link opens in the desktop browser instead of replacing the app",
         "on_navigation" in main_rs and "open_externally" in main_rs,

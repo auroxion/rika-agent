@@ -83,6 +83,13 @@ count.
 Single instance: a second launch focuses the window that is already running
 instead of starting a second bridge.
 
+### Where the packaged shell looks for the bridge
+
+In order: `AIRA_BRIDGE_DIR`, the Tauri resource directory, `<prefix>/share/aira-desktop/bridge`
+derived from the executable (`/usr/bin/aira-desktop` gives `/usr/share/aira-desktop/bridge`,
+the layout `packaging/check_packaged_layout.py` builds and verifies), then the source
+tree for a dev build.
+
 ## Bridge sidecar
 
 The shell starts the bridge and points the web at it.

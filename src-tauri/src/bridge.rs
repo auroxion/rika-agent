@@ -68,6 +68,17 @@ fn bridge_dir(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
             return Ok(packaged);
         }
     }
+    // The layout the release packages build: an executable at <prefix>/bin plus
+    // the bridge at <prefix>/share/aira-desktop/bridge, which is what
+    // packaging/check_packaged_layout.py assembles and verifies.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(prefix) = exe.parent().and_then(|bin| bin.parent()) {
+            let packaged = prefix.join("share").join("aira-desktop").join("bridge");
+            if packaged.join("aira_backend.py").is_file() {
+                return Ok(packaged);
+            }
+        }
+    }
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bridge");
     if source.join("aira_backend.py").is_file() {
         return Ok(source);
