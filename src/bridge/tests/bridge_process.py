@@ -82,6 +82,10 @@ class _ProviderHandler(BaseHTTPRequestHandler):
     #: A suite that needs the agent loop to run a real tool sets this, and the
     #: follow-up request that carries the tool result gets the plain answer.
     tool_call: dict | None = None
+    #: How many tool calls in one run the fake keeps asking for. None means the
+    #: long-standing behaviour: one call, then a plain answer once the tool result
+    #: is in the request. A suite that proves a step budget sets a number.
+    tool_calls_per_run: int | None = None
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -91,14 +95,17 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         except ValueError:
             _ProviderHandler.requests.append({})
         body = _ProviderHandler.requests[-1] if _ProviderHandler.requests else {}
+        tool_messages = sum(
+            1
+            for message in (body.get("messages") or ())
+            if isinstance(message, dict) and message.get("role") == "tool"
+        ) if isinstance(body, dict) else 0
+        wanted_calls = _ProviderHandler.tool_calls_per_run
         wants_tool = (
             _ProviderHandler.tool_call is not None
             and isinstance(body, dict)
             and bool(body.get("tools"))
-            and not any(
-                isinstance(message, dict) and message.get("role") == "tool"
-                for message in (body.get("messages") or [])
-            )
+            and (tool_messages < wanted_calls if wanted_calls is not None else tool_messages == 0)
         )
         if _ProviderHandler.delay:
             time.sleep(_ProviderHandler.delay)
