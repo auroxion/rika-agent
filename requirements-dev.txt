@@ -1,3 +1,7 @@
 -r requirements.txt
 pytest>=8,<10
 ruff>=0.6,<1
+# starlette's TestClient (used by src/micro/bot-hosts/tests/live_bots.py) imports
+# httpx2 and warns when it has to fall back to httpx, so without this the bot-host
+# suite skips on a clean dev install instead of running.
+httpx2>=2,<3
