@@ -203,7 +203,6 @@ from workspace_service.search import SearchPolicy, search_text_files
 # VM backend exposed, so the call sites in this file are unchanged.
 from desktopbox import packages as sandbox_packages
 from desktopbox.compat import (
-    AccelerationMode,
     EngineError,
     DisplayError,
     DisplayPreview,
@@ -1444,9 +1443,11 @@ class DesktopRuntime:
         return value if value in {"none", "host"} else "none"
 
     def _vm_configuration(self) -> dict[str, Any]:
+        # computer.vm_kvm_mode is deliberately not read here: a container runs on
+        # the host kernel, so there is no virtual hardware to accelerate. It is
+        # still listed in _ignored_settings so the panel can say why.
         memory_mb = self._setting_value("computer.vm_memory_mb", 2048)
         cpu_cores = self._setting_value("computer.vm_cpu_cores", 2)
-        kvm_mode = self._setting_value("computer.vm_kvm_mode", "auto")
         internet = self._setting_value("computer.vm_internet", True)
         preview_refresh_ms = self._setting_value("computer.preview_refresh_ms", 200)
         artifact_limit = self._setting_value("artifacts.max_file_bytes", None)
@@ -1454,8 +1455,6 @@ class DesktopRuntime:
             raise AiraError(ErrorCode.VALIDATION, "The sandbox memory setting is invalid.", "computer", False)
         if not isinstance(cpu_cores, int) or isinstance(cpu_cores, bool) or not 1 <= cpu_cores <= 64:
             raise AiraError(ErrorCode.VALIDATION, "The sandbox CPU setting is invalid.", "computer", False)
-        if kvm_mode not in {"auto", "disabled"}:
-            raise AiraError(ErrorCode.VALIDATION, "The sandbox acceleration setting is invalid.", "computer", False)
         if not isinstance(internet, bool):
             raise AiraError(ErrorCode.VALIDATION, "The sandbox network setting is invalid.", "computer", False)
         if not isinstance(preview_refresh_ms, int) or not 100 <= preview_refresh_ms <= 5_000:
@@ -1466,7 +1465,6 @@ class DesktopRuntime:
             "vm_configuration_resolved",
             memory_mb=memory_mb,
             cpu_cores=cpu_cores,
-            kvm_mode=kvm_mode,
             internet=internet,
             preview_refresh_ms=preview_refresh_ms,
             artifact_limit=artifact_limit,
@@ -1474,11 +1472,9 @@ class DesktopRuntime:
         return {
             "memory_mb": memory_mb,
             "cpu_cores": cpu_cores,
-            "acceleration": AccelerationMode.AUTO if kvm_mode == "auto" else AccelerationMode.DISABLE_KVM,
             "network": NetworkMode.USER if internet else NetworkMode.NONE,
             "preview_interval_seconds": preview_refresh_ms / 1000.0,
             "artifact_limit": artifact_limit,
-            "kvm_mode": kvm_mode,
             "internet": internet,
         }
 
@@ -1560,7 +1556,6 @@ class DesktopRuntime:
             "effective_configuration": {
                 "memory_mb": configuration["memory_mb"],
                 "cpu_cores": configuration["cpu_cores"],
-                "kvm_mode": configuration["kvm_mode"],
                 "internet": configuration["internet"],
                 "preview_refresh_ms": int(configuration["preview_interval_seconds"] * 1000),
             },
@@ -1593,7 +1588,7 @@ class DesktopRuntime:
             network=configuration["network"],
             labels={"aira.chat_ref": self._chat_reference(chat_id)},
         )
-        _debug("machine_start_requested", machine_id=machine_id, memory_mb=spec.memory_mb, cpu_cores=spec.cpus, network=configuration["internet"], kvm_mode=configuration["kvm_mode"])
+        _debug("machine_start_requested", machine_id=machine_id, memory_mb=spec.memory_mb, cpu_cores=spec.cpus, network=configuration["internet"])
         try:
             record = self.machine_manager.start(spec, machine_id=machine_id)
             managed = self._adopt_managed_guest(chat_id, record)
