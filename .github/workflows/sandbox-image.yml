@@ -1,0 +1,70 @@
+# Build the sandbox image from its Containerfile on a real kernel, then run the
+# live suites against that image.
+#
+# This exists because a development host can only prove so much: without pasta,
+# setgroups or a delegated cgroup, the image cannot be built there at all, so the
+# checks that need a real image (a mapped window, the clipboard round trip,
+# windows() targeting, the identity refusal) never ran. A runner can build it.
+name: sandbox image
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "src/external/desktopbox/**"
+      - "src/bridge/**"
+      - ".github/workflows/sandbox-image.yml"
+  pull_request:
+    paths:
+      - "src/external/desktopbox/**"
+      - ".github/workflows/sandbox-image.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: localhost/aira-desktop:0.5
+      ENGINE: /var/run/docker.sock
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image from the Containerfile
+        run: docker build -t "$IMAGE" src/external/desktopbox
+
+      - name: The image says what it is
+        run: |
+          label=$(docker inspect --format '{{ index .Config.Labels "aira.sandbox.api" }}' "$IMAGE")
+          echo "aira.sandbox.api=$label"
+          test "$label" = "1"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Each suite starts a real container and talks to the real control channel.
+      # They are ordered cheapest first so a broken image fails fast.
+      - name: live image identity (refuses an unlabelled image)
+        run: python3 -u src/external/desktopbox/tests/live_image_identity.py "$ENGINE" "$IMAGE"
+
+      - name: live image contract (user, entrypoint, tools in the image)
+        run: python3 -u src/external/desktopbox/tests/live_image_contract.py "$ENGINE" "$IMAGE"
+
+      - name: live clipboard (round trip through xclip)
+        run: python3 -u src/external/desktopbox/tests/live_clipboard.py "$ENGINE" "$IMAGE"
+
+      - name: live sandbox (display, navigation, PTY, files, snapshot)
+        run: python3 -u src/external/desktopbox/tests/live_sandbox.py "$ENGINE" "$IMAGE"
+
+      - name: live agent ready (CDP, restart, mapped window, typing)
+        run: python3 -u src/external/desktopbox/tests/live_agent_ready.py "$ENGINE" "$IMAGE"
+
+      - name: What the containers said when something failed
+        if: failure()
+        run: |
+          docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Image}}' || true
+          for id in $(docker ps -aq); do
+            echo "== $id"
+            docker logs --tail 40 "$id" 2>&1 || true
+          done
