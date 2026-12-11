@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { ApiError } from '../../lib/api'
 import { bridgeConfig } from '../../lib/bridge/config'
 import { bridgeFetch } from '../../lib/bridge/rest'
+import { useBridgeSettings } from '../../lib/bridge/settings'
 import { EmptyState } from '../common/States'
-import { Group, Notice, Panel, Row } from './controls'
+import { Group, Notice, Panel, Row, Select, Switch } from './controls'
 
 /**
  * The bridge keeps durable memory: nodes a run proposed and nodes the user wrote,
@@ -52,6 +53,36 @@ function flatten(nodes: MemoryNode[], depth = 0): Array<MemoryNode & { depth: nu
   return out
 }
 
+/**
+ * The virtual root each scope writes into. The memory service refuses a scope it
+ * does not know and a path outside its root, so the panel offers the scopes that
+ * exist and resolves the path against the root instead of sending whatever was
+ * typed. Before this, the scope field was free text defaulting to "global", which
+ * the service rejects, so no note written here was ever saved.
+ */
+const SCOPE_ROOTS: Array<{ prefix: string; root: string }> = [
+  { prefix: 'workspace:', root: '/workspaces/' },
+  { prefix: 'chat:', root: '/chats/' },
+  { prefix: 'skill:', root: '/skills/' },
+  { prefix: 'connection:', root: '/connections/' },
+  { prefix: 'task:', root: '/tasks/' },
+]
+
+function scopeRoot(scope: string): string {
+  if (scope === 'profile') return '/profile'
+  for (const entry of SCOPE_ROOTS) {
+    if (scope.startsWith(entry.prefix)) return entry.root + scope.slice(entry.prefix.length)
+  }
+  return ''
+}
+
+function fullMemoryPath(scope: string, path: string): string {
+  const root = scopeRoot(scope)
+  const trimmed = path.trim().replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!root || !trimmed) return ''
+  return `${root}/${trimmed}`
+}
+
 export function BridgeMemorySection() {
   const config = useMemo(() => bridgeConfig(), [])
   const [body, setBody] = useState<MemoryBody | null>(null)
@@ -59,9 +90,10 @@ export function BridgeMemorySection() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState<string | undefined>()
   const [busy, setBusy] = useState<string | null>(null)
-  const [path, setPath] = useState('notes/')
-  const [scope, setScope] = useState('global')
+  const [path, setPath] = useState('notes/setup.md')
+  const [scope, setScope] = useState('profile')
   const [note, setNote] = useState('')
+  const prefs = useBridgeSettings(['memory.write_enabled', 'memory.excerpt_enabled'])
 
   const load = useCallback(
     async (term = '') => {
@@ -104,13 +136,14 @@ export function BridgeMemorySection() {
 
   const capture = async (event: FormEvent) => {
     event.preventDefault()
-    if (!config || !note.trim() || !path.trim()) return
+    const resolved = fullMemoryPath(scope, path)
+    if (!config || !note.trim() || !resolved) return
     setBusy('capture')
     setError(undefined)
     try {
       await bridgeFetch<unknown>(config, '/api/memory', {
         method: 'POST',
-        body: JSON.stringify({ path: path.trim(), scope, content: note.trim(), kind: 'note' }),
+        body: JSON.stringify({ path: resolved, scope, content: note.trim(), kind: 'note' }),
       })
       setNote('')
       await load(query)
@@ -131,7 +164,25 @@ export function BridgeMemorySection() {
 
   const nodes = body ? flatten(body.tree) : []
   const results = body?.results ?? []
-  const writeEnabled = body?.write_enabled ?? false
+  // The scopes that can be written are the profile plus whatever this bridge
+  // already keeps, so the picker never offers a scope the service would refuse.
+  const scopeOptions = useMemo(() => {
+    const seen: string[] = ['profile']
+    for (const node of nodes) {
+      if (node.scope && !seen.includes(node.scope)) seen.push(node.scope)
+    }
+    return seen.map((value) => ({
+      value,
+      label: value === 'profile' ? 'Profile (every chat)' : value.replace(':', ' ').replace(/^./, (c) => c.toUpperCase()),
+    }))
+  }, [nodes])
+  // Both switches are runtime preferences the memory API reads back on every
+  // call. Reading them from the settings snapshot as well means the panel turns
+  // its own write controls on the moment the switch moves, instead of asking the
+  // reader to reload the page to find out whether it worked.
+  const writeEnabled = prefs.status === 'ready' ? prefs.values['memory.write_enabled'] === true : (body?.write_enabled ?? false)
+  const excerptEnabled =
+    prefs.status === 'ready' ? prefs.values['memory.excerpt_enabled'] === true : (body?.excerpt_enabled ?? false)
 
   return (
     <Panel
@@ -139,6 +190,32 @@ export function BridgeMemorySection() {
       intro="What Aira keeps between conversations. A proposed node stays unused until you approve it."
     >
       {error && <Notice tone="warn">{error}</Notice>}
+
+      <Group title="What Aira may keep">
+        <Row
+          title="Let Aira save memories"
+          hint="Off by default. While it is off the model cannot store anything, and a note written here is refused."
+        >
+          <Switch
+            label="Let Aira save memories"
+            checked={writeEnabled}
+            disabled={prefs.status !== 'ready'}
+            onChange={(v) => void prefs.save({ 'memory.write_enabled': v })}
+          />
+        </Row>
+        <Row
+          title="Include memories in new chats"
+          hint="A short, size-limited excerpt of saved memories at the start of a chat. Separate from saving, so a stored memory stays out of prompts until you allow it here."
+        >
+          <Switch
+            label="Include memories in new chats"
+            checked={excerptEnabled}
+            disabled={prefs.status !== 'ready'}
+            onChange={(v) => void prefs.save({ 'memory.excerpt_enabled': v })}
+          />
+        </Row>
+        {prefs.error && <Notice tone="warn">{prefs.error}</Notice>}
+      </Group>
 
       <Group title="Search">
         <Row title="Find a memory" hint="Search the full text of every node, or leave it empty to list them all.">
@@ -189,7 +266,7 @@ export function BridgeMemorySection() {
                   </p>
                 </div>
                 <div className="row-actions">
-                  {hit.consent_state !== 'approved' && (
+                  {hit.consent_state === 'proposed' && (
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
@@ -229,7 +306,7 @@ export function BridgeMemorySection() {
                     </p>
                   </div>
                   <div className="row-actions">
-                    {!node.deleted && node.consent_state !== 'approved' && (
+                    {!node.deleted && node.consent_state === 'proposed' && (
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
@@ -267,19 +344,38 @@ export function BridgeMemorySection() {
       )}
 
       <Group title="Write a note">
-        {!writeEnabled && <Notice tone="warn">Memory writes are switched off in the bridge's local preferences, so a new note cannot be saved.</Notice>}
+        {!writeEnabled && (
+          <Notice tone="warn">
+            Memory writes are off, so a new note cannot be saved. Turn on "Let Aira save memories" above to write one.
+          </Notice>
+        )}
         <form onSubmit={capture}>
-          <Row title="Path" hint="Where the note lives, such as notes/project-setup." stacked>
+          <Row
+            title="Scope"
+            hint="Profile memory is available to every chat. The other scopes keep a note with one workspace, chat, skill, connection or task."
+          >
+            <Select
+              label="Memory scope"
+              value={scope}
+              options={scopeOptions}
+              onChange={(next) => setScope(next)}
+            />
+          </Row>
+          <Row title="Path" hint="Where the note lives inside that scope, such as notes/project-setup." stacked>
             <input className="input mono" aria-label="Memory path" value={path} onChange={(event) => setPath(event.target.value)} />
           </Row>
-          <Row title="Scope" hint="Global notes are available to every chat; a project scope keeps them to that project." stacked>
-            <input className="input mono" aria-label="Memory scope" value={scope} onChange={(event) => setScope(event.target.value)} />
+          <Row title="Saved as" stacked>
+            <p className="field-hint mono">{fullMemoryPath(scope, path) || 'Enter a path to see where it will be saved.'}</p>
           </Row>
           <Row title="Note" stacked>
             <textarea className="input" rows={4} aria-label="Memory note" value={note} onChange={(event) => setNote(event.target.value)} />
           </Row>
           <div className="row-actions">
-            <button type="submit" className="btn btn-sm btn-primary" disabled={!writeEnabled || busy === 'capture' || !note.trim() || !path.trim()}>
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={!writeEnabled || busy === 'capture' || !note.trim() || !fullMemoryPath(scope, path)}
+            >
               Save note
             </button>
           </div>
