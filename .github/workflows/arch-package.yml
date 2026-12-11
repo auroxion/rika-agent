@@ -242,6 +242,14 @@ jobs:
               echo "the runtime process is ${exe:-unknown} (pid ${pid:-unknown})"
               echo "the bundled interpreter is ${interpreter}"
               test "$exe" = "$interpreter"
+              # A bridge that dies with its output discarded cannot be diagnosed
+              # from the app, so the shell keeps a log and names it in the error
+              # the window shows. This is that log, from the installed package.
+              log="$HOME/.local/share/io.github.airadesktop/bridge-data/bridge.log"
+              test -s "$log" || { echo "the shell left no bridge log at ${log}" >&2; exit 1; }
+              grep -q 'starting:' "$log" || { echo "the bridge log has no launch header" >&2; cat "$log" >&2; exit 1; }
+              echo "bridge log: ${log}"
+              head -5 "$log"
               exit 0
             fi
             sleep 2

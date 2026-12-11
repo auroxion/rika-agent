@@ -117,6 +117,66 @@ fn read_token(path: &Path, deadline: Instant) -> Result<String, String> {
     }
 }
 
+/// Where the bridge's own output goes.
+///
+/// The shell used to send the child's stdout and stderr to /dev/null, so a
+/// runtime that died on an import left the window with "cannot connect" and the
+/// user with nothing to send us. Every launch now writes a header naming the
+/// exact command, and everything the bridge prints lands under it.
+fn bridge_log_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("bridge.log")
+}
+
+/// One file, rotated once it grows past this, so a chatty runtime cannot fill
+/// the disk across launches.
+const LOG_ROTATE_BYTES: u64 = 1_048_576;
+/// Enough of the tail to read in the window; the whole file is on disk.
+const LOG_TAIL_LINES: usize = 3;
+
+fn open_bridge_log(data_dir: &Path) -> Result<std::fs::File, String> {
+    let path = bridge_log_path(data_dir);
+    if std::fs::metadata(&path).map(|meta| meta.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
+        let _ = std::fs::rename(&path, data_dir.join("bridge.log.1"));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("bridge log {}: {error}", path.display()))
+}
+
+fn launch_stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// The last few things the bridge said, on one line, for the message the window
+/// shows. The banner is a paragraph, so newlines would collapse into a wall of
+/// text; the file keeps the traceback intact.
+fn log_tail(data_dir: &Path, lines: usize) -> Option<String> {
+    let raw = std::fs::read_to_string(bridge_log_path(data_dir)).ok()?;
+    let collected: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    if collected.is_empty() {
+        return None;
+    }
+    let start = collected.len().saturating_sub(lines);
+    let joined = collected[start..].join(" | ");
+    let clipped: String = joined.chars().take(600).collect();
+    Some(clipped)
+}
+
+/// A start failure with the bridge's own last words and the log path behind it,
+/// so the window can say why instead of only that it cannot connect.
+fn with_log(reason: String, data_dir: &Path) -> String {
+    let path = bridge_log_path(data_dir);
+    match log_tail(data_dir, LOG_TAIL_LINES) {
+        Some(tail) => format!("{reason}: {tail} (log: {})", path.display()),
+        None => format!("{reason} (log: {} is empty, the bridge printed nothing)", path.display()),
+    }
+}
+
 /// One raw HTTP request over loopback: enough for a health probe without pulling
 /// an HTTP client into the shell.
 fn health_ok(port: u16) -> bool {
@@ -142,9 +202,20 @@ fn health_ok(port: u16) -> bool {
 }
 
 pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProcess, String> {
+    start_with(resource_dir, data_dir, None)
+}
+
+/// `interpreter` overrides the one the layout would pick. The tests hand it a
+/// program that fails, which is the only way to see the log path do its job.
+fn start_with(
+    resource_dir: Option<&Path>,
+    data_dir: &Path,
+    interpreter: Option<&str>,
+) -> Result<BridgeProcess, String> {
     let port = free_port()?;
     let directory = bridge_dir(resource_dir)?;
-    std::fs::create_dir_all(data_dir).map_err(|error| format!("data directory: {error}"))?;
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("data directory {}: {error}", data_dir.display()))?;
 
     // Dependencies the package ships sit next to the bridge, so the app does not
     // depend on whatever the distribution's Python happens to have installed.
@@ -159,7 +230,24 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
         python_path.push(existing);
     }
 
-    let interpreter = python_command(&directory);
+    let interpreter = interpreter
+        .map(str::to_string)
+        .unwrap_or_else(|| python_command(&directory));
+    let python_path = python_path.join(":");
+
+    // The header is the invocation itself: a user who reports a failure can copy
+    // it into a terminal and see the same thing, and so can we.
+    let mut log = open_bridge_log(data_dir)?;
+    let _ = writeln!(
+        log,
+        "=== {} starting: {interpreter} -m uvicorn aira_backend:app --host 127.0.0.1 --port {port} --log-level warning\n    cwd {}\n    AIRA_DATA_DIR {}\n    PYTHONPATH {}",
+        launch_stamp(),
+        directory.display(),
+        data_dir.display(),
+        python_path
+    );
+    let log_stdout = log.try_clone().map_err(|error| format!("bridge log: {error}"))?;
+
     let mut child = Command::new(&interpreter)
         .current_dir(&directory)
         .arg("-m")
@@ -172,13 +260,15 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
         .arg("--log-level")
         .arg("warning")
         .env("AIRA_DATA_DIR", data_dir)
-        .env("PYTHONPATH", python_path.join(":"))
+        .env("PYTHONPATH", &python_path)
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(log_stdout))
+        .stderr(Stdio::from(log))
         .spawn()
-        .map_err(|error| format!("could not start the bridge with {interpreter}: {error}"))?;
+        .map_err(|error| {
+            with_log(format!("could not start the bridge with {interpreter}: {error}"), data_dir)
+        })?;
 
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -186,16 +276,21 @@ pub fn start(resource_dir: Option<&Path>, data_dir: &Path) -> Result<BridgeProce
             break;
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("the bridge exited while starting ({status})"));
+            return Err(with_log(format!("the bridge exited while starting ({status})"), data_dir));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            return Err("the bridge did not answer /health within 45 seconds".to_string());
+            let _ = child.wait();
+            return Err(with_log(
+                "the bridge did not answer /health within 45 seconds".to_string(),
+                data_dir,
+            ));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    let token = read_token(&data_dir.join("bridge.token"), deadline)?;
+    let token = read_token(&data_dir.join("bridge.token"), deadline)
+        .map_err(|error| with_log(error, data_dir))?;
     Ok(BridgeProcess {
         child,
         base_url: format!("http://127.0.0.1:{port}"),
@@ -244,6 +339,42 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(300));
         assert!(!process.is_alive());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_carries_the_bridge_own_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("aira-bridge-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // What a bridge that dies on an import looks like from the shell's side:
+        // a process that writes to stderr and exits before it ever listens.
+        let script = root.join("failing-python");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'Traceback (most recent call last):' >&2\necho 'ModuleNotFoundError: No module named uvicorn' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).unwrap();
+
+        let data_dir = root.join("bridge-data");
+        let error = match start_with(None, &data_dir, Some(script.to_str().unwrap())) {
+            Ok(_) => panic!("a failing interpreter must not produce a bridge"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("ModuleNotFoundError: No module named uvicorn"),
+            "the error the window shows carries the bridge's own output: {error}"
+        );
+        assert!(error.contains("bridge.log"), "the error names the log: {error}");
+        let logged = std::fs::read_to_string(data_dir.join("bridge.log")).unwrap();
+        assert!(logged.contains("starting:"), "the log opens with the invocation: {logged}");
+        assert!(logged.contains("failing-python"), "the header names the interpreter: {logged}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

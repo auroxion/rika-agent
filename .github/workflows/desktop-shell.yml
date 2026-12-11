@@ -311,7 +311,15 @@ jobs:
               pid=$(ss -ltnp "sport = :${port}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
               exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null)
               echo "the runtime process is ${exe:-unknown} (pid ${pid:-unknown})"
-              test "$exe" = /usr/lib/aira-desktop/python-runtime/bin/python3
+              # /proc/<pid>/exe reports the file, so compare against the
+              # interpreter's own realpath rather than the path the shell launches.
+              interpreter=$(readlink -f /usr/lib/aira-desktop/python-runtime/bin/python3)
+              test "$exe" = "$interpreter"
+              log="$HOME/.local/share/io.github.airadesktop/bridge-data/bridge.log"
+              test -s "$log" || { echo "the shell left no bridge log at ${log}" >&2; exit 1; }
+              grep -q 'starting:' "$log" || { echo "the bridge log has no launch header" >&2; cat "$log" >&2; exit 1; }
+              echo "bridge log: ${log}"
+              head -5 "$log"
               exit 0
             fi
             sleep 2
