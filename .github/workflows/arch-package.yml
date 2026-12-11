@@ -318,6 +318,12 @@ jobs:
               # The bridge answering says the runtime is up; this says a page
               # loaded and reached the shell over IPC, which is the part that was
               # missing when the window showed WebKit's error page instead of Aira.
+              # The page loads after the runtime answers, so give it time to mount
+              # and call the shell before deciding it never did.
+              for _ in $(seq 1 30); do
+                grep -q 'page asked for bridge status' "$log" && break
+                sleep 1
+              done
               grep -q 'page asked for bridge status' "$log" || {
                 echo "no page ever asked the shell for the bridge: the window did not load the app" >&2
                 cat "$log" >&2
