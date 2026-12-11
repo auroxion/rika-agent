@@ -42,7 +42,7 @@
           "python3",
           "xdg-utils"
         ],
-        "desktopTemplate": "packaging/aira-desktop.desktop",
+        "desktopTemplate": "../packaging/aira-desktop.desktop",
         "files": {
           "/usr/share/aira-desktop/bridge": "../src/bridge",
           "/usr/share/aira-desktop/external": "../src/external",
