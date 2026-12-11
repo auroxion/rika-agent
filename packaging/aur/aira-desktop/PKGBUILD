@@ -10,7 +10,7 @@ pkgver=0.2.0
 # Every content change gets a new pkgrel: two packages that behave differently
 # must not both call themselves 0.2.0-1, because then neither pacman nor the user
 # can tell which one is installed.
-pkgrel=3
+pkgrel=4
 pkgdesc='Local-first agentic workbench: Tauri shell, local bridge and web frontend'
 # The pinned interpreter is an x86_64 build, so the package is x86_64 only:
 # listing aarch64 would produce a package whose shell cannot start its bridge.
@@ -69,10 +69,20 @@ build() {
   mkdir -p resources/python-standalone
   tar -xzf "$srcdir/${_pystandalone}" -C resources/python-standalone --strip-components=1
   test -x resources/python-standalone/bin/python3
-  # The shell loads web/dist at build time (frontendDist in tauri.conf.json).
+  # The frontend has to be built, and then embedded into the binary by the Tauri
+  # CLI. A plain `cargo build --release` produces a shell with no assets in it:
+  # WebviewUrl::App then resolves to build.devUrl at runtime, the window loads
+  # http://127.0.0.1:5173 where nothing is serving, and the user gets WebKit's own
+  # "Could not connect to 127.0.0.1" page with no app in it at all. That is what
+  # the first packaged builds did.
   npm ci --prefix web
   npm run build --prefix web
-  cargo build --release --manifest-path src-tauri/Cargo.toml
+  cargo install tauri-cli --version '^2' --locked --root "$srcdir/tauri-cli"
+  # beforeBuildCommand shells out to git to find the web directory, and a makepkg
+  # source tree is a tarball with no repository, so it is cleared here: the
+  # frontend was built on the two lines above.
+  printf '%s' '{"build":{"beforeBuildCommand":""}}' > "$srcdir/tauri-build.json"
+  "$srcdir/tauri-cli/bin/cargo-tauri" build --no-bundle --config "$srcdir/tauri-build.json"
 }
 
 package() {

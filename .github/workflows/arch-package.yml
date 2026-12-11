@@ -128,6 +128,14 @@ jobs:
           test -f /usr/lib/aira-desktop/bridge/aira_backend.py
           test -f /usr/lib/aira-desktop/external/desktopbox/desktopd/desktopd.py
           test -f /usr/share/applications/aira-desktop.desktop
+          # A shell built without the frontend embedded loads build.devUrl at
+          # runtime and shows WebKit's "could not connect" page instead of the app,
+          # which looks exactly like a dead bridge. The built assets are inside the
+          # binary; their paths are plain even though their contents are compressed.
+          grep -aq 'assets/index' /usr/bin/aira-desktop || {
+            echo "the shell has no frontend embedded: it would load the dev URL instead of the app" >&2
+            exit 1
+          }
           # The support script must work on an installed system, not only in the
           # source tree it came from.
           test -x /usr/bin/aira-doctor
@@ -307,6 +315,14 @@ jobs:
               # A header alone cannot tell a healthy start from a silent death, so
               # the launch must have recorded how it ended.
               grep -q 'ready:' "$log" || { echo "the bridge log has no outcome line" >&2; cat "$log" >&2; exit 1; }
+              # The bridge answering says the runtime is up; this says a page
+              # loaded and reached the shell over IPC, which is the part that was
+              # missing when the window showed WebKit's error page instead of Aira.
+              grep -q 'page asked for bridge status' "$log" || {
+                echo "no page ever asked the shell for the bridge: the window did not load the app" >&2
+                cat "$log" >&2
+                exit 1
+              }
               echo "bridge log: ${log}"
               head -5 "$log"
               exit 0

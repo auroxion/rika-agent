@@ -274,6 +274,14 @@ jobs:
           # with the system python kept out of the picture entirely.
           PYTHONPATH=/usr/lib/aira-desktop/python PYTHONNOUSERSITE=1 \
             /usr/lib/aira-desktop/python-runtime/bin/python3 -c 'import fastapi, uvicorn, argon2; print("bundled deps import on the bundled interpreter")'
+          # A shell built without the frontend embedded loads build.devUrl at
+          # runtime and shows WebKit's "could not connect" page instead of the app,
+          # which looks exactly like a dead bridge. The built assets are inside the
+          # binary; their paths are plain even though their contents are compressed.
+          grep -aq 'assets/index' /usr/bin/aira-desktop || {
+            echo "the shell has no frontend embedded: it would load the dev URL instead of the app" >&2
+            exit 1
+          }
 
       # The bridge finds its built-in skills at parents[1]/skills from its own
       # module, which in an installed package is /usr/lib/aira-desktop/skills. A
@@ -321,6 +329,14 @@ jobs:
               # A header alone cannot tell a healthy start from a silent death, so
               # the launch must have recorded how it ended.
               grep -q 'ready:' "$log" || { echo "the bridge log has no outcome line" >&2; cat "$log" >&2; exit 1; }
+              # The bridge answering says the runtime is up; this says a page
+              # loaded and reached the shell over IPC, which is the part that was
+              # missing when the window showed WebKit's error page instead of Aira.
+              grep -q 'page asked for bridge status' "$log" || {
+                echo "no page ever asked the shell for the bridge: the window did not load the app" >&2
+                cat "$log" >&2
+                exit 1
+              }
               echo "bridge log: ${log}"
               head -5 "$log"
               exit 0
