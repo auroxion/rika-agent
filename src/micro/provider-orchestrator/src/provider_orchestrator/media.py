@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from resilience_kit import AiraError, ErrorCode, classify_http_error, parse_retry_after
 
@@ -58,8 +59,30 @@ _AUDIO_PROTOCOLS = frozenset(
     }
 )
 
-#: Formats the OpenAI chat shape documents for an audio part.
+#: Formats the OpenAI chat shape documents for an inline audio part. Only used as
+#: a fallback for gateways that do not implement the transcription endpoint.
 _OPENAI_AUDIO_FORMATS = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3"}
+
+#: Formats the OpenAI transcription endpoint documents (checked 2026-12-11 against
+#: developers.openai.com "File transcription": flac, mp3, mp4, mpeg, mpga, m4a,
+#: ogg, wav, webm, up to 25 MB). Ogg/Opus is what Telegram records, so a voice
+#: note goes straight there instead of being refused.
+_OPENAI_TRANSCRIPTION_TYPES = {
+    "audio/flac": "audio.flac",
+    "audio/mpeg": "audio.mp3",
+    "audio/mp3": "audio.mp3",
+    "audio/mp4": "audio.mp4",
+    "audio/x-m4a": "audio.m4a",
+    "audio/m4a": "audio.m4a",
+    "audio/ogg": "audio.ogg",
+    "audio/opus": "audio.ogg",
+    "audio/wav": "audio.wav",
+    "audio/x-wav": "audio.wav",
+    "audio/webm": "audio.webm",
+}
+
+#: The transcription endpoint refuses anything larger.
+_OPENAI_TRANSCRIPTION_MAX_BYTES = 25 * 1024 * 1024
 
 #: Formats Gemini accepts inline.
 _GEMINI_AUDIO_TYPES = frozenset(
@@ -126,6 +149,77 @@ def _post(
             model_id=model_id,
             retry_after_seconds=int(retry_after) if retry_after is not None else None,
             message="The provider rejected the image request.",
+        ) from error
+    except URLError as error:
+        raise AiraError(
+            ErrorCode.NETWORK_UNAVAILABLE,
+            "Provider network connection is unavailable.",
+            "provider",
+            True,
+            provider_id=profile.provider_id,
+            model_id=model_id,
+        ) from error
+    try:
+        decoded = json.loads(raw.decode("utf-8", errors="replace") or "{}")
+    except json.JSONDecodeError as error:
+        raise AiraError(
+            ErrorCode.INTERNAL,
+            "The provider returned a reply that was not JSON.",
+            "provider",
+            False,
+            provider_id=profile.provider_id,
+            model_id=model_id,
+        ) from error
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _post_multipart(
+    profile: ProviderProfile,
+    model_id: str,
+    url: str,
+    fields: Mapping[str, str],
+    files: Mapping[str, tuple[str, str, bytes]],
+    credential: str,
+    opener: Callable[..., Any],
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    """POST a multipart/form-data body, which is the shape an upload endpoint takes."""
+    boundary = f"----aira{uuid4().hex}"
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode("utf-8")
+        )
+    for name, (filename, content_type, payload) in files.items():
+        parts.append(
+            (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n"
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+            + payload
+            + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+    headers = _headers(profile, credential)
+    headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+    request = Request(url, data=body, headers=headers, method="POST")
+    try:
+        with opener(request, timeout=timeout_seconds) as response:
+            raw = response.read()
+    except HTTPError as error:
+        retry_after = None
+        try:
+            retry_after = parse_retry_after(error.headers.get("Retry-After"))
+        except (ValueError, AttributeError):
+            pass
+        raise classify_http_error(
+            error.code,
+            subsystem="provider",
+            provider_id=profile.provider_id,
+            model_id=model_id,
+            retry_after_seconds=int(retry_after) if retry_after is not None else None,
+            message="The provider rejected the transcription request.",
         ) from error
     except URLError as error:
         raise AiraError(
@@ -301,16 +395,65 @@ def describe_audio(
     encoded = base64.b64encode(audio).decode("ascii")
 
     if protocol in {ProviderProtocol.OPENAI_CHAT, ProviderProtocol.AZURE_OPENAI}:
-        audio_format = _OPENAI_AUDIO_FORMATS.get((media_type or "").lower())
+        # The transcription endpoint takes the file as it is, so an Ogg/Opus voice
+        # note goes straight in. The inline chat part only understands wav and mp3,
+        # so it is kept as a fallback for gateways that do not implement the
+        # upload endpoint, not as the first choice.
+        media = (media_type or "").lower()
+        filename = _OPENAI_TRANSCRIPTION_TYPES.get(media)
+        tried: list[str] = []
+        if filename is not None and len(audio) <= _OPENAI_TRANSCRIPTION_MAX_BYTES:
+            tried.append("the transcription endpoint")
+            try:
+                reply = _post_multipart(
+                    profile,
+                    model_id,
+                    f"{base}/audio/transcriptions",
+                    {"model": model_id},
+                    {"file": (filename, media, audio)},
+                    credential,
+                    opener,
+                    timeout_seconds,
+                )
+                text = reply.get("text")
+                if isinstance(text, str) and text.strip():
+                    return text.strip()
+                raise AiraError(
+                    ErrorCode.INTERNAL,
+                    "The provider returned no transcript.",
+                    "provider",
+                    False,
+                    provider_id=profile.provider_id,
+                    model_id=model_id,
+                )
+            except AiraError as error:
+                # A gateway without the upload endpoint answers 404/405; that is the
+                # one case worth a second route. A refused file or a bad key is not.
+                status = getattr(error, "http_status", None)
+                if status not in {404, 405}:
+                    raise AiraError(
+                        error.code,
+                        f"Transcription failed on the transcription endpoint: {error.message}",
+                        "provider",
+                        error.retryable,
+                        provider_id=profile.provider_id,
+                        model_id=model_id,
+                    ) from error
+        audio_format = _OPENAI_AUDIO_FORMATS.get(media)
         if audio_format is None:
             raise AiraError(
                 ErrorCode.VALIDATION,
-                "This provider only accepts wav or mp3 recordings.",
+                (
+                    "This provider cannot take this recording: "
+                    + ("the transcription endpoint refused it" if tried else "the format is not one it accepts")
+                    + ", and the inline audio path only accepts wav or mp3."
+                ),
                 "provider",
                 False,
                 provider_id=profile.provider_id,
                 model_id=model_id,
             )
+        tried.append("the inline audio path")
         body = {
             "model": model_id,
             "messages": [
