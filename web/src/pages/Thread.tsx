@@ -144,6 +144,7 @@ export function ThreadPage() {
             void send(input)
           }}
           onStop={() => useThread.getState().stop()}
+          modelChatId={chatId ?? undefined}
           autoFocus
         />
       </div>

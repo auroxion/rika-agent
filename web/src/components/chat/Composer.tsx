@@ -13,6 +13,7 @@ import { useThread } from '../../lib/store/thread'
 import type { SendInput } from '../../lib/store/thread'
 import { useUi } from '../../lib/store/ui'
 import { Icon } from '../common/Icon'
+import { ChatModelChip } from './ChatModelChip'
 import { CloneRepository } from './CloneRepository'
 
 interface Props {
@@ -24,6 +25,8 @@ interface Props {
   onStop?: () => void
   onModeChange?: (mode: Mode) => void
   autoFocus?: boolean
+  /** Set once the chat exists: shows the pinned model next to the send button. */
+  modelChatId?: string
 }
 
 const AGENTIC = /\b(compare|research|analy[sz]e|review|audit|step by step|and then|investigate|summari[sz]e|plan)\b/i
@@ -44,7 +47,7 @@ async function readAttachment(file: File): Promise<Attachment> {
   return { id: crypto.randomUUID?.() ?? `${file.name}-${file.size}-${file.lastModified}`, name: file.name, size: file.size, mime: file.type || 'text/plain', text }
 }
 
-export function Composer({ initialMode, busy, disabled, placeholder, onSend, onStop, onModeChange, autoFocus }: Props) {
+export function Composer({ initialMode, busy, disabled, placeholder, onSend, onStop, onModeChange, autoFocus, modelChatId }: Props) {
   const [text, setText] = useState('')
   const [mode, setMode] = useState<Mode>(initialMode)
   const [files, setFiles] = useState<Attachment[]>([])
@@ -381,6 +384,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
               <Icon name="code" />
             </button>
           )}
+          {modelChatId && <ChatModelChip chatId={modelChatId} />}
           <div className="segmented" role="group" aria-label="Mode">
             <button type="button" aria-pressed={mode === 'auto'} onClick={() => switchMode('auto')} title="Aira decides: a plain reply, or tools when the request needs them">Auto</button>
             <button type="button" aria-pressed={mode === 'fast'} onClick={() => switchMode('fast')} title="Always one streamed reply">Fast</button>
