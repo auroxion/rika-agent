@@ -414,11 +414,20 @@ fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
     let Ok(position) = window.outer_position() else { return };
     let Ok(size) = window.inner_size() else { return };
     let maximized = window.is_maximized().unwrap_or(false);
+    // A maximized window reports the screen's size, not the size the user chose,
+    // so saving that would leave un-maximizing, and the next launch, with a
+    // full-screen window and no way back to the size it had. The position is
+    // still worth taking: it says which monitor the window is maximized on.
+    let previous = app.state::<Shell>().geometry.lock().ok().and_then(|guard| *guard);
+    let (width, height) = match (maximized, previous) {
+        (true, Some(previous)) => (previous.width, previous.height),
+        _ => (size.width, size.height),
+    };
     let geometry = Geometry {
         x: position.x,
         y: position.y,
-        width: size.width,
-        height: size.height,
+        width,
+        height,
         maximized,
     };
     if let Ok(mut guard) = app.state::<Shell>().geometry.lock() {
@@ -429,6 +438,12 @@ fn remember_geometry(app: &AppHandle, window: &tauri::WebviewWindow) {
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let directory = data_dir(app);
     let saved = window_state::load(&directory);
+    // Seed the remembered geometry before the window exists: an app that starts
+    // maximized gets its first resize event while maximized, and without this the
+    // size the user had would be replaced by the screen's on that first event.
+    if let Ok(mut guard) = app.state::<Shell>().geometry.lock() {
+        *guard = saved;
+    }
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Aira Desktop")
         .inner_size(saved.map(|g| g.width as f64).unwrap_or(1280.0), saved.map(|g| g.height as f64).unwrap_or(860.0))
