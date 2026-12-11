@@ -7,6 +7,7 @@ Run it against a real engine socket. Everything it prints is a real round trip.
 from __future__ import annotations
 
 import enum
+import os
 import json
 import sys
 import time
@@ -61,7 +62,8 @@ print("exec:", result.exit_code, result.stdout.strip().replace("\n", " | "))
 
 shot = record.machine.capture_screen()
 print(f"screenshot: {shot.width}x{shot.height} {len(shot.png_bytes)} bytes")
-Path("/downloads/live-01-boot.png").write_bytes(shot.png_bytes)
+SHOTS = Path(os.environ.get("AIRA_SHOT_DIR") or ("/downloads" if Path("/downloads").is_dir() else "/tmp"))
+Path(SHOTS / "live-01-boot.png").write_bytes(shot.png_bytes)
 
 client = record.machine.client()
 client.key("ctrl+l")
@@ -70,7 +72,7 @@ client.type_text("example.com")
 client.key("Return")
 time.sleep(5)
 shot = record.machine.capture_screen()
-Path("/downloads/live-02-web.png").write_bytes(shot.png_bytes)
+Path(SHOTS / "live-02-web.png").write_bytes(shot.png_bytes)
 print(f"after navigation: {len(shot.png_bytes)} bytes")
 
 terminal = record.machine.open_guest_terminal()

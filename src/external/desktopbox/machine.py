@@ -201,8 +201,16 @@ class ContainerMachine:
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                self.client().ping()
+                ping = self.client().ping()
                 self.limits = self.limits_report()
+                # The channel answering is not the desktop being drawn: give the
+                # window manager and the browser a moment to map something before
+                # anyone decides the display is blank.
+                mapped = int(ping.get("windows", -1))
+                drawn_by = time.monotonic() + 15.0
+                while mapped == 0 and time.monotonic() < drawn_by:
+                    time.sleep(0.5)
+                    mapped = int(self.client().ping().get("windows", -1))
                 return
             except Exception as error:  # not up yet
                 last_error = error
