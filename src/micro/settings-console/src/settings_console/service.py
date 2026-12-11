@@ -708,16 +708,6 @@ _DEFINITIONS = (
         description="Protect stored chats and settings with a passphrase. Takes effect after unlocking.",
     ),
     SettingDefinition(
-        "security.unlocked_background_consent_minutes",
-        SettingsSection.PRIVACY_DIAGNOSTICS,
-        0,
-        "next_background_job",
-        kind="enum",
-        label="Keep working after the window closes for",
-        description="How long background work may continue without you present.",
-        choices=((0, "Only while open"), (15, "15 minutes"), (60, "1 hour")),
-    ),
-    SettingDefinition(
         "background_work.enabled",
         SettingsSection.GENERAL,
         False,
@@ -752,15 +742,6 @@ _DEFINITIONS = (
         kind="bool",
         label="Notify when work fails",
         description="Alert when a run stops because of an error.",
-    ),
-    SettingDefinition(
-        "notifications.on_approval_required",
-        SettingsSection.GENERAL,
-        True,
-        "immediate",
-        kind="bool",
-        label="Notify when approval is needed",
-        description="Alert when Aira is waiting for you to allow an action.",
     ),
 )
 _BY_KEY = {definition.key: definition for definition in _DEFINITIONS}
@@ -1097,9 +1078,7 @@ class SettingsConsole:
             raise AiraError(ErrorCode.VALIDATION, "Safety-backup preference requires a boolean value.", "settings", False)
         if key == "security.local_encryption_enabled" and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "Local encryption state requires a boolean value.", "settings", False)
-        if key == "security.unlocked_background_consent_minutes" and (not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 1_440):
-            raise AiraError(ErrorCode.VALIDATION, "Unlocked background consent must be between zero and 1440 minutes.", "settings", False)
-        if key in {"background_work.enabled", "notifications.enabled", "notifications.on_completion", "notifications.on_failure", "notifications.on_approval_required"} and not isinstance(value, bool):
+        if key in {"background_work.enabled", "notifications.enabled", "notifications.on_completion", "notifications.on_failure"} and not isinstance(value, bool):
             raise AiraError(ErrorCode.VALIDATION, "Background and notification preferences require boolean values.", "settings", False)
         if key in {"memory.write_enabled", "memory.excerpt_enabled"} and not isinstance(value, bool):
             raise AiraError(
