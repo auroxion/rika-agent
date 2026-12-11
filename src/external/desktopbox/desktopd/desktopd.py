@@ -622,6 +622,10 @@ class DesktopHandler(socketserver.StreamRequestHandler):
             return {"result": result}, None
         if method == "launch":
             argv = [str(part) for part in params["argv"]]
+            if not shutil.which(argv[0]) and not os.path.exists(argv[0]):
+                # A missing program has to read as a missing program: the image
+                # ships chromium and the X tools, not every desktop app.
+                raise ValueError(f"no such program on this desktop: {argv[0]}")
             process = subprocess.Popen(
                 argv, cwd=params.get("cwd") or None,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

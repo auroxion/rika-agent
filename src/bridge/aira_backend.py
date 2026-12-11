@@ -7567,8 +7567,9 @@ _AGENT_TOOLS = (
             "Open an application, a file or a URL on the sandbox desktop. The program starts in "
             "the desktop's own session, so a window appears on the display the agent can see; a "
             "shell command starts without that display and leaves nothing to look at. Examples: "
-            "['chromium', 'https://example.com'], ['xdg-open', '/home/agent/report.pdf'], "
-            "['xfce4-terminal']. Follow it with gui_observe to see the window."
+            "['chromium', 'https://example.com'], ['chromium', '/home/agent/report.pdf']. The "
+            "image ships chromium, xdotool and the X utilities, not a full desktop; a program it "
+            "does not have is reported as missing. Follow it with gui_observe to see the window."
         ),
         parameters={
             "type": "object",
