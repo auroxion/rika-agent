@@ -249,7 +249,12 @@ class BotHost:
             text = "Analyse the file I just sent."
         if not text and attachment is None:
             if message.get("voice") or message.get("audio"):
-                await self._reply(telegram_chat_id, "Voice notes are not supported yet. Send text, a photo, or a text file.")
+                # The download failed (Telegram refused the file, or the socket
+                # dropped); say so rather than answering nothing.
+                await self._reply(
+                    telegram_chat_id,
+                    "That voice note could not be downloaded from Telegram. Send it again, or type what it says.",
+                )
             return
 
         await self._run(telegram_chat_id, chat_id, text)
@@ -701,6 +706,33 @@ class BotHost:
             # picture is the bridge's decision, exactly as for a desktop pick.
             return await self._download_attachment(
                 chat_id, telegram_chat_id, str(document.get("file_id") or ""), name, str(document.get("mime_type") or "")
+            )
+        voice = message.get("voice") if isinstance(message.get("voice"), dict) else None
+        if voice is not None:
+            size = int(voice.get("file_size") or 0)
+            if size > MAX_TELEGRAM_DOCUMENT_BYTES:
+                await self._reply(telegram_chat_id, "That voice note is larger than the 2 MB Aira accepts from Telegram.")
+                return None
+            # Telegram records voice notes as Ogg/Opus; the bridge writes them down.
+            return await self._download_attachment(
+                chat_id,
+                telegram_chat_id,
+                str(voice.get("file_id") or ""),
+                "voice-note.ogg",
+                str(voice.get("mime_type") or "audio/ogg"),
+            )
+        audio = message.get("audio") if isinstance(message.get("audio"), dict) else None
+        if audio is not None:
+            size = int(audio.get("file_size") or 0)
+            if size > MAX_TELEGRAM_DOCUMENT_BYTES:
+                await self._reply(telegram_chat_id, "That recording is larger than the 2 MB Aira accepts from Telegram.")
+                return None
+            return await self._download_attachment(
+                chat_id,
+                telegram_chat_id,
+                str(audio.get("file_id") or ""),
+                str(audio.get("file_name") or "recording.mp3"),
+                str(audio.get("mime_type") or "audio/mpeg"),
             )
         if photos:
             largest = max(photos, key=lambda item: int(item.get("file_size") or 0)) if photos else None

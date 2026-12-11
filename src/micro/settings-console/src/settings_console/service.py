@@ -205,8 +205,11 @@ _DEFINITIONS = (
         None,
         "next_provider_call",
         kind="text",
-        label="Model that reads images",
-        description="Provider/model, for example openai/gpt-4o. Empty uses the chat's own model when it can see images.",
+        label="Model that reads images and audio",
+        description=(
+            "Provider/model, for example openai/gpt-4o or google/gemini-2.5-flash. Used for attached "
+            "pictures and voice notes. Empty uses the chat's own model when it can read them."
+        ),
         nullable=True,
     ),
     SettingDefinition(
@@ -217,6 +220,38 @@ _DEFINITIONS = (
         kind="multiline_text",
         label="Image description instructions",
         description="What the vision model is asked to report about an attached picture.",
+    ),
+    SettingDefinition(
+        "multimodal.transcribe_audio",
+        SettingsSection.GENERAL,
+        True,
+        "next_provider_call",
+        kind="bool",
+        label="Transcribe voice notes",
+        description="Write down what an attached voice note says, so the chat can answer it as text.",
+    ),
+    SettingDefinition(
+        "multimodal.transcribe_audio_prompt",
+        SettingsSection.GENERAL,
+        (
+            "Write down exactly what is said in this recording, as plain text. "
+            "Do not summarise, translate, or add commentary. If nothing is said, reply with \"[no speech]\"."
+        ),
+        "next_provider_call",
+        kind="multiline_text",
+        label="Voice note instructions",
+        description="What the model is asked to do with an attached recording.",
+    ),
+    SettingDefinition(
+        "multimodal.max_audio_mb",
+        SettingsSection.GENERAL,
+        20,
+        "immediate",
+        kind="int",
+        label="Largest voice note",
+        description="Recordings above this size are not transcribed.",
+        minimum=1,
+        maximum=100,
     ),
     SettingDefinition(
         "multimodal.max_image_mb",
@@ -909,6 +944,16 @@ class SettingsConsole:
             )
         if key == "multimodal.transcribe_prompt" and (not isinstance(value, str) or not value.strip() or len(value) > 4_000):
             raise AiraError(ErrorCode.VALIDATION, "Image description instructions must be text.", "settings", False)
+        if key == "multimodal.transcribe_audio" and not isinstance(value, bool):
+            raise AiraError(ErrorCode.VALIDATION, "Transcribing voice notes needs a boolean value.", "settings", False)
+        if key == "multimodal.transcribe_audio_prompt" and (
+            not isinstance(value, str) or not value.strip() or len(value) > 4_000
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Voice note instructions must be text.", "settings", False)
+        if key == "multimodal.max_audio_mb" and (
+            not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 100
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "The voice note size limit must be between 1 and 100 MB.", "settings", False)
         if key == "multimodal.max_image_mb" and (
             not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 50
         ):

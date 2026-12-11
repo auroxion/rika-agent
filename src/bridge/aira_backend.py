@@ -144,6 +144,8 @@ from desktop_store import BotRegistrationRecord, ConversationStateRecord, Deskto
 from desktop_store.errors import CredentialBoundaryError, DesktopStoreError, StoreValidationError
 from local_vault import LocalVaultError, VaultSession
 from provider_orchestrator import (
+    describe_audio,
+    supports_audio,
     CATALOG, Capability, GenerationSettings, ModelSpec, ProviderKind, ProviderOrchestrator, ProviderProfile, ProviderRequest, ToolSpec, UsageCertainty,
     client_for_profile, describe_image, generate_image, supports_vision,
 )
@@ -6302,6 +6304,132 @@ async def _transcribe_pending_images(chat: ChatRuntime) -> dict[str, Any]:
     return metadata
 
 
+#: What a recording is asked to become. Kept in the settings so the wording is
+#: the user's, and plain by default: a transcript, not a summary.
+_TRANSCRIBE_AUDIO_PROMPT_DEFAULT = (
+    "Write down exactly what is said in this recording, as plain text. "
+    "Do not summarise, translate, or add commentary. If nothing is said, reply with "
+    "\"[no speech]\"."
+)
+
+#: Media types a voice note or audio file arrives as.
+_AUDIO_MEDIA_TYPES = ("audio/ogg", "audio/opus", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/m4a", "audio/wav", "audio/webm", "audio/flac")
+
+
+def _audio_model_reference(chat_id: str) -> tuple[ProviderProfile, str] | None:
+    """The model that hears recordings: the chosen one, the chat's, or any that can."""
+    configured = _model_reference(_resilience_setting("multimodal.transcribe_model", None))
+    if configured is not None and supports_audio(configured[0]):
+        return configured
+    selected = _selected_model_option(chat_id)
+    if selected is not None:
+        profile = _profile_by_id(str(selected.get("provider_id") or ""))
+        if profile is not None and supports_audio(profile):
+            return profile, str(selected.get("model_id") or "")
+    for profile in runtime.providers.profiles():
+        if not supports_audio(profile):
+            continue
+        for model in profile.models:
+            return profile, model.model_id
+    return None
+
+
+def _audio_transcription_note() -> str:
+    """The exact reason a voice note could not be transcribed, and what to do."""
+    configured = _model_reference(_resilience_setting("multimodal.transcribe_model", None))
+    if configured is not None and not supports_audio(configured[0]):
+        return (
+            "The model set for reading media cannot hear audio. In Settings, set "
+            "'Model that reads images and audio' to a provider and model that accept audio."
+        )
+    if configured is None and not any(supports_audio(profile) for profile in runtime.providers.profiles()):
+        return (
+            "No connected provider can hear audio. In Settings, set "
+            "'Model that reads images and audio' to a provider and model that accept audio "
+            "(for example a Gemini model, or an OpenAI model that takes audio)."
+        )
+    return "No model that can hear audio is available for this chat."
+
+
+async def _transcribe_pending_audio(chat: ChatRuntime) -> dict[str, Any]:
+    """Turn attached voice notes into text before the request, like images.
+
+    A chat request cannot carry a recording, so without this a voice note reaches
+    the model as a file name. Failures are reported per recording in run metadata
+    with the exact reason, never a generic one.
+    """
+    recordings = [
+        item
+        for item in chat.pending_attachments
+        if any((item.media_type or "").lower().startswith(prefix) for prefix in _AUDIO_MEDIA_TYPES)
+        and not item.text_content
+    ]
+    if not recordings:
+        return {}
+    if _resilience_setting("multimodal.transcribe_audio", True) is not True:
+        return {
+            "audio_not_transcribed": [item.label for item in recordings],
+            "audio_note": "transcribing voice notes is turned off",
+        }
+    target = _audio_model_reference(chat.chat_id)
+    if target is None:
+        return {
+            "audio_not_transcribed": [item.label for item in recordings],
+            "audio_note": _audio_transcription_note(),
+        }
+    profile, model_id = target
+    configured_prompt = _resilience_setting("multimodal.transcribe_audio_prompt", "")
+    prompt = (
+        configured_prompt
+        if isinstance(configured_prompt, str) and configured_prompt.strip()
+        else _TRANSCRIBE_AUDIO_PROMPT_DEFAULT
+    )
+    limit_mb = _resilience_setting("multimodal.max_audio_mb", 20)
+    limit_bytes = (limit_mb if isinstance(limit_mb, int) and not isinstance(limit_mb, bool) else 20) * 1024 * 1024
+    transcribed: list[str] = []
+    failed: dict[str, str] = {}
+    for item in recordings:
+        try:
+            snapshot = runtime.workspaces.read_file(item.workspace, item.relative_path)
+        except (AiraError, OSError):
+            failed[item.label] = "the file could not be read"
+            continue
+        content = bytes(getattr(snapshot, "content", b"") or b"")
+        if not content:
+            failed[item.label] = "the file is empty"
+            continue
+        if len(content) > limit_bytes:
+            failed[item.label] = f"larger than the {limit_bytes // (1024 * 1024)} MB limit"
+            continue
+        try:
+            text = await asyncio.to_thread(
+                describe_audio,
+                profile,
+                model_id,
+                audio=content,
+                media_type=getattr(snapshot, "media_type", None) or item.media_type,
+                prompt=prompt,
+                resolve_credential=DesktopRuntime._resolve_credential,
+            )
+        except AiraError as error:
+            failed[item.label] = error.message
+            continue
+        except Exception:  # a provider fault must not lose the whole turn
+            failed[item.label] = "the transcription failed"
+            continue
+        if not text:
+            failed[item.label] = "the model returned no transcript"
+            continue
+        item.text_content = f"[Voice note, written down by {model_id}]\n{text}"
+        transcribed.append(item.label)
+    metadata: dict[str, Any] = {}
+    if transcribed:
+        metadata["audio_transcribed"] = transcribed
+    if failed:
+        metadata["audio_not_transcribed"] = failed
+    return metadata
+
+
 #: Default agent-run budgets; all four are overridable from settings (finding W26).
 _AGENT_RUN_BUDGET_DEFAULTS: dict[str, Any] = {
     "agent.max_steps": 24,
@@ -6755,8 +6883,9 @@ async def _stream_provider_message_locked(
     assistant_output = ""
     _record_pending_attachments(chat)
     image_meta = await _transcribe_pending_images(chat)
+    audio_meta = await _transcribe_pending_audio(chat)
     attachment_context, attachment_meta = _attachment_context(chat)
-    attachment_meta = {**attachment_meta, **image_meta}
+    attachment_meta = {**attachment_meta, **image_meta, **audio_meta}
     skill_context = runtime.skills.provider_context(
         chat.chat_id, chat.workspace_root, exclude_ids=_disabled_skill_ids()
     )
@@ -6907,6 +7036,7 @@ async def queue_background_provider_message(websocket: WebSocket, chat: ChatRunt
         runtime.store.create_conversation(chat.chat_id, _title_from_first_message(user_content or text))
     _record_pending_attachments(chat)
     image_meta = await _transcribe_pending_images(chat)
+    audio_meta = await _transcribe_pending_audio(chat)
     attachment_context, _attachment_meta = _attachment_context(chat)
     _attachment_meta = {**_attachment_meta, **image_meta}
     skill_context = runtime.skills.provider_context(

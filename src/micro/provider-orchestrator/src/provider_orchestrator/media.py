@@ -48,9 +48,31 @@ _IMAGE_PROTOCOLS = frozenset(
 
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
+#: Protocols that accept recorded audio as an input part on a chat-shaped request.
+_AUDIO_PROTOCOLS = frozenset(
+    {
+        ProviderProtocol.OPENAI_CHAT,
+        ProviderProtocol.AZURE_OPENAI,
+        ProviderProtocol.GOOGLE_GEMINI,
+        ProviderProtocol.GOOGLE_VERTEX,
+    }
+)
+
+#: Formats the OpenAI chat shape documents for an audio part.
+_OPENAI_AUDIO_FORMATS = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3"}
+
+#: Formats Gemini accepts inline.
+_GEMINI_AUDIO_TYPES = frozenset(
+    {"audio/ogg", "audio/opus", "audio/mpeg", "audio/mp3", "audio/wav", "audio/mp4", "audio/m4a", "audio/webm", "audio/flac"}
+)
+
 
 def supports_vision(profile: ProviderProfile) -> bool:
     return protocol_for(profile) in _VISION_PROTOCOLS
+
+
+def supports_audio(profile: ProviderProfile) -> bool:
+    return protocol_for(profile) in _AUDIO_PROTOCOLS
 
 
 def supports_image_generation(profile: ProviderProfile) -> bool:
@@ -220,6 +242,102 @@ def describe_image(
         return ""
 
     # Gemini and Vertex share the generateContent shape.
+    body = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": media_type, "data": encoded}},
+                ],
+            }
+        ]
+    }
+    url = f"{base}/models/{model_id}:generateContent" if protocol is ProviderProtocol.GOOGLE_GEMINI else (
+        f"{base}/publishers/google/models/{model_id}:generateContent"
+    )
+    reply = _post(profile, model_id, url, body, credential, opener, timeout_seconds)
+    candidates = reply.get("candidates")
+    if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
+        content = candidates[0].get("content")
+        parts = content.get("parts") if isinstance(content, Mapping) else None
+        if isinstance(parts, list):
+            return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping)).strip()
+    return ""
+
+
+def describe_audio(
+    profile: ProviderProfile,
+    model_id: str,
+    *,
+    audio: bytes,
+    media_type: str,
+    prompt: str,
+    resolve_credential: CredentialResolver,
+    opener: Callable[..., Any] = urlopen,
+    timeout_seconds: float = 180.0,
+) -> str:
+    """Ask a model that can hear to write down what a recording says.
+
+    A chat request cannot carry a recording, so a voice note would otherwise
+    reach the model as a file name. The recording is sent inline as base64 and
+    only protocols with a documented audio-input shape are accepted; anything
+    else raises with the reason rather than pretending it worked.
+    """
+    if not audio:
+        raise AiraError(ErrorCode.VALIDATION, "There is no recording to transcribe.", "provider", False)
+    protocol = protocol_for(profile)
+    if protocol not in _AUDIO_PROTOCOLS:
+        raise AiraError(
+            ErrorCode.VALIDATION,
+            "The selected provider cannot hear audio.",
+            "provider",
+            False,
+            provider_id=profile.provider_id,
+            model_id=model_id,
+        )
+    credential = resolve_credential(profile.credential_reference)
+    base = base_url_for(profile).rstrip("/")
+    encoded = base64.b64encode(audio).decode("ascii")
+
+    if protocol in {ProviderProtocol.OPENAI_CHAT, ProviderProtocol.AZURE_OPENAI}:
+        audio_format = _OPENAI_AUDIO_FORMATS.get((media_type or "").lower())
+        if audio_format is None:
+            raise AiraError(
+                ErrorCode.VALIDATION,
+                "This provider only accepts wav or mp3 recordings.",
+                "provider",
+                False,
+                provider_id=profile.provider_id,
+                model_id=model_id,
+            )
+        body = {
+            "model": model_id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {
+                            "type": "input_audio",
+                            "input_audio": {"data": encoded, "format": audio_format},
+                        },
+                    ],
+                }
+            ],
+        }
+        reply = _post(profile, model_id, f"{base}/chat/completions", body, credential, opener, timeout_seconds)
+        return _openai_text(reply, profile, model_id)
+
+    if (media_type or "").lower() not in _GEMINI_AUDIO_TYPES:
+        raise AiraError(
+            ErrorCode.VALIDATION,
+            f"{media_type or 'That recording'} is not an audio format this provider accepts.",
+            "provider",
+            False,
+            provider_id=profile.provider_id,
+            model_id=model_id,
+        )
     body = {
         "contents": [
             {
