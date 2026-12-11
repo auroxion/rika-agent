@@ -5,6 +5,7 @@ import { applyDensity, useChatDensity } from '../../lib/bridge/density'
 import { useCustomization } from '../../lib/bridge/customization'
 import { useUi } from '../../lib/store/ui'
 import { Toasts } from '../common/Toasts'
+import { TitleBar, isDesktopShell } from './TitleBar'
 import { CommandPalette } from './CommandPalette'
 import { Inspector } from './Inspector'
 import { SetupScreen } from './SetupScreen'
@@ -39,7 +40,8 @@ export function AppShell() {
     )
   }
   return (
-    <div className="shell" data-inspector={onThread && inspectorOpen ? 'open' : 'closed'}>
+    <div className="shell" data-inspector={onThread && inspectorOpen ? 'open' : 'closed'} data-desktop={isDesktopShell() ? 'true' : undefined}>
+      <TitleBar />
       <a href="#main" className="skip-link">Skip to content</a>
       <Sidebar />
       <main id="main" className="main" tabIndex={-1}>

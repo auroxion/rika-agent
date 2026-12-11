@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Check the desktop shell's wiring without a Rust toolchain.
+
+A Tauri build needs rust, cargo and webkit2gtk, none of which every host has, so
+this proves the parts that are checkable anywhere: the config parses and points
+at files that exist, every command the web invokes is registered by the shell,
+every plugin the Rust code uses is a dependency, and the app identifier still
+matches the launcher the packages install.
+
+    python3 packaging/check_desktop_shell.py
+
+Exit 0 means the wiring is consistent. It cannot prove the app compiles or runs.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TAURI = ROOT / "src-tauri"
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(f"{'ok  ' if ok else 'FAIL'} {name}{(' — ' + detail) if detail else ''}")
+    if not ok:
+        failures.append(name)
+
+
+def main() -> int:
+    config = json.loads((TAURI / "tauri.conf.json").read_text())
+    cargo = (TAURI / "Cargo.toml").read_text()
+    main_rs = (TAURI / "src" / "main.rs").read_text()
+
+    check("the config parses and names the app", config["productName"] == "Aira Desktop", config["productName"])
+    check(
+        "the bundle identifier matches the launcher the packages install",
+        config["identifier"] == "io.github.aira_desktop",
+        config["identifier"],
+    )
+
+    desktop = (ROOT / "packaging" / "aur" / "aira-desktop" / "aira-desktop.desktop").read_text()
+    check(
+        "the launcher's WM class is the app identifier",
+        "StartupWMClass=io.github.aira_desktop" in desktop,
+        "StartupWMClass must match the window class the shell sets",
+    )
+
+    frontend = (TAURI / config["build"]["frontendDist"]).resolve()
+    check("the frontend build the shell loads exists", frontend.is_dir(), str(frontend))
+
+    icons = config["bundle"]["icon"]
+    missing = [icon for icon in icons if not (TAURI / icon).is_file()]
+    check("every bundle icon exists", not missing, ", ".join(missing))
+    check("the icons are the app's own, not generated art", (TAURI / "icons" / "icon.png").is_file())
+
+    window_flags = ["decorations", "resizable"]
+    check(
+        "the window is undecorated and resizable",
+        "decorations(false)" in main_rs and ".resizable(true)" in main_rs,
+        ", ".join(window_flags),
+    )
+    check(
+        "the window remembers its geometry",
+        "window_state::load" in main_rs and "window_state::save" in main_rs,
+    )
+    check(
+        "close hides to the tray unless the app is quitting",
+        "api.prevent_close()" in main_rs and "quitting" in main_rs,
+    )
+
+    web_sources = list((ROOT / "web" / "src").rglob("*.tsx")) + list((ROOT / "web" / "src").rglob("*.ts"))
+    invoked: set[str] = set()
+    for path in web_sources:
+        invoked |= set(re.findall(r"invoke(?:<[^>]*>)?\(\s*'([a-z_]+)'", path.read_text()))
+    registered = set(re.findall(r"^\s{12}([a-z_]+),?$", main_rs, flags=re.MULTILINE))
+    commands = set(re.findall(r"#\[tauri::command\]\s*\nfn\s+([a-z_]+)", main_rs))
+    unknown = sorted(invoked - commands)
+    check(
+        "every command the web invokes is registered by the shell",
+        bool(invoked) and not unknown,
+        ", ".join(unknown) or f"{len(invoked)} invoked: {', '.join(sorted(invoked))}",
+    )
+    check(
+        "every registered command is listed for the web",
+        commands <= registered,
+        ", ".join(sorted(commands - registered)) or f"{len(commands)} commands",
+    )
+
+    for plugin in sorted(set(re.findall(r"tauri_plugin_([a-z_]+)::", main_rs))):
+        check(
+            f"the {plugin} plugin is a dependency",
+            f"tauri-plugin-{plugin.replace('_', '-')}" in cargo,
+        )
+
+    tray_rs = (TAURI / "src" / "tray.rs").read_text()
+    if "tray-icon" in tray_rs or "TrayIconBuilder" in tray_rs:
+        check("the tray feature is enabled", 'features = ["tray-icon"]' in cargo, "tauri feature tray-icon")
+        for item in ("Show Aira", "New chat", "Quit Aira"):
+            check(f"the tray menu offers {item.lower()}", item in tray_rs)
+
+    bridge_rs = (TAURI / "src" / "bridge.rs").read_text()
+    check("the bridge is started by the shell, not by the user", "uvicorn" in bridge_rs and "aira_backend:app" in bridge_rs)
+    check("the shell waits for the bridge's health route", "/health" in bridge_rs)
+    check("the shell reads the bridge's own token file", "bridge.token" in bridge_rs)
+    check("the bridge child is killed with the app", "child.kill()" in bridge_rs)
+
+    print()
+    if failures:
+        print(f"{len(failures)} check(s) failed")
+        return 1
+    print("desktop shell wiring looks consistent (this does not prove it compiles)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

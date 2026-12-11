@@ -30,6 +30,7 @@
   /* Type */
   --font-display: 'Fraunces Variable', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
   --font-ui: 'Suisse Intl', 'Hanken Grotesk Variable', 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --titlebar-h: 34px;
   --font-mono: 'Berkeley Mono', 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --fs-title: clamp(36px, 5vw, 58px);
   --fs-heading: clamp(22px, 2.4vw, 28px);

@@ -263,3 +263,49 @@
   pointer-events: auto;
 }
 .toast[data-tone='error'] { border-color: var(--danger); color: var(--danger); }
+
+/* The desktop shell's own window bar. It sits above the app grid, spans the
+   window, and is the only place a window drag starts. */
+.shell[data-desktop='true'] {
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 1024px) {
+  .shell[data-desktop='true'] { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+}
+@media (min-width: 1280px) {
+  .shell[data-desktop='true'][data-inspector='open'] { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--inspector-w); }
+}
+.shell[data-desktop='true'] > .titlebar { grid-column: 1 / -1; grid-row: 1; }
+.shell[data-desktop='true'] > .sidebar,
+.shell[data-desktop='true'] > .main,
+.shell[data-desktop='true'] > .inspector { grid-row: 2; }
+
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--titlebar-h);
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.titlebar-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.titlebar-mark { width: 12px; height: 12px; border-radius: 3px; background: var(--ink); }
+.titlebar-name { font: 600 12.5px var(--font-ui); letter-spacing: 0.02em; color: var(--ink-2); }
+.titlebar-controls { display: flex; align-items: center; gap: 2px; }
+.titlebar-btn {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+}
+.titlebar-btn:hover { background: var(--hl-strong); color: var(--ink); }
+.titlebar-close:hover { background: var(--danger); color: var(--paper); }

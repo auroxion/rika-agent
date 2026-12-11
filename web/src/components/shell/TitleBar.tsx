@@ -1,0 +1,68 @@
+import { useEffect, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+
+/**
+ * The window's own bar. It renders only inside the desktop shell: in a browser
+ * tab the OS already draws one, and two would be a lie.
+ *
+ * The drag region is `data-tauri-drag-region`, which the shell turns into a real
+ * window drag; a double click there maximizes and restores, the way a titlebar
+ * does everywhere else.
+ */
+export function isDesktopShell(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+export function TitleBar() {
+  const [maximized, setMaximized] = useState(false)
+
+  useEffect(() => {
+    if (!isDesktopShell()) return
+    const window_ = getCurrentWindow()
+    let live = true
+    const read = () => {
+      void window_.isMaximized().then((value) => { if (live) setMaximized(value) }).catch(() => undefined)
+    }
+    read()
+    const unlisten = window_.onResized(() => read())
+    return () => {
+      live = false
+      void unlisten.then((stop) => stop()).catch(() => undefined)
+    }
+  }, [])
+
+  if (!isDesktopShell()) return null
+
+  return (
+    <header className="titlebar" data-tauri-drag-region>
+      <div className="titlebar-brand" data-tauri-drag-region>
+        <span className="titlebar-mark" aria-hidden="true" />
+        <span className="titlebar-name" data-tauri-drag-region>Aira</span>
+      </div>
+      <div className="titlebar-controls">
+        <button type="button" className="titlebar-btn" aria-label="Minimize" onClick={() => void invoke('minimize').catch(() => undefined)}>
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" strokeWidth="1.2" /></svg>
+        </button>
+        <button
+          type="button"
+          className="titlebar-btn"
+          aria-label={maximized ? 'Restore' : 'Maximize'}
+          onClick={() => void invoke('toggle_maximize').catch(() => undefined)}
+        >
+          {maximized ? (
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+              <rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" strokeWidth="1.1" />
+              <path d="M5 3V1.5h5.5V7H9" fill="none" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.2" /></svg>
+          )}
+        </button>
+        <button type="button" className="titlebar-btn titlebar-close" aria-label="Close" onClick={() => void invoke('hide_window').catch(() => undefined)}>
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.2" /></svg>
+        </button>
+      </div>
+    </header>
+  )
+}

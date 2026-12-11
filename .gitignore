@@ -26,3 +26,6 @@ resources/wheels/*
 # Web build output
 web/dist/
 *.tsbuildinfo
+
+# Tauri build output
+src-tauri/target/

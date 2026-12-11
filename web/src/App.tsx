@@ -32,6 +32,13 @@ export function App() {
 
   const navigate = useNavigate()
 
+  // The tray's "New chat" asks the page to navigate rather than knowing the router.
+  useEffect(() => {
+    const onNewChat = () => navigate('/')
+    window.addEventListener('aira:new-chat', onNewChat)
+    return () => window.removeEventListener('aira:new-chat', onNewChat)
+  }, [navigate])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const typing = event.target instanceof HTMLElement
