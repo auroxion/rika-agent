@@ -222,6 +222,44 @@ jobs:
           echo "the bridge ignored SIGTERM" >&2
           exit 1
 
+      # Everything above runs as root, and a package that only works for root is a
+      # package that does not work: the user who reported "connection refused" runs
+      # it as an ordinary account. Same interpreter, same bridge, clean home, no
+      # PYTHONPATH from outside.
+      - name: A plain user with a clean home can start it too
+        run: |
+          set -euo pipefail
+          id aira >/dev/null 2>&1 || useradd --create-home --shell /bin/bash aira
+          install -d -o aira -g aira /home/aira
+          cat > /home/aira/interpreter_check.py <<'PY'
+          import sqlite3, ssl, sys
+          print("packaged interpreter", sys.version.split()[0], sys.executable)
+          print("sqlite", sqlite3.sqlite_version, "openssl", ssl.OPENSSL_VERSION.split()[1])
+          PY
+          chown aira:aira /home/aira/interpreter_check.py
+          su aira -s /bin/bash -c 'env -i HOME=/home/aira PATH=/usr/bin:/bin /usr/lib/aira-desktop/python-runtime/bin/python3 /home/aira/interpreter_check.py'
+          cat > /home/aira/run-bridge.sh <<'SH'
+          #!/bin/bash
+          set -eu
+          cd /usr/lib/aira-desktop/bridge
+          exec /usr/lib/aira-desktop/python-runtime/bin/python3 -m uvicorn aira_backend:app \
+            --host 127.0.0.1 --port 8791 --log-level warning
+          SH
+          chmod 0755 /home/aira/run-bridge.sh
+          chown aira:aira /home/aira/run-bridge.sh
+          su aira -s /bin/bash -c 'env -i HOME=/home/aira PATH=/usr/bin:/bin AIRA_DATA_DIR=/home/aira/.local/share/io.github.airadesktop/bridge-data PYTHONPATH=/usr/lib/aira-desktop/python PYTHONUNBUFFERED=1 /home/aira/run-bridge.sh' > /home/aira/bridge.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8791/health 2>/dev/null | grep -q '"status":"ok"'; then
+              echo "the packaged bridge started as an unprivileged user with a clean home"
+              pid=$(ss -ltnp "sport = :8791" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+              echo "the process behind the port runs as: $(ps -o user= -p "${pid:-0}" 2>/dev/null | tr -d ' ')"
+              kill "$pid" 2>/dev/null || true
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "no /health from a plain user"; tail -40 /home/aira/bridge.log; exit 1
+
       - name: Start the installed app and wait for the bundled interpreter's /health
         run: |
           set -o pipefail

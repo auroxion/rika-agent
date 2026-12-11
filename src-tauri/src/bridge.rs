@@ -155,6 +155,21 @@ fn launch_stamp() -> u64 {
 /// The last few things the bridge said, on one line, for the message the window
 /// shows. The banner is a paragraph, so newlines would collapse into a wall of
 /// text; the file keeps the traceback intact.
+/// What the bridge said about a startup it refused, in its own words.
+///
+/// The bridge writes this file when it cannot build its runtime, because the
+/// useful sentence there is followed by a traceback: reading the file beats
+/// picking lines out of the log. The shell deletes it before each launch, so a
+/// file found afterwards belongs to the launch that just failed.
+fn startup_error(data_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("bridge.startup-error")).ok()?;
+    let joined: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    if joined.is_empty() {
+        return None;
+    }
+    Some(joined.join(" | "))
+}
+
 fn log_tail(data_dir: &Path, lines: usize) -> Option<String> {
     let raw = std::fs::read_to_string(bridge_log_path(data_dir)).ok()?;
     let collected: Vec<&str> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
@@ -171,6 +186,9 @@ fn log_tail(data_dir: &Path, lines: usize) -> Option<String> {
 /// so the window can say why instead of only that it cannot connect.
 fn with_log(reason: String, data_dir: &Path) -> String {
     let path = bridge_log_path(data_dir);
+    if let Some(reported) = startup_error(data_dir) {
+        return format!("{reason}: {reported} (log: {})", path.display());
+    }
     match log_tail(data_dir, LOG_TAIL_LINES) {
         Some(tail) => format!("{reason}: {tail} (log: {})", path.display()),
         None => format!("{reason} (log: {} is empty, the bridge printed nothing)", path.display()),
@@ -247,6 +265,8 @@ fn start_with(
         python_path
     );
     let log_stdout = log.try_clone().map_err(|error| format!("bridge log: {error}"))?;
+    // Anything the bridge reports from here belongs to this launch.
+    let _ = std::fs::remove_file(data_dir.join("bridge.startup-error"));
 
     let mut child = Command::new(&interpreter)
         .current_dir(&directory)

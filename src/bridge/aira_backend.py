@@ -1694,7 +1694,44 @@ def _scheduled_task_payload(task: Any, record: Any = None) -> dict[str, Any]:
     return fields
 
 
-runtime = DesktopRuntime()
+def _start_runtime() -> DesktopRuntime:
+    """Build the runtime, or say in words what to do about a data directory it cannot use.
+
+    Everything here happens while the module is imported, which is before uvicorn
+    listens: a database it cannot open used to surface as a bare sqlite3 traceback
+    on a stderr nobody kept, and the app could only report that it could not
+    connect. The message names the directory and the one command that gets a
+    working app back without deleting anything.
+    """
+    try:
+        return DesktopRuntime()
+    except Exception as error:  # any unusable data directory is a startup failure
+        data_dir = os.environ.get("AIRA_DATA_DIR") or str(
+            Path.home() / ".local" / "share" / "aira-desktop"
+        )
+        database = Path(data_dir) / "aira.sqlite3"
+        message = (
+            "the local data directory could not be opened: "
+            f"{type(error).__name__}: {error}\n"
+            f"  data directory: {data_dir}\n"
+            "  to start with a fresh local database, move the old one aside: "
+            f"mv '{database}' '{database}.broken'\n"
+            "  the moved file still holds the chats; nothing is deleted."
+        )
+        print(f"aira bridge cannot start: {message}", file=sys.stderr, flush=True)
+        # The shell reads this file rather than guessing which lines of the log
+        # matter, so the window can show the sentence and the command instead of
+        # the tail of a traceback.
+        try:
+            target = Path(data_dir)
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "bridge.startup-error").write_text(message, encoding="utf-8")
+        except OSError:
+            pass
+        raise
+
+
+runtime = _start_runtime()
 
 
 @asynccontextmanager
