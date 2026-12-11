@@ -28,6 +28,7 @@ import os
 import pty
 import shlex
 import shutil
+import stat
 import socket
 import socketserver
 import struct
@@ -663,6 +664,40 @@ class ThreadedUnixServer(socketserver.ThreadingUnixStreamServer):
     allow_reuse_address = True
 
 
+def _claim_socket_path(path: str) -> None:
+    """Take the socket path, or refuse it out loud.
+
+    The channel directory is sticky-writable so the desktop's own unprivileged
+    user can bind in it. That means another local user can leave something at
+    this exact path first, and in a sticky directory only its owner can remove
+    it: binding would then fail with a bare PermissionError, or, worse, quietly
+    serve on a path someone else prepared. Only our own stale socket may be
+    replaced.
+    """
+    if os.path.islink(path):
+        raise SystemExit(f"[desktopd] refusing to bind {path}: it is a symlink")
+    if not os.path.lexists(path):
+        return
+    info = os.lstat(path)
+    if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+        os.unlink(path)
+        return
+    raise SystemExit(
+        f"[desktopd] refusing to bind {path}: it already exists and is not our socket "
+        f"(uid {info.st_uid}, mode {oct(info.st_mode & 0o777)})"
+    )
+
+
+def _check_socket_owner(path: str) -> None:
+    """After binding, the socket must be the one this process just made."""
+    info = os.lstat(path)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise SystemExit(
+            f"[desktopd] {path} is not the socket this process bound "
+            f"(uid {info.st_uid}, mode {oct(info.st_mode & 0o777)})"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", default="/run/aira/desktop.sock")
@@ -674,10 +709,10 @@ def main() -> int:
 
     directory = os.path.dirname(args.socket) or "."
     os.makedirs(directory, exist_ok=True)
-    if os.path.exists(args.socket):
-        os.unlink(args.socket)
+    _claim_socket_path(args.socket)
     server = ThreadedUnixServer(args.socket, handler)
     os.chmod(args.socket, 0o660)
+    _check_socket_owner(args.socket)
     print(f"[desktopd] listening on {args.socket} display={args.display}", flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
