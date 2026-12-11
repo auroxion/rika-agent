@@ -848,3 +848,57 @@ def test_two_uploads_with_one_name_do_not_overwrite_each_other() -> None:
         assert path.parent.name == "aira-bot-bot-bot-test-9001"
         assert path.name.endswith("-notes.md")
         assert path.read_text(encoding="utf-8") == "# notes\nhello\n"
+
+
+def test_a_conversations_uploads_stay_bounded() -> None:
+    """A bot chat that receives files forever must not keep every one of them."""
+    import tempfile
+
+    runner = FakeRunner()
+    api = FakeApi()
+    api.adownload = _downloadable  # type: ignore[method-assign]
+    api.get_file = _remote_file  # type: ignore[method-assign]
+    host = _host_with(api, runner)
+    directory = Path(tempfile.gettempdir()) / "aira-bot-bot-bot-test-9001"
+    for leftover in directory.glob("*"):
+        leftover.unlink()
+
+    async def scenario() -> None:
+        for _ in range(25):
+            update = message_update("")
+            update["message"]["document"] = {
+                "file_id": "file-1",
+                "file_name": "notes.md",
+                "mime_type": "text/markdown",
+                "file_size": 12,
+            }
+            await host._dispatch(update)  # noqa: SLF001
+
+    asyncio.run(scenario())
+    kept = sorted(directory.iterdir())
+    assert len(kept) == 20
+    # The newest upload is always one of the kept files.
+    assert runner.staged[-1] in kept
+
+
+def test_a_bot_set_to_follow_a_group_answers_every_message() -> None:
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    host.record = make_record(owner_ids=(42, 43), group_reply_mode="every-message")
+
+    asyncio.run(host._on_message(_group_message("are we still on for lunch", sender=42)))  # noqa: SLF001
+    assert [text for _, text in runner.turns] == ["are we still on for lunch"]
+
+
+def test_the_test_console_shows_what_a_group_would_do() -> None:
+    """The console must not teach a behaviour the bot will not perform."""
+    manager = BotHostManager(store=InMemoryBotStore(), runner=FakeRunner(), resolve_token=lambda _ref: "token")
+    record = make_record(owner_ids=(42,))
+
+    ignored = asyncio.run(manager.test_turn(record, "are we still on for lunch", as_group=True))
+    assert [entry.method for entry in ignored] == ["test console", "test ignored"]
+    assert "@aira_test_bot" in ignored[-1].payload["text"]
+
+    answered = asyncio.run(manager.test_turn(record, "@aira_test_bot are we on for lunch", as_group=True))
+    assert [entry.method for entry in answered] == ["test console", "test reply"]

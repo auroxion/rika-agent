@@ -109,7 +109,9 @@ class BotHostManager:
         return {record.bot_id: self.status_for(record.bot_id) for record in self.store.list_bots()}
 
     # -- test console -------------------------------------------------------
-    async def test_turn(self, record: BotRecord, text: str, *, chat_id: str | None = None) -> tuple[BotLogEntry, ...]:
+    async def test_turn(
+        self, record: BotRecord, text: str, *, chat_id: str | None = None, as_group: bool = False
+    ) -> tuple[BotLogEntry, ...]:
         """Run one real turn and capture what Telegram would have received.
 
         Nothing is sent to Telegram and nothing is counted against the bot's
@@ -128,8 +130,35 @@ class BotHostManager:
         now = datetime.now(UTC)
         entries: list[BotLogEntry] = [
             BotLogEntry(log_id=f"test-in-{now.timestamp():.6f}", bot_id=record.bot_id, direction="in",
-                        method="test console", payload={"text": text[:500]}, at=now)
+                        method="test console", payload={"text": text[:500], "group": as_group}, at=now)
         ]
+        if as_group:
+            # The console has to answer the same question a group does, or it
+            # teaches the user something the bot will not do.
+            from .host import _addressed_in_group_text, _strip_mention
+
+            addressed = record.group_reply_mode == "every-message" or _addressed_in_group_text(
+                text, record.username
+            )
+            if not addressed:
+                entries.append(
+                    BotLogEntry(
+                        log_id=f"test-out-{now.timestamp():.6f}-ignored",
+                        bot_id=record.bot_id,
+                        direction="out",
+                        method="test ignored",
+                        payload={
+                            "text": (
+                                f"In a group this message is ignored: the bot answers only when it is named "
+                                f"(@{record.username}), replied to, or commanded. Set the bot to answer every "
+                                "group message to change that."
+                            )
+                        },
+                        at=datetime.now(UTC),
+                    )
+                )
+                return tuple(entries)
+            text = _strip_mention(text, record.username)
         try:
             await self.runner.run_turn(bot=record, chat_id=chat, text=text, sink=sink)
         except Exception as error:  # noqa: BLE001 - the console reports failures as text

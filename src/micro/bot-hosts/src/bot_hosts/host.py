@@ -43,6 +43,11 @@ from .telegram import TelegramBotApi, TelegramError
 MAX_TELEGRAM_DOCUMENT_BYTES = 2 * 1024 * 1024
 #: A turn that writes ten files should not flood the chat.
 MAX_DELIVERED_FILES = 5
+
+#: Uploads kept per conversation. A bot chat that receives files forever would
+#: otherwise keep every one of them; rika kept none past the turn, this keeps a
+#: recent window so a follow-up question about the last few files still works.
+MAX_KEPT_UPLOADS = 20
 #: rika waited 30 seconds before retrying a rate-limited turn.
 RETRY_SECONDS = 30
 #: Never make the owner wait longer than this, whatever the provider suggests.
@@ -216,7 +221,7 @@ class BotHost:
             self.logger.info("bot_owner_gate_rejected", extra={"bot_id": self.record.bot_id, "sender": sender_id})
             return
 
-        if is_group:
+        if is_group and self.record.group_reply_mode != "every-message":
             if not self._addressed_in_group(message, text):
                 # Two people talking to each other in a group is not a request.
                 # The bot answers when it is named, when someone replies to one
@@ -634,13 +639,37 @@ class BotHost:
             target.write_bytes(data)
         except OSError:
             return None
+        self._prune_uploads(target_dir)
         attached = await self.runner.attach_file(chat_id=chat_id, path=target, media_type=media_type, label=Path(name).name)
         if not attached:
             await self._reply(telegram_chat_id, "That file could not be attached to the conversation.")
             return None
         return target
 
+    @staticmethod
+    def _prune_uploads(directory: Path) -> None:
+        """Keep only the newest uploads in a conversation's directory."""
+        try:
+            uploads = sorted(
+                (item for item in directory.iterdir() if item.is_file()),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return
+        for stale in uploads[MAX_KEPT_UPLOADS:]:
+            try:
+                stale.unlink()
+            except OSError:
+                continue
+
     # -- helpers ------------------------------------------------------------
+    def would_answer_in_group(self, text: str) -> bool:
+        """Whether this bot would answer ``text`` in a group, as the console shows it."""
+        if self.record.group_reply_mode == "every-message":
+            return True
+        return self._addressed_in_group({}, text)
+
     def _addressed_in_group(self, message: dict[str, Any], text: str) -> bool:
         """Whether a group message is meant for the bot.
 
@@ -727,6 +756,14 @@ def _with(status: BotStatus, **changes: Any) -> BotStatus:
 def _command_failed(name: str, error: Exception) -> str:
     """One line for a command the runtime could not answer, never a traceback."""
     return f"/{escape_html(name)} is not available right now ({escape_html(type(error).__name__)})."
+
+
+def _addressed_in_group_text(text: str, username: str) -> bool:
+    """Whether ``text`` addresses the bot, when all that is known is the text."""
+    username = (username or "").lower()
+    if username and f"@{username}" in text.lower():
+        return True
+    return text.startswith("/")
 
 
 def _strip_mention(text: str, username: str) -> str:

@@ -102,3 +102,36 @@ def test_processes_opening_one_fresh_database_at_once_all_succeed(tmp_path: Path
         assert code == 0, f"a concurrent open failed: {err[-800:]}"
         assert "ok" in out
     assert _version(database) == _SCHEMA_VERSION
+
+
+def test_a_bot_answers_a_group_only_when_addressed_by_default(tmp_path: Path) -> None:
+    store = DesktopStore(tmp_path / "aira.sqlite3")
+    record = store.upsert_bot(
+        "bot-one",
+        name="Fixture bot",
+        username="aira_fixture_bot",
+        token_reference="env://AIRA_FIXTURE_BOT_TOKEN",
+        owner_ids=(1,),
+    )
+    assert record.group_reply_mode == "addressed"
+    assert store.get_bot("bot-one").group_reply_mode == "addressed"
+
+    changed = store.upsert_bot(
+        "bot-one",
+        name="Fixture bot",
+        username="aira_fixture_bot",
+        token_reference="env://AIRA_FIXTURE_BOT_TOKEN",
+        owner_ids=(1,),
+        group_reply_mode="every-message",
+    )
+    assert changed.group_reply_mode == "every-message"
+    assert store.get_bot("bot-one").group_reply_mode == "every-message"
+
+    with pytest.raises(Exception):
+        store.upsert_bot(
+            "bot-one",
+            name="Fixture bot",
+            username="aira_fixture_bot",
+            token_reference="env://AIRA_FIXTURE_BOT_TOKEN",
+            group_reply_mode="sometimes",
+        )

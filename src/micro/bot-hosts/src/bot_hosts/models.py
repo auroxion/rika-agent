@@ -50,6 +50,9 @@ class BotRecord:
     skill_ids: tuple[str, ...] = ()
     owner_ids: tuple[int, ...] = ()
     enabled: bool = True
+    #: "addressed" answers a group only when the bot is named, replied to or
+    #: commanded; "every-message" follows the whole group.
+    group_reply_mode: str = "addressed"
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

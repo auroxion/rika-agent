@@ -8979,6 +8979,7 @@ def _bot_record(record: BotRegistrationRecord) -> BotRecord:
         skill_ids=tuple(record.skill_ids),
         owner_ids=tuple(record.owner_ids),
         enabled=record.enabled,
+        group_reply_mode=record.group_reply_mode,
         created_at=record.created_at,
         updated_at=record.updated_at,
     )
@@ -9018,6 +9019,7 @@ class _BotStoreAdapter:
                 skill_ids=tuple(record.skill_ids),
                 owner_ids=tuple(record.owner_ids),
                 enabled=record.enabled,
+                group_reply_mode=record.group_reply_mode,
                 created_at=stored.created_at,
                 updated_at=record.updated_at,
             )
@@ -9070,6 +9072,9 @@ def _bot_payload(record: BotRegistrationRecord, manager: BotHostManager | None) 
         "skillIds": list(record.skill_ids),
         "ownerIds": list(record.owner_ids),
         "enabled": record.enabled,
+        # "addressed" (the default) answers a group only when named, replied to or
+        # commanded; "every-message" follows the whole group.
+        "groupReplyMode": record.group_reply_mode,
         "status": _bot_status_payload(status),
         "stats": stats,
         "createdAt": record.created_at.isoformat(),
@@ -9444,6 +9449,7 @@ _BOT_PAYLOAD_ALIASES = {
     "agentName": "agent_name",
     "ownerIds": "owner_ids",
     "skillIds": "skill_ids",
+    "groupReplyMode": "group_reply_mode",
 }
 
 
@@ -9489,6 +9495,12 @@ def _bot_from_payload(payload: dict[str, Any], *, existing: BotRegistrationRecor
             payload.get("owner_ids") if payload.get("owner_ids") is not None else (list(existing.owner_ids) if existing else [])
         )
         transport = validate_transport(str(payload.get("transport") or (existing.transport if existing else "telegram-polling")))
+        group_reply_mode = str(
+            payload.get("group_reply_mode")
+            or (existing.group_reply_mode if existing else "addressed")
+        ).strip()
+        if group_reply_mode not in {"addressed", "every-message"}:
+            raise BotValidationError("A bot answers in a group either when addressed or on every message.")
     except BotValidationError as error:
         raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
     skill_ids = payload.get("skill_ids")
@@ -9507,6 +9519,7 @@ def _bot_from_payload(payload: dict[str, Any], *, existing: BotRegistrationRecor
         "transport": transport,
         "skill_ids": skills,
         "enabled": enabled,
+        "group_reply_mode": group_reply_mode,
     }
 
 
@@ -9617,7 +9630,8 @@ async def test_bot_api(bot_id: str, payload: dict[str, Any] | None = None) -> di
     if len(text) > 4096:
         raise HTTPException(400, detail={"code": "validation", "message": "Telegram messages are limited to 4096 characters."})
     manager = _ensure_bot_manager()
-    entries = await manager.test_turn(_bot_record(record), text)
+    as_group = bool((payload or {}).get("group"))
+    entries = await manager.test_turn(_bot_record(record), text, as_group=as_group)
     return {"logs": [_bot_log_payload(entry) for entry in entries]}
 
 

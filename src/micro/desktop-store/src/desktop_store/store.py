@@ -58,7 +58,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 15
+_SCHEMA_VERSION = 16
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -72,6 +72,10 @@ _CREDENTIAL_KEY_PATTERN = re.compile(r"(?i)(?:api[_-]?key|secret|password|token|
 _BOT_USERNAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,30}[Bb][Oo][Tt]$")
 _BOT_TOKEN_PATTERN = re.compile(r"\b\d{5,15}:[A-Za-z0-9_-]{30,64}\b")
 _BOT_TRANSPORTS = frozenset({"telegram-polling"})
+#: How a bot answers in a group: only when addressed (the default), or every
+#: message it receives. A bot that replies to other people's conversation is the
+#: kind of thing a user has to apologise for, so the quiet mode is the default.
+_BOT_GROUP_REPLY_MODES = frozenset({"addressed", "every-message"})
 _CONVERSATION_EXISTS_SQL = "SELECT 1 FROM conversations WHERE conversation_id = ?"
 _CONVERSATION_STATE_SQL = "SELECT * FROM conversation_state WHERE conversation_id = ?"
 
@@ -340,6 +344,9 @@ class DesktopStore:
                 if current < 15:
                     self._migration_15(self._connection, _to_text(_now()))
                     current = 15
+                if current < 16:
+                    self._migration_16(self._connection, _to_text(_now()))
+                    current = 16
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -771,6 +778,29 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_16(connection: sqlite3.Connection, applied_at: str) -> None:
+        """Whether a bot answers every group message or only when addressed.
+
+        A bot added to a group hears everything once its privacy mode is off or it
+        is an admin. Answering all of it means replying to two colleagues talking
+        to each other, so the default is to answer only when named, replied to or
+        commanded; a bot whose job is to follow a group can say so instead.
+        """
+        _add_column(
+            connection,
+            "bots",
+            "group_reply_mode",
+            "TEXT NOT NULL DEFAULT 'addressed' CHECK (group_reply_mode IN ('addressed', 'every-message'))",
+        )
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (16, '{applied_at}');
+            COMMIT;
+            """
+        )
 
     @staticmethod
     def _migration_15(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -2992,6 +3022,7 @@ class DesktopStore:
         skill_ids: Sequence[str] = (),
         owner_ids: Sequence[int] = (),
         enabled: bool = True,
+        group_reply_mode: str = "addressed",
     ) -> BotRegistrationRecord:
         """Create or update one bot registration, keeping its created_at."""
         bot_id = _ensure_identifier(bot_id, "bot_id")
@@ -3002,6 +3033,8 @@ class DesktopStore:
             raise StoreValidationError("bot.username must be a Telegram bot username")
         if transport not in _BOT_TRANSPORTS:
             raise StoreValidationError("bot.transport is not supported")
+        if group_reply_mode not in _BOT_GROUP_REPLY_MODES:
+            raise StoreValidationError("bot.group_reply_mode is not supported")
         if not isinstance(token_reference, str) or not token_reference.startswith(("keyring://", "secret://", "env://")):
             raise CredentialBoundaryError("bot.token_reference must be an external credential reference")
         if _BOT_TOKEN_PATTERN.search(token_reference):
@@ -3019,13 +3052,14 @@ class DesktopStore:
             created_at = existing["created_at"] if existing is not None else timestamp
             connection.execute(
                 "INSERT INTO bots(bot_id, name, username, transport, token_reference, agent_name, instruction, "
-                "skill_ids_json, owner_ids_json, enabled, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "skill_ids_json, owner_ids_json, enabled, group_reply_mode, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(bot_id) DO UPDATE SET name = excluded.name, username = excluded.username, "
                 "transport = excluded.transport, token_reference = excluded.token_reference, "
                 "agent_name = excluded.agent_name, instruction = excluded.instruction, "
                 "skill_ids_json = excluded.skill_ids_json, owner_ids_json = excluded.owner_ids_json, "
-                "enabled = excluded.enabled, updated_at = excluded.updated_at",
+                "enabled = excluded.enabled, group_reply_mode = excluded.group_reply_mode, "
+                "updated_at = excluded.updated_at",
                 (
                     bot_id,
                     name,
@@ -3037,6 +3071,7 @@ class DesktopStore:
                     _json(list(skills)),
                     _json(list(owners)),
                     1 if enabled else 0,
+                    group_reply_mode,
                     created_at,
                     timestamp,
                 ),
@@ -3123,6 +3158,7 @@ class DesktopStore:
             tuple(_decode(row["skill_ids_json"])),
             tuple(int(item) for item in _decode(row["owner_ids_json"])),
             bool(row["enabled"]),
+            str(row["group_reply_mode"]),
             _from_text(row["created_at"]) or _now(),
             _from_text(row["updated_at"]) or _now(),
         )

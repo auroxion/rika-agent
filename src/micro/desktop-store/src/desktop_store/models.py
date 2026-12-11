@@ -317,6 +317,7 @@ class BotRegistrationRecord:
     skill_ids: tuple[str, ...]
     owner_ids: tuple[int, ...]
     enabled: bool
+    group_reply_mode: str
     created_at: datetime
     updated_at: datetime
 
