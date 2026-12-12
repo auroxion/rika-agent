@@ -987,12 +987,22 @@ class DesktopRuntime:
             )
         if self.store.get_conversation(chat_id) is None:
             raise AiraError(ErrorCode.VALIDATION, "Scheduled task chat no longer exists.", "scheduler", False)
+        conversation = self.store.get_conversation(chat_id)
+        if conversation is not None and getattr(conversation, "dead_bot_id", None):
+            # A chat left behind by a deleted bot is there to read. A task that
+            # fires into it would answer in a conversation nothing can answer in,
+            # which is the same refusal the socket makes for a typed message.
+            raise AiraError(
+                ErrorCode.VALIDATION,
+                "Scheduled task chat belonged to a bot that was deleted, so nothing can answer in it.",
+                "scheduler",
+                False,
+            )
         chat = self.chat(chat_id)
         chat.run_id = uuid4().hex
         user_message_id = f"message-{uuid4().hex}"
         assistant_message_id = f"message-{uuid4().hex}"
         idempotency_key = f"request-{uuid4().hex}"
-        conversation = self.store.get_conversation(chat_id)
         pinned_model = conversation.pinned_model_id if conversation is not None else None
         pinned_provider = chat.selected_provider_id if pinned_model else None
         job = ProviderJob(
@@ -1017,8 +1027,11 @@ class DesktopRuntime:
                 try:
                     if not self.locked:
                         self.scheduler.tick(self._execute_scheduled_task)
-                except Exception:
-                    _debug("scheduler_tick_failed")
+                except Exception as error:  # noqa: BLE001 - one bad tick must not stop the loop
+                    # A tick that raises is a scheduled task that did not fire. That is
+                    # a person's reminder going quiet, so it is worth a line in the log
+                    # rather than a diagnostic that only appears under AIRA_DEBUG.
+                    _LOG.warning("scheduler_tick_failed error=%s", type(error).__name__)
                 await asyncio.sleep(30)
 
         self._scheduler_task = asyncio.get_running_loop().create_task(_loop(), name="aira-scheduler")
