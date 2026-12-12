@@ -8524,7 +8524,12 @@ def _agent_prior_history(chat_id: str) -> tuple[dict[str, str], ...]:
     """
     try:
         stored = runtime.store.list_messages(chat_id)
-    except Exception:
+    except Exception as error:  # noqa: BLE001 - a run must not fail on history bookkeeping
+        # Returning nothing here sends the first request of an agent run without
+        # the conversation it is continuing, and the model answers as if the chat
+        # had just started. That is worth a line in the log rather than a silent
+        # empty window.
+        _LOG.warning("agent_prior_history_unavailable chat=%s error=%s", chat_id, type(error).__name__)
         return ()
     history: list[dict[str, str]] = []
     for message in stored[-_AGENT_HISTORY_MESSAGES:]:
