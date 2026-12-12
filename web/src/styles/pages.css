@@ -151,6 +151,26 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .choice-title { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .choice-body { font-size: 13.5px; }
 .wizard-foot { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+/* In a dialog the wizard is one shell with two regions: the step scrolls, the
+   action row does not. It used to be a single scroll area, so the skills step, a
+   list of every enabled skill, pushed Back / 3 of 5 / Next below the fold and the
+   only way forward was to scroll past the whole list. The min-height also holds
+   the dialog at one size: a short step does not shrink it and a long one does not
+   grow it, so the rail and the footer sit still while the steps change. */
+.dialog-body:has(.wizard) { display: flex; overflow: hidden; }
+/* A definite height, because a grid row of 1fr only clamps its content when the
+   container knows its own height; with auto height the row grows to the content
+   and nothing scrolls. align-items: stretch undoes the rail's start alignment so
+   the body column actually fills that height. */
+.dialog-body .wizard { flex: 1 1 auto; min-height: 0; height: min(58vh, 460px); align-items: stretch; }
+.dialog-body .wizard-body { grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+/* Start, not stretch: a grid distributes leftover height across auto rows, which
+   spread a short step's fields down the dialog instead of leaving the space at
+   the bottom where it reads as room to breathe. */
+.dialog-body .wizard-step { min-height: 0; overflow-y: auto; padding-right: 4px; align-content: start; }
+@media (max-width: 719px) {
+  .dialog-body .wizard { height: min(66vh, 560px); grid-template-rows: auto minmax(0, 1fr); }
+}
 .wizard-count { margin-right: auto; font-size: 13px; }
 .wizard-found { display: block; min-height: 20px; font-size: 13px; }
 .ok-line { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
