@@ -60,9 +60,9 @@ _DEFINITIONS = (
         "immediate",
         kind="bool",
         label="Setup finished",
-        description="Remembers that first-run setup was completed. Not shown in Settings.",
+        description="Records that the first-run setup was completed, so Aira opens straight to a chat.",
     ),
-    # "system" delegates to current GTK/libadwaita desktop appearance settings.
+    # "system" follows the desktop's own light or dark preference.
     SettingDefinition(
         "appearance.theme",
         SettingsSection.APPEARANCE,

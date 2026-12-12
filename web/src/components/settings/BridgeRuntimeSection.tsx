@@ -53,6 +53,24 @@ const SECTION_LABELS: Record<string, string> = {
 
 const ORDER = Object.keys(SECTION_LABELS)
 
+/** What a saved setting needs before it changes anything.
+ *
+ * The panel saves a value as soon as it is changed, and most settings are read on
+ * the next turn. The rest wait for a new run, a new sandbox or a restart, and
+ * saying so is the difference between a control that works and one that looks
+ * broken because nothing happened.
+ */
+const APPLIES_HINT: Record<string, string> = {
+  next_run: 'Takes effect from the next run.',
+  next_provider_call: 'Takes effect on the next provider call.',
+  next_machine: 'Takes effect the next time a chat starts its computer.',
+  next_artifact: 'Takes effect on the next file the agent writes.',
+  next_restore: 'Takes effect on the next restore.',
+  next_retry: 'Takes effect on the next retry.',
+  next_background_job: 'Takes effect on the next background job.',
+  restart_or_unlock: 'Takes effect after Aira restarts or you unlock it again.',
+}
+
 function sectionLabel(section: string): string {
   return SECTION_LABELS[section] ?? section.replace(/_/g, ' ')
 }
@@ -243,7 +261,11 @@ export function BridgeRuntimeSection() {
             <Row
               key={definition.key}
               title={definition.label || definition.key}
-              hint={[definition.description, saved === definition.key ? 'Saved.' : undefined].filter(Boolean).join(' ') || undefined}
+              hint={[definition.description, APPLIES_HINT[definition.applies], saved === definition.key ? 'Saved.' : undefined].filter(Boolean).join(' ') || undefined}
+              // A multi-line text field cannot sit in the right-hand column: it
+              // keeps its own width there and runs past the panel, over the row
+              // below. Stacked, it takes the row's full width as it should.
+              stacked={definition.kind === 'multiline_text'}
             >
               {control(definition, values[definition.key], (next) => void save(definition.key, next), saving === definition.key)}
             </Row>
