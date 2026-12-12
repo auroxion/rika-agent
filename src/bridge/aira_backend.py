@@ -2124,6 +2124,9 @@ def _conversation_payload(record: Any) -> dict[str, Any]:
         "folder_id": getattr(record, "folder_id", None),
         "memory_scope": getattr(record, "memory_scope", "none"),
         "prompt_id": getattr(record, "prompt_id", None),
+        # Set once the bot this conversation belonged to was deleted: the messages
+        # stay, and nothing can answer in it any more.
+        "dead_bot_id": getattr(record, "dead_bot_id", None),
     }
 
 
@@ -10644,6 +10647,33 @@ _BOT_INSTRUCTIONS: dict[str, str] = {}
 _BOT_MEMORY_VIEWS: dict[str, str] = {}
 
 
+def _dead_bot_refusal(chat_id: str) -> dict[str, Any] | None:
+    """The frame to answer with when a conversation's bot was deleted.
+
+    The conversation is kept as the record of what was said, and nothing can
+    answer in it once its bot is gone. Saying so here is one honest sentence, in
+    place of a run that fails deeper with a provider or store error.
+    """
+    try:
+        record = runtime.store.get_conversation(chat_id)
+    except Exception as error:  # noqa: BLE001 - a lookup that fails is not a refusal
+        _LOG.debug("dead_bot_lookup_failed error=%s", type(error).__name__)
+        return None
+    bot_id = getattr(record, "dead_bot_id", None) if record is not None else None
+    if not bot_id:
+        return None
+    return {
+        "type": "message_failed",
+        "chat_id": chat_id,
+        "error": {
+            "code": "dead_bot",
+            "message": "This chat belonged to a bot that was deleted. It is here to read; nothing can answer in it.",
+            "subsystem": "bot",
+            "retryable": False,
+        },
+    }
+
+
 def _is_bot_chat(chat_id: str | None) -> bool:
     """Whether this conversation belongs to a bot rather than to the user here.
 
@@ -11488,6 +11518,13 @@ async def delete_bot_api(bot_id: str) -> dict[str, bool]:
         await manager.stop_bot(bot_id)
     deleted = runtime.store.delete_bot(bot_id)
     await asyncio.to_thread(_delete_bot_token, existing.token_reference)
+    # The conversations the bot had stay: they are the record of what was said.
+    # They are marked so the window can show them as dead and the bridge can
+    # refuse a send, instead of the run failing somewhere deeper.
+    try:
+        runtime.store.mark_bot_conversations_dead(bot_id)
+    except Exception as error:  # noqa: BLE001 - the bot is deleted either way
+        _LOG.warning("bot_conversations_not_marked bot=%s error=%s", bot_id, type(error).__name__)
     # A bot that kept its own memory leaves a tree nothing can reach once its
     # record is gone: the user's tree excludes /bots by design and no screen
     # shows a bot that no longer exists. Its chats stay, as conversations the
@@ -11669,6 +11706,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 chat = runtime.new_chat(chat_id)
                 await websocket.send_json({"type": "chat_reset", "chat_id": chat.chat_id})
             elif frame_type == "message":
+                dead = _dead_bot_refusal(chat_id)
+                if dead is not None:
+                    await websocket.send_json(dead)
+                    continue
                 # A message that mentions skills turns them on for this chat first.
                 _activate_message_skills(chat, frame.get("skill_ids"))
                 await _schedule_message_operation(
@@ -11677,6 +11718,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     f"message mode={frame.get('mode') or 'auto'} chars={len(str(frame.get('text', '')))}",
                 )
             elif frame_type == "retry_message":
+                dead = _dead_bot_refusal(chat_id)
+                if dead is not None:
+                    await websocket.send_json(dead)
+                    continue
                 message_id = frame.get("user_message_id") or frame.get("message_id") or frame.get("id")
                 if not isinstance(message_id, str) or not _KEY_NAME_PATTERN.fullmatch(message_id):
                     await websocket.send_json({"type": "error", "message": "The message selected for retry is invalid."})

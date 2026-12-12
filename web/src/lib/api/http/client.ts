@@ -20,6 +20,8 @@ interface BridgeConversation {
   folder_id?: string | null
   memory_scope?: string | null
   prompt_id?: string | null
+  /** Set once the bot this conversation belonged to was deleted. */
+  dead_bot_id?: string | null
 }
 
 interface BridgeSkill {
@@ -181,6 +183,7 @@ function toChat(record: BridgeConversation): Chat {
     folderId: record.folder_id ?? undefined,
     memoryScope: record.memory_scope === 'project' ? 'project' : 'none',
     promptId: record.prompt_id ?? undefined,
+    deadBotId: record.dead_bot_id ?? undefined,
     createdAt: time(record.created_at),
     updatedAt: time(record.updated_at),
   }

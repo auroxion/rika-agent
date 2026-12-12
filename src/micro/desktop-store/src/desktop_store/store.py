@@ -58,7 +58,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 17
+_SCHEMA_VERSION = 18
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -354,6 +354,9 @@ class DesktopStore:
                 if current < 17:
                     self._migration_17(self._connection, _to_text(_now()))
                     current = 17
+                if current < 18:
+                    self._migration_18(self._connection, _to_text(_now()))
+                    current = 18
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -785,6 +788,25 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_18(connection: sqlite3.Connection, applied_at: str) -> None:
+        """A conversation left behind by a bot that was deleted.
+
+        Deleting a bot keeps the conversations it had: they are the record of what
+        was said, and the user asked to keep them. What they lose is the ability to
+        answer, because the bot behind them is gone. The column names that bot, so
+        the window can show the conversation as dead and the bridge can refuse a
+        send instead of failing somewhere deeper.
+        """
+        _add_column(connection, "conversations", "dead_bot_id", "TEXT")
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (18, '{applied_at}');
+            COMMIT;
+            """
+        )
 
     @staticmethod
     def _migration_17(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -3160,6 +3182,22 @@ class DesktopStore:
             cursor = connection.execute("DELETE FROM bots WHERE bot_id = ?", (bot_id,))
         return cursor.rowcount > 0
 
+    def mark_bot_conversations_dead(self, bot_id: str) -> int:
+        """Mark the conversations a deleted bot left behind, and return how many.
+
+        The conversations stay: they are what was said. What they lose is the
+        bot that could answer in them, so the row remembers which bot is gone.
+        """
+        bot_id = _ensure_identifier(bot_id, "bot_id")
+        prefix = f"bot-{bot_id}-"
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE conversations SET dead_bot_id = ?, updated_at = ? "
+                "WHERE conversation_id LIKE ? AND dead_bot_id IS NULL",
+                (bot_id, _to_text(_now()), f"{prefix}%"),
+            )
+        return cursor.rowcount
+
     def append_bot_log(
         self,
         log_id: str,
@@ -3252,6 +3290,7 @@ class DesktopStore:
             row["folder_id"] if "folder_id" in row.keys() else None,
             row["memory_scope"] if "memory_scope" in row.keys() else "none",
             row["prompt_id"] if "prompt_id" in row.keys() else None,
+            row["dead_bot_id"] if "dead_bot_id" in row.keys() else None,
         )
 
     @staticmethod

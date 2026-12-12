@@ -98,6 +98,8 @@ export interface Chat {
   promptId?: string
   /** A ghost chat is never listed, searched, exported or remembered, and is deleted when it is closed. */
   ghost?: boolean
+  /** The bot this chat belonged to, once it was deleted: readable, but nothing can answer. */
+  deadBotId?: string
   createdAt: number
   updatedAt: number
 }

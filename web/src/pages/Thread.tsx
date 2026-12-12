@@ -88,6 +88,11 @@ export function ThreadPage() {
           <div className="thread-heading">
             <h1 className="thread-title">{chat?.ghost ? 'Ghost chat' : (chat?.title ?? ' ')}</h1>
             {chat?.ghost && <span className="ghost-badge"><Icon name="ghost" size={14} /> Not saved</span>}
+            {chat?.deadBotId && (
+              <span className="ghost-badge" title="The bot this chat belonged to was deleted">
+                <Icon name="alert" size={14} /> Bot deleted
+              </span>
+            )}
             {project && <Link to={`/projects/${project.id}`} className="thread-project muted"><Icon name="folder" size={14} /> {project.name}</Link>}
           </div>
         }
@@ -144,7 +149,10 @@ export function ThreadPage() {
           key={chatId}
           initialMode={initialMode}
           busy={busy}
-          disabled={status !== 'ready'}
+          // A chat whose bot was deleted is kept to read. Nothing can answer in it,
+          // so the input is closed rather than offering a send that the bridge refuses.
+          disabled={status !== 'ready' || Boolean(chat?.deadBotId)}
+          placeholder={chat?.deadBotId ? 'This chat belonged to a bot that was deleted. It is here to read.' : undefined}
           onSend={(input) => {
             // /shell is the bridge's own command; the terminal it names has to be
             // on screen, and asking for it is idempotent.

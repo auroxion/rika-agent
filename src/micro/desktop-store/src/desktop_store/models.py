@@ -60,6 +60,9 @@ class ConversationRecord:
     folder_id: str | None = None
     memory_scope: str = "none"
     prompt_id: str | None = None
+    #: The bot this conversation belonged to, once that bot was deleted. A dead
+    #: conversation keeps its messages and refuses new turns.
+    dead_bot_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

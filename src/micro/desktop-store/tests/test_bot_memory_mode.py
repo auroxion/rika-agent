@@ -55,3 +55,25 @@ def test_an_unknown_memory_mode_is_refused(tmp_path: Path) -> None:
     store = DesktopStore(tmp_path / "aira.sqlite3")
     with pytest.raises(StoreValidationError):
         _create(store, memory_mode="sealed")
+
+
+def test_deleting_a_bot_marks_its_conversations_dead(tmp_path: Path) -> None:
+    """A deleted bot's conversations stay, and say the bot is gone.
+
+    The user keeps what was said, so the rows are not deleted or archived. They
+    lose the bot that could answer in them, and the row is what the window and
+    the bridge read to say so.
+    """
+    store = DesktopStore(tmp_path / 'aira.sqlite3')
+    store.create_conversation('bot-bot-gone-9001', 'with the bot')
+    store.create_conversation('bot-bot-gone-9002-42', 'a group member')
+    store.create_conversation('chat-keep-me', 'a chat of my own')
+
+    assert store.mark_bot_conversations_dead('bot-gone') == 2
+
+    gone = store.get_conversation('bot-bot-gone-9001')
+    assert gone is not None and gone.dead_bot_id == 'bot-gone'
+    assert store.get_conversation('bot-bot-gone-9002-42').dead_bot_id == 'bot-gone'
+    # The user's own chats are untouched, and marking twice changes nothing.
+    assert store.get_conversation('chat-keep-me').dead_bot_id is None
+    assert store.mark_bot_conversations_dead('bot-gone') == 0
