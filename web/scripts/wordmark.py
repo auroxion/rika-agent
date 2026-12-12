@@ -133,10 +133,13 @@ def a_cap_glyph():
     return outer + " " + counter, foot_right
 
 
-def build():
+def build(ra_gap=0.0):
     glyphs = [a_glyph(), i_glyph(), r_glyph(), a_cap_glyph()]
     # Measured gaps: wider after the a's slab than between the straight stems.
-    gaps = [32.9, 27.2, 24.7]
+    # The R-to-A gap is his call and not the reference's: the reference measures 24.7
+    # here, and he asked for the A hard against the R's leg. 0 is the closest the two
+    # shapes get without overlapping ink, so it is also the floor.
+    gaps = [32.9, 27.2, ra_gap]
     x = 0.0
     parts = []
     for index, (path, width) in enumerate(glyphs):
@@ -148,7 +151,9 @@ def build():
 
 
 if __name__ == "__main__":
-    width, parts = build()
+    import sys
+    gap = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0
+    width, parts = build(gap)
     body = "\n    ".join(parts)
     # The box carries the a's overshoot, so the cap height sits inside it rather
     # than being clipped by it.
