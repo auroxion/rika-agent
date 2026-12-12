@@ -1,5 +1,4 @@
-import '@fontsource-variable/fraunces'
-import '@fontsource-variable/hanken-grotesk'
+import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './styles/index.css'
 import { StrictMode } from 'react'

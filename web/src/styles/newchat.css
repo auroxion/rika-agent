@@ -11,20 +11,20 @@
 .starters { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .starter { display: grid; gap: 2px; width: 100%; min-height: var(--tap); padding: 10px 2px; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; border-radius: 0; }
 .starter-label { font-weight: 500; }
-.starter-full { font-size: 13.5px; overflow-wrap: anywhere; }
-.starter-mode { font-size: 12.5px; }
+.starter-full { font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.starter-mode { font-size: var(--fs-label); }
 
 .recents-wrap { display: grid; gap: 4px; min-width: 0; }
 .recents { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .recent-card { display: grid; gap: 2px; min-height: var(--tap); padding: 10px 2px; border-bottom: 1px solid var(--line); text-decoration: none; }
 .project-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
-.project-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: 999px; background: var(--hl); color: var(--ink-2); text-decoration: none; font-size: 13.5px; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+.project-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: 999px; background: var(--hl); color: var(--ink-2); text-decoration: none; font-size: var(--fs-meta); transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
 .project-pill:hover { background: var(--hl-strong); color: var(--ink); }
 
 .ghost-toggle[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .ghost-toggle[aria-pressed='true']:hover:not(:disabled) { background: var(--ink); color: var(--paper); opacity: 0.88; }
 .newchat[data-ghost='true'] .composer, .thread[data-ghost='true'] .composer { border-style: dashed; }
-.ghost-badge { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 24px; padding: 0 10px; border-radius: 999px; background: var(--hl-strong); color: var(--ink-2); font-size: 12.5px; }
+.ghost-badge { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 24px; padding: 0 10px; border-radius: 999px; background: var(--hl-strong); color: var(--ink-2); font-size: var(--fs-label); }
 .thread[data-ghost='true'] .thread-title { color: var(--ink-2); }
 
 @media (min-width: 1024px) {
@@ -44,9 +44,9 @@
   .starter { display: inline-flex; align-items: center; gap: 8px; width: auto; min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--hl); color: var(--ink-2); transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), transform 120ms var(--ease); }
   .starter:hover { background: var(--hl-strong); color: var(--ink); }
   .starter:active { transform: scale(0.97); }
-  .starter-label { font-weight: 450; font-size: 14px; }
+  .starter-label { font-weight: 500; font-size: var(--fs-ui); }
   .starter-full { display: none; }
-  .starter-mode { padding: 1px 7px; border-radius: 999px; background: var(--hl-strong); font-size: 11.5px; }
+  .starter-mode { padding: 1px 7px; border-radius: 999px; background: var(--hl-strong); font-size: var(--fs-label); }
 
   .recents-wrap { gap: 10px; }
   .recents-wrap .side-heading { margin: 0; text-align: center; }
@@ -55,7 +55,7 @@
   .recents > li:nth-child(n + 5) { display: none; }
   .recent-card { gap: 4px; min-height: 0; padding: 12px 14px; border: 0; border-radius: var(--r-md); background: var(--hl); transition: background-color var(--dur) var(--ease); }
   .recent-card:hover { background: var(--hl-strong); }
-  .recent-card .recent-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; -webkit-line-clamp: unset; font-weight: 450; }
+  .recent-card .recent-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; -webkit-line-clamp: unset; font-weight: 500; }
   .project-pills { justify-content: center; }
 }
 @media (min-width: 1024px) and (max-width: 1180px) { .recents > li { flex-basis: 100%; } }
