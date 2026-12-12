@@ -58,14 +58,14 @@
 @media (min-width: 1024px) { .sidebar-close { display: none; } }
 
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 16px; }
-.brand { display: inline-flex; align-items: center; gap: 10px; font: var(--fw-semibold) var(--fs-heading) var(--font-ui); letter-spacing: var(--ls-title); text-decoration: none; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font: 600 17px var(--font-display); letter-spacing: -0.01em; text-decoration: none; }
 /* The wordmark is the whole header mark now: no icon, no "Aira Agent" beside it.
    One SVG in currentColor, so there is nothing to swap for the dark theme. */
 .brand-logo { display: block; flex: 0 0 auto; width: auto; color: var(--ink); }
 .sidebar-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 8px 12px; }
 .new-chat { justify-content: flex-start; }
 .palette-trigger { gap: 8px; color: var(--ink-2); }
-.palette-hint { font: var(--fw-medium) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-label); color: var(--ink-3); }
+.palette-hint { font: 500 12px var(--font-mono); color: var(--ink-3); }
 
 .sidebar-nav { display: grid; gap: 2px; padding: 4px 12px 8px; }
 .sidebar-nav a {
@@ -77,7 +77,7 @@
   border: 1px solid transparent;
   border-radius: var(--r-sm);
   color: var(--ink-2);
-  font-weight: var(--fw-medium);
+  font-weight: 500;
   text-decoration: none;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
@@ -87,8 +87,8 @@
 
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 12px; border-top: 1px solid var(--line); overscroll-behavior: contain; }
 .sidebar-scroll[data-over='true'] { background: var(--accent-wash); }
-.sidebar-heading { margin: 14px 8px 4px; font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-none); color: var(--ink-3); }
-.sidebar-hint { margin: 12px 8px; color: var(--ink-3); font-size: var(--fs-meta); }
+.sidebar-heading { margin: 14px 8px 4px; font: 600 12.5px var(--font-ui); letter-spacing: 0; color: var(--ink-3); }
+.sidebar-hint { margin: 12px 8px; color: var(--ink-3); font-size: 13px; }
 .skeleton-rows { display: grid; gap: 12px; padding: 12px 8px; }
 
 .chat-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
@@ -128,7 +128,7 @@
 .project-group { border: 1px solid transparent; border-radius: var(--r-sm); }
 .project-group[data-over='true'] { background: var(--hl-strong); }
 .project-head { display: flex; align-items: center; }
-.project-link { font-weight: var(--fw-medium); color: var(--ink); }
+.project-link { font-weight: 500; color: var(--ink); }
 
 .sidebar-foot { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .settings-btn { width: 100%; justify-content: flex-start; color: var(--ink-2); }
@@ -184,20 +184,20 @@
 @media (min-width: 1024px) { .menu-btn { display: none; } }
 .topbar-title { flex: 1; min-width: 0; }
 .topbar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.topbar-plain { font-weight: 500; color: var(--ink-2); }
 .page-title, .thread-title {
   margin: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: var(--font-ui);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-title);
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
-.page-title { font-size: var(--fs-title-lg); }
-/* A chat header is chrome over a conversation, so it sits one step down from a page title. */
-.thread-title { font-size: var(--fs-title); }
+.page-title { font-size: clamp(20px, 2.2vw, 26px); }
+.thread-title { font-size: clamp(18px, 2vw, 22px); }
 .thread-heading { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.thread-project { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: var(--fs-meta); text-decoration: none; }
+.thread-project { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 13px; text-decoration: none; }
 @media (max-width: 640px) { .thread-project { display: none; } }
 
 .page-scroll {
@@ -226,24 +226,24 @@
   .inspector { position: fixed; inset: 0 0 0 auto; z-index: 50; width: min(92vw, 420px); padding-top: env(safe-area-inset-top); }
 }
 .inspector-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-.inspector-title { font: var(--fw-semibold) var(--fs-title) var(--font-ui); }
+.inspector-title { font: 500 18px var(--font-display); }
 .inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: grid; gap: 12px; align-content: start; }
-.inspector-sub { margin-top: 8px; font: var(--fw-semibold) var(--fs-meta) var(--font-ui); color: var(--ink-2); }
-.inspector-task { font-weight: var(--fw-medium); }
+.inspector-sub { margin-top: 8px; font: 600 13px var(--font-ui); color: var(--ink-2); }
+.inspector-task { font-weight: 500; }
 .inspector-result { color: var(--ink-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .inspector-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .facts { display: grid; gap: 0; margin: 0; border-top: 1px solid var(--line); }
 .fact { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .fact dt { color: var(--ink-3); }
 .fact dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
-.log-full { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: var(--fs-label); }
+.log-full { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12.5px; }
 .log-full li { overflow-wrap: anywhere; }
 .log-full li[data-kind='error'] { color: var(--danger); }
 
 /* States */
 .state { display: grid; justify-items: center; gap: 8px; max-width: 30rem; margin: 0 auto; padding: clamp(32px, 8vw, 72px) 16px; text-align: center; color: var(--ink-2); }
-.state-title { font: var(--fw-semibold) var(--fs-title) var(--font-ui); color: var(--ink); }
-.state-code { font-size: var(--fs-meta); color: var(--ink-3); }
+.state-title { font: 500 20px var(--font-display); color: var(--ink); }
+.state-code { font-size: 13px; color: var(--ink-3); }
 .state-error .state-title { color: var(--danger); }
 .skeleton-rows .skeleton { height: 14px; }
 .braille-wrap { display: inline-flex; align-items: center; }
@@ -294,7 +294,7 @@
 }
 .titlebar-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .titlebar-mark { width: 12px; height: 12px; border-radius: 3px; background: var(--ink); }
-.titlebar-name { font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-label); color: var(--ink-2); }
+.titlebar-name { font: 600 12.5px var(--font-ui); letter-spacing: 0.02em; color: var(--ink-2); }
 .titlebar-controls { display: flex; align-items: center; gap: 2px; }
 .titlebar-btn {
   display: grid;
@@ -313,7 +313,7 @@
   white-space: nowrap;
   padding-left: 10px;
   border-left: 1px solid var(--line);
-  font-size: var(--fs-label);
+  font-size: 12.5px;
   color: var(--ink-2);
 }
 .titlebar-btn:hover { background: var(--hl-strong); color: var(--ink); }
@@ -321,7 +321,7 @@
 
 /* The runtime process died: say so over the top of the window, under the bar. */
 .bridge-gate-detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; text-align: left; }
-.bridge-gate-label { font-size: var(--fs-label); color: var(--ink-2); }
+.bridge-gate-label { font-size: 12px; color: var(--ink-2); }
 .bridge-gate-reason {
   max-height: 180px;
   overflow: auto;
@@ -331,8 +331,8 @@
   border-left: 3px solid var(--ink);
   border-radius: var(--r-sm);
   background: var(--surface-2);
-  font-size: var(--fs-label);
-  line-height: var(--lh-ui);
+  font-size: 12px;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -357,7 +357,7 @@
 /* The shell's own words, given the room to be read rather than hunted for. */
 .bridge-down-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .bridge-down-detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.bridge-down-label { font-size: var(--fs-label); color: var(--ink-2); }
+.bridge-down-label { font-size: 12px; color: var(--ink-2); }
 .bridge-down-reason {
   max-height: 140px;
   overflow: auto;
@@ -367,13 +367,13 @@
   border-left: 3px solid var(--ink);
   border-radius: var(--r-sm);
   background: var(--surface-2);
-  font-size: var(--fs-label);
-  line-height: var(--lh-ui);
+  font-size: 12px;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
-.bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--ink); }
-.bridge-down-text strong { font-weight: var(--fw-semibold); }
+.bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink); }
+.bridge-down-text strong { font-weight: 600; }
 .bridge-down-btn {
   flex: 0 0 auto;
   padding: 6px 12px;
@@ -382,7 +382,7 @@
   background: var(--paper);
   color: var(--ink);
   font: inherit;
-  font-size: var(--fs-meta);
+  font-size: 13px;
   cursor: pointer;
 }
 .bridge-down-btn:hover:not(:disabled) { background: var(--surface); }
@@ -404,15 +404,15 @@
   border-radius: var(--r-md);
   background: var(--surface);
 }
-.runtime-startup-title { margin: 0 0 10px; font-size: var(--fs-title); line-height: var(--lh-tight); color: var(--ink); }
-.runtime-startup-text { margin: 0 0 14px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--ink-2); }
+.runtime-startup-title { margin: 0 0 10px; font-size: 20px; line-height: 1.3; color: var(--ink); }
+.runtime-startup-text { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
 .runtime-startup-reason {
   margin: 0 0 18px;
   padding: 10px 12px;
   border-radius: var(--r-sm);
   background: var(--hl);
-  font-size: var(--fs-label);
-  line-height: var(--lh-ui);
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--ink);
   overflow-wrap: anywhere;
 }

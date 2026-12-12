@@ -9,11 +9,11 @@
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview",
     "check:words": "python3 scripts/check_words.py src/",
-    "check:bridge": "python3 scripts/check_bridge_writes.py src/",
-    "check:type": "python3 scripts/check_type_tokens.py src/"
+    "check:bridge": "python3 scripts/check_bridge_writes.py src/"
   },
   "dependencies": {
-    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "@fontsource-variable/fraunces": "^5.3.0",
+    "@fontsource-variable/hanken-grotesk": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.3.3",

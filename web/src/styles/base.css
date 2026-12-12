@@ -15,7 +15,7 @@ body {
   min-height: 100dvh;
   background: var(--paper);
   color: var(--ink);
-  font: var(--fw-regular) var(--fs-body) / var(--lh-ui) var(--font-ui);
+  font: 400 15px/1.55 var(--font-ui);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
@@ -29,9 +29,9 @@ body {
 h1, h2, h3, h4 {
   margin: 0;
   text-wrap: balance;
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-title);
-  line-height: var(--lh-tight);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
 }
 
 p, li, .desc {
@@ -70,18 +70,9 @@ button:disabled {
   background: rgb(201 169 110 / 0.35);
 }
 
-code, pre, samp {
+code, kbd, pre, samp {
   font-family: var(--font-mono);
-  font-size: var(--fs-code);
-}
-
-/* A key chord is interface text that happens to name a key, so it is set in the
-   interface face and kept apart by its border, not by a second typeface. */
-kbd {
-  font-family: var(--font-ui);
-  font-weight: var(--fw-medium);
-  font-size: var(--fs-label);
-  letter-spacing: var(--ls-label);
+  font-size: 0.9em;
 }
 
 .sr-only {
@@ -97,25 +88,6 @@ kbd {
 }
 
 .mono { font-family: var(--font-mono); }
-
-/* Figures that are read as data rather than as words: times, counts, step
-   numbers, tables and logs. Proportional figures make a column of times drift
-   and a counter jump as its digits change. */
-.nums,
-.msg-time,
-.branch-time,
-.recent-meta,
-.row-sub,
-.pane-count,
-.editor-count,
-.wizard-count,
-.wizard-dot,
-.policy-count,
-.bot-stats,
-.citation-num,
-.table-wrap table,
-.logline,
-.toolcall-out { font-variant-numeric: var(--nums-tabular); }
 .muted { color: var(--ink-3); }
 
 /* Controls */
@@ -130,7 +102,7 @@ kbd {
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink);
-  font-weight: var(--fw-medium);
+  font-weight: 500;
   white-space: nowrap;
   transition: border-color 150ms;
 }
@@ -145,7 +117,7 @@ kbd {
 .btn-danger { color: var(--danger); border-color: var(--danger); }
 .btn-quiet { border-color: transparent; }
 .btn-quiet:hover:not(:disabled) { background: var(--hl); border-color: transparent; }
-.btn-sm { min-height: 30px; padding: 0 10px; font-size: var(--fs-meta); }
+.btn-sm { min-height: 30px; padding: 0 10px; font-size: 13px; }
 
 .icon-btn {
   display: inline-grid;
@@ -176,9 +148,9 @@ kbd {
 .field { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .field > * { min-width: 0; }
 fieldset.field { min-inline-size: 0; }
-.field > label, .field-label { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--ink-2); }
-.field-hint { font-size: var(--fs-meta); color: var(--ink-3); }
-.field-error { font-size: var(--fs-meta); color: var(--danger); }
+.field > label, .field-label { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.field-hint { font-size: 13px; color: var(--ink-3); }
+.field-error { font-size: 13px; color: var(--danger); }
 
 .input, .textarea, .select {
   width: 100%;
@@ -190,12 +162,12 @@ fieldset.field { min-inline-size: 0; }
   color: var(--ink);
   transition: border-color 150ms;
 }
-.textarea { resize: vertical; min-height: 96px; line-height: var(--lh-ui); }
+.textarea { resize: vertical; min-height: 96px; line-height: 1.5; }
 .input:hover, .textarea:hover, .select:hover { border-color: var(--ink-3); }
 .input:focus-visible, .textarea:focus-visible, .select:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 .input[aria-invalid='true'], .textarea[aria-invalid='true'] { border-color: var(--danger); }
 @media (max-width: 767px) {
-  .input, .textarea, .select { font-size: var(--fs-heading); min-height: var(--tap); }
+  .input, .textarea, .select { font-size: 16px; min-height: var(--tap); }
 }
 
 .switch {
@@ -242,8 +214,8 @@ fieldset.field { min-inline-size: 0; }
   border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
+  font-size: 13px;
+  font-weight: 500;
   transition: background-color 220ms var(--ease), color 220ms var(--ease), transform 120ms var(--ease);
 }
 .segmented button:hover:not(:disabled):not([aria-pressed='true']) { color: var(--ink); }
@@ -258,7 +230,7 @@ fieldset.field { min-inline-size: 0; }
 .braille {
   display: inline-block;
   min-width: 1ch;
-  font-family: var(--font-symbol);
+  font-family: ui-monospace, 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans Mono', monospace;
   color: var(--ink-2);
   line-height: 1;
 }

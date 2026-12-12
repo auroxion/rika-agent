@@ -144,7 +144,7 @@ export function SettingsPage() {
         title={
           !wide && entry
             ? <button type="button" className="topbar-back" onClick={goBack}><Icon name="chevronLeft" size={16} /> Settings</button>
-            : <h1 className="page-title">Settings</h1>
+            : <span className="topbar-plain">Settings</span>
         }
       />
       <div className="page-scroll" key={wide ? 'wide' : 'narrow'}>
