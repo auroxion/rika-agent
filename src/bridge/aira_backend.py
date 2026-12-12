@@ -11106,7 +11106,18 @@ class _BotBridgeRunner:
     async def forget(self, *, chat_id: str, node_id: str) -> bool:
         if not node_id:
             return False
-        runtime.memory.archive(node_id)
+        bot_id = _BOT_MEMORY_VIEWS.get(chat_id)
+        try:
+            if bot_id:
+                # A bot with its own memory archives its own notes. The id comes
+                # from a listing, but a model that saw another scope's id (before
+                # the mode changed, or in a shared note) must not reach it.
+                runtime.memory.archive(node_id, within=runtime.memory.bot_root(bot_id))
+            else:
+                runtime.memory.archive(node_id)
+        except Exception as error:  # noqa: BLE001 - a refused archive is a false, not a failed command
+            _LOG.debug("bot_forget_refused error=%s", type(error).__name__)
+            return False
         return True
 
     async def files(self, *, chat_id: str) -> list[str]:
@@ -11477,6 +11488,18 @@ async def delete_bot_api(bot_id: str) -> dict[str, bool]:
         await manager.stop_bot(bot_id)
     deleted = runtime.store.delete_bot(bot_id)
     await asyncio.to_thread(_delete_bot_token, existing.token_reference)
+    # A bot that kept its own memory leaves a tree nothing can reach once its
+    # record is gone: the user's tree excludes /bots by design and no screen
+    # shows a bot that no longer exists. Its chats stay, as conversations the
+    # user can still read and delete.
+    if runtime.memory is not None and module_enabled("memory", getattr(runtime, "backend_config", None)):
+        try:
+            runtime.memory.drop_bot_memory(bot_id)
+        except Exception as error:  # noqa: BLE001 - the bot is deleted either way
+            _LOG.warning("bot_memory_not_removed bot=%s error=%s", bot_id, type(error).__name__)
+    for chat_id in [item for item in _BOT_MEMORY_VIEWS if item.startswith(f"{_BOT_CHAT_PREFIX}{bot_id}-")]:
+        _BOT_MEMORY_VIEWS.pop(chat_id, None)
+        _BOT_INSTRUCTIONS.pop(chat_id, None)
     return {"deleted": deleted}
 
 

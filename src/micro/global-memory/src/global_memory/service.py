@@ -203,9 +203,29 @@ class GlobalMemory:
             for revision in self._store.list_memory_revisions(node_id)
         )
 
-    def archive(self, node_id: str) -> MemoryCapture:
+    def archive(self, node_id: str, *, within: str | None = None) -> MemoryCapture:
+        """Archive one node, optionally only when it lives under a given root.
+
+        ``within`` is the wall a caller holds itself to: a bot with its own memory
+        may archive its own notes and nothing else, whatever id it was handed.
+        """
+        if within is not None:
+            node = self._require_any_node(node_id)
+            root = within.rstrip("/") or "/"
+            if node.path != root and not node.path.startswith(root + "/"):
+                raise MemoryScopeError("memory node is outside the scope this caller may change")
         node = self._store.soft_delete_memory_node(node_id)
         return self._capture_from_node(node)
+
+    def drop_bot_memory(self, bot_id: str) -> int:
+        """Remove a bot's own memory tree completely.
+
+        A deleted bot leaves notes that nothing can reach: the tree is out of the
+        user's view by design and no screen shows a bot that no longer exists, so
+        archiving them would only keep them on disk with no way to see or remove
+        them. Returns how many nodes were removed.
+        """
+        return self._store.purge_memory_subtree(self.bot_root(bot_id))
 
     def restore(self, node_id: str) -> MemoryCapture:
         try:

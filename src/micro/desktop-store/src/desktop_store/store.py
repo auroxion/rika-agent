@@ -2470,6 +2470,26 @@ class DesktopStore:
             updated = connection.execute("SELECT * FROM memory_nodes WHERE node_id = ?", (node_id,)).fetchone()
         return self._memory_node_from_row(updated)
 
+    def purge_memory_subtree(self, path: str) -> int:
+        """Delete a memory directory and everything under it, for good.
+
+        This is for a tree that belongs to something which no longer exists, such
+        as a bot that was deleted: nothing can reach those notes again, so leaving
+        them as soft-deleted rows only keeps them on disk forever. The rows are
+        removed leaves first, because ``memory_nodes.parent_id`` is RESTRICT and a
+        parent cannot go before its children. Returns how many nodes were removed.
+        """
+        root = _normalize_memory_path(path)
+        with self.transaction() as connection:
+            rows = connection.execute(
+                "SELECT node_id, path FROM memory_nodes WHERE path = ? OR path LIKE ? ORDER BY length(path) DESC",
+                (root, f"{root}/%"),
+            ).fetchall()
+            for row in rows:
+                connection.execute("DELETE FROM memory_fts WHERE node_id = ?", (row["node_id"],))
+                connection.execute("DELETE FROM memory_nodes WHERE node_id = ?", (row["node_id"],))
+        return len(rows)
+
     def restore_memory_node(self, node_id: str) -> MemoryNodeRecord:
         timestamp = _to_text(_now())
         with self.transaction() as connection:
