@@ -15,7 +15,7 @@ body {
   min-height: 100dvh;
   background: var(--paper);
   color: var(--ink);
-  font: 400 var(--fs-body)/1.55 var(--font-ui);
+  font: var(--fw-regular) var(--fs-body)/1.55 var(--font-ui);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
@@ -29,7 +29,7 @@ body {
 h1, h2, h3, h4 {
   margin: 0;
   text-wrap: balance;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   line-height: 1.2;
 }
@@ -72,14 +72,14 @@ button:disabled {
 
 code, pre, samp {
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: var(--fs-code);
 }
 
 /* A key chord is interface text that happens to name a key, so it is set in the
    interface face and kept apart by its border, not by a second typeface. */
 kbd {
   font-family: var(--font-ui);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   font-size: var(--fs-label);
   letter-spacing: 0.02em;
 }
@@ -111,7 +111,7 @@ kbd {
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   white-space: nowrap;
   transition: border-color 150ms;
 }
@@ -157,7 +157,7 @@ kbd {
 .field { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .field > * { min-width: 0; }
 fieldset.field { min-inline-size: 0; }
-.field > label, .field-label { font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
+.field > label, .field-label { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--ink-2); }
 .field-hint { font-size: var(--fs-meta); color: var(--ink-3); }
 .field-error { font-size: var(--fs-meta); color: var(--danger); }
 
@@ -224,7 +224,7 @@ fieldset.field { min-inline-size: 0; }
   background: transparent;
   color: var(--ink-2);
   font-size: var(--fs-meta);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   transition: background-color 220ms var(--ease), color 220ms var(--ease), transform 120ms var(--ease);
 }
 .segmented button:hover:not(:disabled):not([aria-pressed='true']) { color: var(--ink); }

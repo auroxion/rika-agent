@@ -25,6 +25,17 @@ const LABEL: Record<string, string> = {
   unavailable: 'No computer configured',
 }
 
+/** xterm measures its own cells, so it needs resolved values, not var() strings. */
+function typeToken(name: string, fallback: string) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  return value || fallback
+}
+
+function pxToken(name: string, fallback: number) {
+  const size = Number.parseFloat(typeToken(name, String(fallback)))
+  return Number.isFinite(size) ? size : fallback
+}
+
 function palette() {
   const style = getComputedStyle(document.documentElement)
   const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
@@ -56,8 +67,8 @@ export function ChatTerminal({ chatId }: { chatId: string }) {
       allowProposedApi: false,
       convertEol: false,
       cursorBlink: true,
-      fontFamily: 'var(--font-mono, ui-monospace, monospace)',
-      fontSize: 13,
+      fontFamily: typeToken('--font-mono', 'ui-monospace, monospace'),
+      fontSize: pxToken('--fs-meta', 13),
       lineHeight: 1.25,
       scrollback: 10_000,
       theme: palette(),

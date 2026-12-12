@@ -34,7 +34,9 @@
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --titlebar-h: 34px;
 
-  /* Type scale: seven steps, nothing between them. */
+  /* Type scale: eight steps, nothing between them. --fs-title-lg is the section
+     step between a title and the display; three rules used to invent their own
+     size in that gap. */
   --fs-micro: 11px;
   --fs-label: 12px;
   --fs-meta: 13px;
@@ -42,7 +44,18 @@
   --fs-body: 15px;
   --fs-heading: 16px;
   --fs-title: 20px;
+  --fs-title-lg: clamp(24px, 2.6vw, 28px);
   --fs-display: clamp(36px, 5vw, 58px);
+
+  /* Inline machine text and citation chips scale with the text around them, not
+     with the page, so they keep their proportion inside prose at any step. */
+  --fs-code: 0.9em;
+  --fs-chip: 0.72em;
+
+  /* Three weights. Nothing else is allowed, so a heavier cut cannot slip in. */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
 
   /* Radius and elevation: 1px borders, no shadows */
   --r-sm: 8px;
