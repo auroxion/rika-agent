@@ -4,7 +4,7 @@ import { EmptyState, ErrorState, SkeletonRows } from '../components/common/State
 import { Icon } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
 import { Dialog } from '../components/common/Dialog'
-import { BotForm } from './BotDetail'
+import { BotWizard } from './BotWizard'
 import { formatRelative } from '../lib/format'
 import { useLenis } from '../lib/hooks/useLenis'
 import { useBots } from '../lib/store/bots'
@@ -33,16 +33,16 @@ export function BotsPage() {
     <div className="page">
       <TopBar title={<h1 className="page-title">Bots</h1>}>
         <button type="button" className="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
-          <Icon name="plus" size={16} /> New Telegram bot
+          <Icon name="plus" size={16} /> New bot
         </button>
       </TopBar>
       <div className="page-scroll" ref={scroll}>
         <div className="page-col" ref={inner}>
-          <p className="page-lede desc">A bot is a way into the same Aira you chat with here: same agent, same skills, same tools. Message it on Telegram and the conversation appears in your chats.</p>
+          <p className="page-lede desc">A bot is a way into the same Aira you chat with here: same agent, same skills, same tools. Message it on Telegram and the conversation appears in your chats. What can differ is what it is told, which skills it keeps switched on, and whether it remembers on its own.</p>
           {status === 'loading' && bots.length === 0 && <SkeletonRows rows={3} widths={['100%']} />}
           {status === 'error' && <ErrorState message={error ?? 'Could not load bots.'} onRetry={() => void load(true)} />}
           {status === 'ready' && bots.length === 0 && (
-            <EmptyState icon="bot" title="No bots yet" body="Create one with a token from BotFather. Aira keeps the token in your system keyring and starts polling as soon as it is saved." action={<button type="button" className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> New Telegram bot</button>} />
+            <EmptyState icon="bot" title="No bots yet" body="A bot is this same Aira behind another door. Make one with a token from BotFather and it starts answering on Telegram straight away." action={<button type="button" className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} /> New bot</button>} />
           )}
           {bots.length > 0 && (
             <ul className="rows">
@@ -53,6 +53,7 @@ export function BotsPage() {
                     <span className="row-main">
                       <span className="row-title">{b.name}</span>
                       <span className="row-sub muted mono">@{b.username} · speaks as {b.agentName}</span>
+                      {b.memoryMode === 'independent' && <span className="row-sub muted"><Icon name="memory" size={13} /> Its own memory</span>}
                     </span>
                     <span className="bot-stats">
                       <span className="webhook" data-ok={b.status.state === 'polling'}>
@@ -71,8 +72,8 @@ export function BotsPage() {
       </div>
       {creating && (
         <Dialog
-          title="New Telegram bot"
-          description="Create a bot with a token from BotFather. The token goes to your system keyring and polling starts as soon as it is saved."
+          title="New bot"
+          description="Five short steps, each one already filled in. Everything can be changed later."
           size="lg"
           onClose={() => {
             setCreating(false)
@@ -82,8 +83,14 @@ export function BotsPage() {
             }
           }}
         >
-          <BotForm
-            bot={null}
+          <BotWizard
+            onCancel={() => {
+              setCreating(false)
+              if (params.get('new')) {
+                params.delete('new')
+                setParams(params, { replace: true })
+              }
+            }}
             onCreated={() => {
               setCreating(false)
               if (params.get('new')) {

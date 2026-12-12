@@ -58,7 +58,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 16
+_SCHEMA_VERSION = 17
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -76,6 +76,10 @@ _BOT_TRANSPORTS = frozenset({"telegram-polling"})
 #: message it receives. A bot that replies to other people's conversation is the
 #: kind of thing a user has to apologise for, so the quiet mode is the default.
 _BOT_GROUP_REPLY_MODES = frozenset({"addressed", "every-message"})
+#: Whether a bot reads and writes the memory of the Aira the user chats with, or
+#: keeps a memory of its own. Independent memory is a wall in both directions: the
+#: bot cannot read the user's chats or notes, and Aira cannot read the bot's.
+_BOT_MEMORY_MODES = frozenset({"shared", "independent"})
 _CONVERSATION_EXISTS_SQL = "SELECT 1 FROM conversations WHERE conversation_id = ?"
 _CONVERSATION_STATE_SQL = "SELECT * FROM conversation_state WHERE conversation_id = ?"
 
@@ -347,6 +351,9 @@ class DesktopStore:
                 if current < 16:
                     self._migration_16(self._connection, _to_text(_now()))
                     current = 16
+                if current < 17:
+                    self._migration_17(self._connection, _to_text(_now()))
+                    current = 17
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -778,6 +785,30 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_17(connection: sqlite3.Connection, applied_at: str) -> None:
+        """Whether a bot shares Aira's memory or keeps one of its own.
+
+        A bot is the same Aira behind another door, so by default it remembers
+        what Aira remembers. A bot reached over a chat app can also be given a
+        memory of its own, and then neither side can read the other's: the bot
+        sees nothing the user told Aira here, and what the bot is told stays with
+        the bot. The column is the switch; the memory module enforces the wall.
+        """
+        _add_column(
+            connection,
+            "bots",
+            "memory_mode",
+            "TEXT NOT NULL DEFAULT 'shared' CHECK (memory_mode IN ('shared', 'independent'))",
+        )
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (17, '{applied_at}');
+            COMMIT;
+            """
+        )
 
     @staticmethod
     def _migration_16(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -3023,6 +3054,7 @@ class DesktopStore:
         owner_ids: Sequence[int] = (),
         enabled: bool = True,
         group_reply_mode: str = "addressed",
+        memory_mode: str | None = None,
     ) -> BotRegistrationRecord:
         """Create or update one bot registration, keeping its created_at."""
         bot_id = _ensure_identifier(bot_id, "bot_id")
@@ -3035,6 +3067,10 @@ class DesktopStore:
             raise StoreValidationError("bot.transport is not supported")
         if group_reply_mode not in _BOT_GROUP_REPLY_MODES:
             raise StoreValidationError("bot.group_reply_mode is not supported")
+        # None means "leave it as it is": a surface that has not learned about the
+        # switch yet must not quietly put a bot back on the shared memory.
+        if memory_mode is not None and memory_mode not in _BOT_MEMORY_MODES:
+            raise StoreValidationError("bot.memory_mode is not supported")
         if not isinstance(token_reference, str) or not token_reference.startswith(("keyring://", "secret://", "env://")):
             raise CredentialBoundaryError("bot.token_reference must be an external credential reference")
         if _BOT_TOKEN_PATTERN.search(token_reference):
@@ -3048,17 +3084,22 @@ class DesktopStore:
             raise StoreValidationError("bot.owner_ids must be positive Telegram user ids")
         timestamp = _to_text(_now())
         with self.transaction() as connection:
-            existing = connection.execute("SELECT created_at FROM bots WHERE bot_id = ?", (bot_id,)).fetchone()
+            existing = connection.execute(
+                "SELECT created_at, memory_mode FROM bots WHERE bot_id = ?", (bot_id,)
+            ).fetchone()
             created_at = existing["created_at"] if existing is not None else timestamp
+            if memory_mode is None:
+                memory_mode = existing["memory_mode"] if existing is not None else "shared"
             connection.execute(
                 "INSERT INTO bots(bot_id, name, username, transport, token_reference, agent_name, instruction, "
-                "skill_ids_json, owner_ids_json, enabled, group_reply_mode, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "skill_ids_json, owner_ids_json, enabled, group_reply_mode, memory_mode, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(bot_id) DO UPDATE SET name = excluded.name, username = excluded.username, "
                 "transport = excluded.transport, token_reference = excluded.token_reference, "
                 "agent_name = excluded.agent_name, instruction = excluded.instruction, "
                 "skill_ids_json = excluded.skill_ids_json, owner_ids_json = excluded.owner_ids_json, "
                 "enabled = excluded.enabled, group_reply_mode = excluded.group_reply_mode, "
+                "memory_mode = excluded.memory_mode, "
                 "updated_at = excluded.updated_at",
                 (
                     bot_id,
@@ -3072,6 +3113,7 @@ class DesktopStore:
                     _json(list(owners)),
                     1 if enabled else 0,
                     group_reply_mode,
+                    memory_mode,
                     created_at,
                     timestamp,
                 ),
@@ -3161,6 +3203,7 @@ class DesktopStore:
             str(row["group_reply_mode"]),
             _from_text(row["created_at"]) or _now(),
             _from_text(row["updated_at"]) or _now(),
+            str(row["memory_mode"]),
         )
 
     @staticmethod

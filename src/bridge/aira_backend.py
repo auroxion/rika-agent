@@ -3879,12 +3879,17 @@ def _memory_excerpt_enabled() -> bool:
     return record is not None and record.value is True
 
 
-def _memory_excerpt_payload() -> dict[str, Any]:
-    """Bounded, consent-approved durable memory for the prompt and inspector (C26)."""
+def _memory_excerpt_payload(chat_id: str | None = None) -> dict[str, Any]:
+    """Bounded, consent-approved durable memory for the prompt and inspector (C26).
+
+    A chat that belongs to a bot keeping its own memory gets that bot's notes and
+    nothing else, so the prompt never carries what the user told Aira here.
+    """
     if not _memory_excerpt_enabled():
         return {"enabled": False, "count": 0, "excerpt": "", "omitted": 0}
+    bot_id = _BOT_MEMORY_VIEWS.get(chat_id) if chat_id else None
     try:
-        tree = runtime.memory.tree()
+        tree = runtime.memory.bot_tree(bot_id) if bot_id else runtime.memory.tree()
     except Exception as error:
         _LOG.warning("memory tree could not be read for the prompt excerpt: %s", error)
         return {"enabled": True, "count": 0, "excerpt": "", "omitted": 0}
@@ -7287,7 +7292,7 @@ def _chat_system_prompt(
                     PRIORITY_PLAN,
                 )
             )
-    memory_excerpt = _memory_excerpt_payload()
+    memory_excerpt = _memory_excerpt_payload(chat.chat_id)
     if memory_excerpt["enabled"] and memory_excerpt["excerpt"]:
         sections.append(
             PromptSection(
@@ -9599,9 +9604,15 @@ def _agent_tool_executor(
         try:
             if not _memory_write_enabled():
                 raise ToolExecutionError("memory writes are disabled in local preferences", code=ToolErrorCode.DENIED)
+            bot_scope = _bot_memory_scope(chat_id)
+            # The wall holds both ways: a chat here cannot write into a bot's own
+            # memory either, so the bot only ever knows what it was told itself.
+            if bot_scope is None and str(args.get("scope") or "").startswith("bot:"):
+                return "memory_save refused: a bot's own memory is written from the bot, not from here"
+            path = _bot_memory_path(chat_id, str(args["path"])) if bot_scope else str(args["path"])
             capture = runtime.memory.capture(
-                str(args["path"]),
-                str(args["scope"]),
+                path,
+                bot_scope or str(args["scope"]),
                 str(args["kind"]),
                 str(args["content"]),
                 consent_state="proposed",
@@ -9634,8 +9645,9 @@ def _agent_tool_executor(
         limit = int(raw_limit) if isinstance(raw_limit, (int, float)) and 1 <= int(raw_limit) <= 12 else 8
         if runtime.memory is None:
             return "memory module is disabled in backend.toml"
+        bot_scope = _bot_memory_scope(chat_id)
         try:
-            recalls = runtime.memory.recall(query, limit=limit)
+            recalls = runtime.memory.recall(query, limit=limit, scopes=[bot_scope] if bot_scope else None)
         except Exception as error:
             return f"memory_search failed: {error}"
         if not recalls:
@@ -10618,6 +10630,67 @@ async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mod
 
 #: Per-conversation instructions supplied by the transport that owns the chat.
 _BOT_INSTRUCTIONS: dict[str, str] = {}
+#: Chats whose bot keeps a memory of its own: chat id -> bot id. The memory tools
+#: read this, so a turn in one of these chats searches and saves inside the bot's
+#: scope and never touches the memory of the Aira the user chats with.
+_BOT_MEMORY_VIEWS: dict[str, str] = {}
+
+
+def _bot_memory_scope(chat_id: str | None) -> str | None:
+    """The scope of the bot that owns this chat, when that bot keeps its own memory."""
+    if not chat_id or runtime.memory is None:
+        return None
+    bot_id = _BOT_MEMORY_VIEWS.get(chat_id)
+    if not bot_id:
+        return None
+    try:
+        return runtime.memory.bot_scope(bot_id)
+    except Exception as error:  # noqa: BLE001 - a bad id must not fail a turn
+        _LOG.debug("bot_memory_scope_unavailable error=%s", type(error).__name__)
+        return None
+
+
+def _bot_memory_path(chat_id: str, path: str) -> str:
+    """Move a path the model chose inside the bot's own memory.
+
+    A bot with independent memory cannot reach the user's tree, so whatever path
+    the model asks for lands under ``/bots/<bot_id>``. The success message names
+    the path that was actually written, which is how the model learns the shape.
+    """
+    bot_id = _BOT_MEMORY_VIEWS[chat_id]
+    root = runtime.memory.bot_root(bot_id)
+    parts = [part for part in str(path or "").strip().split("/") if part]
+    inside = "/".join(parts)
+    root_parts = root.strip("/")
+    if inside == root_parts or inside.startswith(root_parts + "/"):
+        return "/" + inside
+    return f"{root}/{inside}" if inside else f"{root}/note"
+
+
+def _bot_memory_entries(record: BotRegistrationRecord) -> dict[str, Any]:
+    """What one bot remembers, read from the memory it actually writes to."""
+    mode = getattr(record, "memory_mode", "shared")
+    if runtime.memory is None or not module_enabled("memory", getattr(runtime, "backend_config", None)):
+        return {"mode": mode, "entries": [], "total": 0}
+    try:
+        tree = runtime.memory.bot_tree(record.bot_id) if mode == "independent" else runtime.memory.tree()
+    except Exception as error:  # noqa: BLE001 - the page reports an empty list, not a crash
+        _LOG.debug("bot_memory_unavailable error=%s", type(error).__name__)
+        return {"mode": mode, "entries": [], "total": 0}
+    entries: list[dict[str, Any]] = []
+
+    def walk(nodes: Any) -> None:
+        for node in nodes:
+            if node.kind != "directory":
+                payload = _memory_entry_payload(node)
+                payload["excerpt"] = ""
+                entries.append(payload)
+            walk(node.children)
+
+    walk(tree)
+    return {"mode": mode, "entries": entries, "total": len(entries)}
+
+
 _BOT_TOKEN_KEY_PREFIX = "bot-token-"
 _BOT_CHAT_PREFIX = "bot-"
 _BOT_LOG_LIMIT = 100
@@ -10644,6 +10717,7 @@ def _bot_record(record: BotRegistrationRecord) -> BotRecord:
         group_reply_mode=record.group_reply_mode,
         created_at=record.created_at,
         updated_at=record.updated_at,
+        memory_mode=record.memory_mode,
     )
 
 
@@ -10684,6 +10758,7 @@ class _BotStoreAdapter:
                 group_reply_mode=record.group_reply_mode,
                 created_at=stored.created_at,
                 updated_at=record.updated_at,
+                memory_mode=stored.memory_mode,
             )
         )
         return _bot_record(updated)
@@ -10737,6 +10812,9 @@ def _bot_payload(record: BotRegistrationRecord, manager: BotHostManager | None) 
         # "addressed" (the default) answers a group only when named, replied to or
         # commanded; "every-message" follows the whole group.
         "groupReplyMode": record.group_reply_mode,
+        # "shared" reads and writes the memory of this Aira; "independent" keeps a
+        # memory of its own, sealed off from the user's chats in both directions.
+        "memoryMode": getattr(record, "memory_mode", "shared"),
         "status": _bot_status_payload(status),
         "stats": stats,
         "createdAt": record.created_at.isoformat(),
@@ -10856,6 +10934,10 @@ class _BotBridgeRunner:
             _BOT_INSTRUCTIONS[chat_id] = bot.instruction
         else:
             _BOT_INSTRUCTIONS.pop(chat_id, None)
+        if getattr(bot, "memory_mode", "shared") == "independent":
+            _BOT_MEMORY_VIEWS[chat_id] = bot.bot_id
+        else:
+            _BOT_MEMORY_VIEWS.pop(chat_id, None)
         self._activate_skills(bot, chat)
         if runtime.store.get_conversation(chat_id) is None:
             record = runtime.store.get_bot(bot.bot_id)
@@ -10957,7 +11039,11 @@ class _BotBridgeRunner:
         return [f"{item['provider_id']}/{item['model_id']}" for item in _configured_model_options(chat_id)]
 
     async def memory(self, *, chat_id: str) -> dict[str, Any]:
-        """The same tree the memory panel renders, through the same payload."""
+        """What this bot remembers, from the memory it actually writes to."""
+        record = runtime.store.get_bot(_BOT_MEMORY_VIEWS.get(chat_id, "")) if _BOT_MEMORY_VIEWS.get(chat_id) else None
+        if record is not None:
+            payload = _bot_memory_entries(record)
+            return {"entries": payload["entries"], "total": payload["total"]}
         entries: list[dict[str, Any]] = []
 
         def walk(nodes: Any) -> None:
@@ -10972,9 +11058,16 @@ class _BotBridgeRunner:
         return {"entries": entries, "total": len(entries)}
 
     async def remember(self, *, chat_id: str, text: str) -> str:
-        """A note the user typed in Telegram, captured as the memory panel does."""
+        """A note the user typed in the chat app, captured as the memory panel does."""
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         slug = "".join(character if character.isalnum() else "-" for character in text.strip().lower())[:40].strip("-")
+        bot_id = _BOT_MEMORY_VIEWS.get(chat_id)
+        if bot_id:
+            root = runtime.memory.bot_root(bot_id)
+            capture = _capture_user_memory(
+                f"{root}/notes/{stamp}-{slug or 'note'}", runtime.memory.bot_scope(bot_id), "note", text.strip()
+            )
+            return capture.path
         capture = _capture_user_memory(f"/profile/bot-notes/{stamp}-{slug or 'note'}", "profile", "note", text.strip())
         return capture.path
 
@@ -11016,6 +11109,7 @@ class _BotBridgeRunner:
         """The same deletion the desktop's delete uses, plus the bot's instruction."""
         deleted = _delete_conversation(chat_id)
         _BOT_INSTRUCTIONS.pop(chat_id, None)
+        _BOT_MEMORY_VIEWS.pop(chat_id, None)
         return deleted
 
 
@@ -11128,6 +11222,7 @@ _BOT_PAYLOAD_ALIASES = {
     "ownerIds": "owner_ids",
     "skillIds": "skill_ids",
     "groupReplyMode": "group_reply_mode",
+    "memoryMode": "memory_mode",
 }
 
 
@@ -11179,6 +11274,11 @@ def _bot_from_payload(payload: dict[str, Any], *, existing: BotRegistrationRecor
         ).strip()
         if group_reply_mode not in {"addressed", "every-message"}:
             raise BotValidationError("A bot answers in a group either when addressed or on every message.")
+        memory_mode = str(
+            payload.get("memory_mode") or (existing.memory_mode if existing else "shared")
+        ).strip()
+        if memory_mode not in {"shared", "independent"}:
+            raise BotValidationError("A bot's memory is either shared with Aira or its own.")
     except BotValidationError as error:
         raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
     skill_ids = payload.get("skill_ids")
@@ -11198,6 +11298,7 @@ def _bot_from_payload(payload: dict[str, Any], *, existing: BotRegistrationRecor
         "skill_ids": skills,
         "enabled": enabled,
         "group_reply_mode": group_reply_mode,
+        "memory_mode": memory_mode,
     }
 
 
@@ -11214,6 +11315,58 @@ async def get_bot_api(bot_id: str) -> dict[str, Any]:
     if record is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
     return {"bot": _bot_payload(record, getattr(runtime, "bots", None))}
+
+
+@app.get("/api/bots/{bot_id}/memory")
+async def get_bot_memory_api(bot_id: str) -> dict[str, Any]:
+    """What this bot remembers.
+
+    A bot keeping its own memory shows only its own notes here, and the memory
+    panel of the main Aira never shows them: the wall holds in both directions.
+    """
+    record = runtime.store.get_bot(bot_id)
+    if record is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "Bot not found."})
+    if not module_enabled("memory", getattr(runtime, "backend_config", None)):
+        raise HTTPException(503, detail={"code": "module_disabled", "message": "Memory is disabled in backend.toml."})
+    return _bot_memory_entries(record)
+
+
+@app.post("/api/bots/telegram-preview")
+async def preview_telegram_bot_api(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read a bot's handle and display name from Telegram itself.
+
+    The add-bot flow used to ask for the name, the handle and the token, and the
+    handle is the one field nobody remembers: it is on BotFather's screen, in a
+    different app. Telegram knows it, so the token is enough to find out. The
+    token is used for this one call and is not stored here.
+    """
+    raw = str((payload or {}).get("token") or "").strip()
+    if not raw:
+        raise HTTPException(400, detail={"code": "validation", "message": "Paste the token BotFather gave you."})
+    try:
+        token = validate_token(raw)
+    except BotValidationError as error:
+        raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
+    api = _bot_api_factory(token)
+    try:
+        me = await asyncio.wait_for(api.get_me(), timeout=20.0)
+    except Exception as error:  # noqa: BLE001 - a wrong token and no network read the same to the user
+        _LOG.debug("bot_preview_failed error=%s", type(error).__name__)
+        raise HTTPException(
+            400,
+            detail={
+                "code": "validation",
+                "message": "Telegram did not accept that token. Copy it again from BotFather and paste the whole line.",
+            },
+        ) from error
+    username = str((me or {}).get("username") or "").strip()
+    if not username:
+        raise HTTPException(
+            400,
+            detail={"code": "validation", "message": "Telegram answered for that token, but gave no bot handle."},
+        )
+    return {"username": username, "name": str((me or {}).get("first_name") or username).strip()}
 
 
 @app.post("/api/bots")
@@ -11330,6 +11483,8 @@ async def start_bot_api(bot_id: str) -> dict[str, Any]:
             skill_ids=record.skill_ids,
             owner_ids=record.owner_ids,
             enabled=True,
+            group_reply_mode=record.group_reply_mode,
+            memory_mode=getattr(record, "memory_mode", "shared"),
         )
     manager = _ensure_bot_manager()
     await manager.start_bot(_bot_record(record))

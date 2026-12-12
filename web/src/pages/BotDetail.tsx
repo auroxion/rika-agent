@@ -4,8 +4,8 @@ import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { ErrorState, NotFoundState, SkeletonRows } from '../components/common/States'
 import { Icon } from '../components/common/Icon'
 import { TopBar } from '../components/shell/TopBar'
-import { ApiError } from '../lib/api'
-import type { BotGroupReplyMode, BotLog, TelegramBot } from '../lib/api/types'
+import { ApiError, api } from '../lib/api'
+import type { BotGroupReplyMode, BotLog, BotMemory, BotMemoryMode, TelegramBot } from '../lib/api/types'
 import { formatTime } from '../lib/format'
 import { useLenis } from '../lib/hooks/useLenis'
 import { parseOwnerIds } from '../lib/telegram/ownerIds'
@@ -13,6 +13,7 @@ import { useBots } from '../lib/store/bots'
 import { useSkills } from '../lib/store/skills'
 import { reportError, useUi } from '../lib/store/ui'
 import { botStateLabel } from './Bots'
+import { BotWizard, MEMORY_CHOICES } from './BotWizard'
 
 type Tab = 'setup' | 'test' | 'logs'
 
@@ -25,6 +26,7 @@ interface Fields {
   skillIds: string[]
   ownerIds: string
   groupReplyMode: BotGroupReplyMode
+  memoryMode: BotMemoryMode
 }
 
 export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated?: (bot: TelegramBot) => void }) {
@@ -43,6 +45,7 @@ export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated
     skillIds: bot?.skillIds ?? [],
     ownerIds: (bot?.ownerIds ?? []).join('\n'),
     groupReplyMode: bot?.groupReplyMode ?? 'addressed',
+    memoryMode: bot?.memoryMode ?? 'shared',
   })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
@@ -69,6 +72,7 @@ export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated
           skillIds: fields.skillIds,
           ownerIds: owners.ids.map(String),
           groupReplyMode: fields.groupReplyMode,
+          memoryMode: fields.memoryMode,
           token: fields.token.trim() || undefined,
         })
         set('token', '')
@@ -83,6 +87,7 @@ export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated
           skillIds: fields.skillIds,
           ownerIds: owners.ids.map(String),
           groupReplyMode: fields.groupReplyMode,
+          memoryMode: fields.memoryMode,
         })
         toast('Bot created. The token is now masked.')
         if (onCreated) onCreated(created)
@@ -189,6 +194,26 @@ export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated
         ))}
       </fieldset>
 
+      <fieldset className="field">
+        <legend className="field-label">Its memory</legend>
+        <div className="wizard-choices">
+          {MEMORY_CHOICES.map((choice) => (
+            <label key={choice.mode} className="choice-card" data-selected={fields.memoryMode === choice.mode}>
+              <input
+                type="radio"
+                name="bot-memory"
+                value={choice.mode}
+                checked={fields.memoryMode === choice.mode}
+                onChange={() => set('memoryMode', choice.mode)}
+              />
+              <span className="choice-title"><Icon name="memory" size={15} /> {choice.title}</span>
+              <span className="choice-body muted">{choice.body}</span>
+            </label>
+          ))}
+        </div>
+        <p className="field-hint">A change applies from the bot's next message. Notes it already has stay where they are.</p>
+      </fieldset>
+
       <div className="form-actions">
         {bot && <button type="button" className="btn btn-danger" onClick={() => setConfirm(true)}><Icon name="trash" size={16} /> Delete</button>}
         <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving' : bot ? 'Save changes' : 'Create bot'}</button>
@@ -208,6 +233,51 @@ export function BotForm({ bot, onCreated }: { bot: TelegramBot | null; onCreated
         />
       )}
     </form>
+  )
+}
+
+/** What this bot actually remembers, read from the memory it writes to. */
+function MemoryPanel({ bot }: { bot: TelegramBot }) {
+  const [memory, setMemory] = useState<BotMemory | null>(null)
+  useEffect(() => {
+    let live = true
+    api.bots
+      .memory(bot.id)
+      .then((next) => {
+        if (live) setMemory(next)
+      })
+      .catch(() => {
+        if (live) setMemory(null)
+      })
+    return () => {
+      live = false
+    }
+  }, [bot.id, bot.memoryMode])
+
+  const entries = memory?.entries ?? []
+  const shown = entries.slice(0, 8)
+  return (
+    <section className="bot-memory" aria-label="What it remembers">
+      <h2 className="pane-title">What it remembers</h2>
+      <p className="desc muted">
+        {memory?.mode === 'independent'
+          ? 'Only this bot reads these. Aira here cannot, and this bot cannot read your chats.'
+          : "This bot reads Aira's own notes, so these are shared with the Aira you chat with here."}
+      </p>
+      {memory === null && <p className="muted desc">Memory is switched off, or could not be read.</p>}
+      {memory !== null && entries.length === 0 && <p className="muted desc">Nothing yet.</p>}
+      {shown.length > 0 && (
+        <ul className="memory-paths">
+          {shown.map((entry) => (
+            <li key={entry.node_id}>
+              <span className="mono">{entry.path}</span>
+              <span className="muted">{entry.kind}{entry.consent_state === 'proposed' ? ' · waiting for your yes' : ''}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {entries.length > shown.length && <p className="muted desc">{entries.length - shown.length} more in memory.</p>}
+    </section>
   )
 }
 
@@ -286,6 +356,7 @@ function LogStream({ logs }: { logs: BotLog[] }) {
 
 export function BotDetailPage() {
   const { botId } = useParams()
+  const navigate = useNavigate()
   const isNew = botId === 'new'
   const bots = useBots((s) => s.bots)
   const status = useBots((s) => s.status)
@@ -349,7 +420,14 @@ export function BotDetailPage() {
           <div className="bot-grid" data-tab={tab}>
             <section className="bot-pane pane-setup" aria-label="Setup">
               <h2 className="pane-title">Setup</h2>
-              <BotForm key={bot?.id ?? 'new'} bot={bot} />
+              {bot ? (
+                <>
+                  <BotForm key={bot.id} bot={bot} />
+                  <MemoryPanel bot={bot} />
+                </>
+              ) : (
+                <BotWizard onCreated={(created) => navigate(`/bots/${created.id}`, { replace: true })} />
+              )}
             </section>
             <section className="bot-pane pane-test" aria-label="Test chat">
               <h2 className="pane-title">Test chat</h2>

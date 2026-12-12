@@ -142,6 +142,31 @@ export interface BotStatus {
   messagesOut?: number
 }
 
+/** Whether a bot reads the memory of the Aira the user chats with, or its own. */
+export type BotMemoryMode = 'shared' | 'independent'
+
+/** What a bot remembers, read from the memory it actually writes to. */
+export interface BotMemory {
+  mode: BotMemoryMode
+  total: number
+  entries: Array<{
+    node_id: string
+    path: string
+    name: string
+    scope: string
+    kind: string
+    revision: number
+    deleted: boolean
+    consent_state: string
+  }>
+}
+
+/** A token's own bot, as Telegram describes it. */
+export interface TelegramBotPreview {
+  username: string
+  name: string
+}
+
 export interface TelegramBot {
   id: string
   name: string
@@ -160,6 +185,11 @@ export interface TelegramBot {
    * replied to or commanded, `every-message` follows the whole group.
    */
   groupReplyMode: BotGroupReplyMode
+  /**
+   * `shared` remembers what Aira remembers; `independent` keeps a memory of its
+   * own, sealed in both directions from the chats here.
+   */
+  memoryMode: BotMemoryMode
   enabled: boolean
   status: BotStatus
   createdAt: number
@@ -271,4 +301,5 @@ export interface NewTelegramBotInput {
   skillIds: string[]
   ownerIds?: string[]
   groupReplyMode?: BotGroupReplyMode
+  memoryMode?: BotMemoryMode
 }

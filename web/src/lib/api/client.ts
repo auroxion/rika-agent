@@ -1,6 +1,7 @@
 import type {
-  AgentEvent, AgentTask, BotLog, Chat, Message, MemoryScope, Mode, NewChatInput, NewSkillInput,
-  NewTelegramBotInput, Project, SearchHit, Skill, StreamOptions, SubAgent, TelegramBot,
+  AgentEvent, AgentTask, BotLog, BotMemory, Chat, Message, MemoryScope, Mode, NewChatInput,
+  NewSkillInput, NewTelegramBotInput, Project, SearchHit, Skill, StreamOptions, SubAgent, TelegramBot,
+  TelegramBotPreview,
 } from './types'
 
 export interface ImportSummary {
@@ -56,12 +57,24 @@ export interface ApiClient {
     list(): Promise<TelegramBot[]>
     get(id: string): Promise<TelegramBot | null>
     createTelegram(input: NewTelegramBotInput): Promise<TelegramBot>
+    /** Read a token's own handle and name from Telegram, so the wizard never asks. */
+    preview(token: string): Promise<TelegramBotPreview>
+    /** What this bot remembers. A bot with its own memory shows only its own notes. */
+    memory(id: string): Promise<BotMemory>
     update(
       id: string,
       patch: Partial<
         Pick<
           TelegramBot,
-          'name' | 'username' | 'agentName' | 'prompt' | 'skillIds' | 'ownerIds' | 'groupReplyMode' | 'enabled'
+          | 'name'
+          | 'username'
+          | 'agentName'
+          | 'prompt'
+          | 'skillIds'
+          | 'ownerIds'
+          | 'groupReplyMode'
+          | 'memoryMode'
+          | 'enabled'
         >
       > & {
         token?: string

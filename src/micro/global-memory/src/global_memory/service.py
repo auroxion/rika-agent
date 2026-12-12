@@ -22,7 +22,15 @@ class MemoryConsentError(GlobalMemoryError):
     """Raised when a proposed or deleted node is used without its required action."""
 
 
-_ROOTS = {"profile", "workspaces", "chats", "skills", "connections", "tasks", "archive"}
+_ROOTS = {"profile", "workspaces", "chats", "skills", "connections", "tasks", "bots", "archive"}
+#: What the user's own Aira sees. A bot with independent memory lives under
+#: ``/bots/<bot_id>`` and is left out of this view, so the wall holds in both
+#: directions: the bot's notes never surface here, and ``recall`` without a bot
+#: scope never reaches into them.
+_MAIN_ROOTS = _ROOTS - {"archive", "bots"}
+#: Scope and path prefixes for a bot that keeps its own memory.
+_BOT_SCOPE_PREFIX = "bot:"
+_BOT_ROOT = "/bots"
 _KINDS = {"directory", "note", "fact", "summary", "artifact", "skill", "connection", "task"}
 
 
@@ -43,6 +51,7 @@ class GlobalMemory:
             ("skill:", "/skills/"),
             ("connection:", "/connections/"),
             ("task:", "/tasks/"),
+            (_BOT_SCOPE_PREFIX, _BOT_ROOT + "/"),
         ):
             if scope.startswith(prefix):
                 identifier = scope.removeprefix(prefix)
@@ -51,7 +60,29 @@ class GlobalMemory:
                 if any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-" for character in identifier):
                     break
                 return root + identifier
-        raise MemoryScopeError("memory scope must be profile or a normalized workspace/chat/skill/connection/task scope")
+        raise MemoryScopeError(
+            "memory scope must be profile or a normalized workspace/chat/skill/connection/task/bot scope"
+        )
+
+    @staticmethod
+    def bot_scope(bot_id: str) -> str:
+        """The memory scope of one bot that keeps a memory of its own."""
+        return _BOT_SCOPE_PREFIX + GlobalMemory._identifier(bot_id)
+
+    @staticmethod
+    def bot_root(bot_id: str) -> str:
+        """The virtual directory one bot's independent memory lives under."""
+        return _BOT_ROOT + "/" + GlobalMemory._identifier(bot_id)
+
+    @staticmethod
+    def _identifier(value: str) -> str:
+        identifier = str(value or "").strip()
+        if not identifier or any(
+            character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+            for character in identifier
+        ):
+            raise MemoryScopeError("a bot memory scope needs a normalized bot identifier")
+        return identifier
 
     def capture(
         self,
@@ -117,8 +148,14 @@ class GlobalMemory:
         scopes: Iterable[str] | None = None,
         include_proposed: bool = False,
         limit: int = 12,
+        include_bot_memory: bool = False,
     ) -> tuple[MemoryRecall, ...]:
-        """Return only allowed active memory, with scope and consent provenance."""
+        """Return only allowed active memory, with scope and consent provenance.
+
+        Without ``scopes`` this is the user's own Aira asking, so a bot's
+        independent memory is left out unless ``include_bot_memory`` says
+        otherwise. A bot asking passes its own scope and gets only that.
+        """
         allowed_scopes = tuple(scopes) if scopes is not None else None
         if allowed_scopes is not None:
             for scope in allowed_scopes:
@@ -127,6 +164,8 @@ class GlobalMemory:
         result: list[MemoryRecall] = []
         for node in candidates:
             if allowed_scopes is not None and node.scope not in allowed_scopes:
+                continue
+            if allowed_scopes is None and not include_bot_memory and node.scope.startswith(_BOT_SCOPE_PREFIX):
                 continue
             if node.consent_state == "proposed" and not include_proposed:
                 continue
@@ -175,9 +214,14 @@ class GlobalMemory:
             raise MemoryConsentError("restore parent directories before restoring this memory node") from exc
         return self._capture_from_node(node)
 
+    def bot_tree(self, bot_id: str, *, include_archived: bool = False) -> tuple[MemoryTreeEntry, ...]:
+        """One bot's own memory, and nothing else."""
+        root = self._store.get_memory_node_by_path(self.bot_root(bot_id), include_deleted=include_archived)
+        return (self._tree_from_node(root, include_archived),) if root else ()
+
     def tree(self, *, include_archived: bool = False) -> tuple[MemoryTreeEntry, ...]:
         roots: list[MemoryTreeEntry] = []
-        for root_name in sorted(_ROOTS - {"archive"}):
+        for root_name in sorted(_MAIN_ROOTS):
             root = self._store.get_memory_node_by_path(f"/{root_name}", include_deleted=include_archived)
             if root:
                 roots.append(self._tree_from_node(root, include_archived))
@@ -293,7 +337,7 @@ class GlobalMemory:
                     output.append(self._tree_from_node(child, include_archived=True))
                 visit(child)
 
-        for root_name in sorted(_ROOTS - {"archive"}):
+        for root_name in sorted(_MAIN_ROOTS):
             root = self._store.get_memory_node_by_path(f"/{root_name}", include_deleted=True)
             if root:
                 visit(root)

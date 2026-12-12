@@ -320,6 +320,9 @@ class BotRegistrationRecord:
     group_reply_mode: str
     created_at: datetime
     updated_at: datetime
+    #: "shared" reads and writes the memory of the Aira the user chats with;
+    #: "independent" keeps a memory of its own, sealed in both directions.
+    memory_mode: str = "shared"
 
 
 @dataclass(frozen=True, slots=True)

@@ -117,3 +117,48 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .logline[data-direction='out'] .log-dir { color: var(--ink-2); }
 .log-dir { font-weight: 500; }
 .logline pre { margin: 0 0 10px; padding: 10px 12px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); font-size: 12px; line-height: 1.55; }
+
+/* Adding a bot: five short steps, not a wall of fields */
+.wizard { display: grid; gap: clamp(16px, 2.4vw, 24px); }
+@media (min-width: 720px) {
+  .wizard { grid-template-columns: minmax(140px, 180px) minmax(0, 1fr); align-items: start; }
+}
+.wizard-rail { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.wizard-rail button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-3); font-size: 13.5px; text-align: left; }
+.wizard-rail button:hover { color: var(--ink); background: var(--surface-2); }
+.wizard-rail li[data-state='current'] button { color: var(--ink); background: var(--surface-2); font-weight: 500; }
+.wizard-rail li[data-state='done'] button { color: var(--ink-2); }
+.wizard-dot { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 11px; }
+.wizard-rail li[data-state='current'] .wizard-dot { border-color: var(--ink); color: var(--ink); }
+@media (max-width: 719px) {
+  .wizard-rail { display: flex; flex-wrap: wrap; gap: 6px; }
+  .wizard-rail li > button { min-height: 28px; padding: 4px 8px; }
+  .wizard-rail li > button > span:last-child { display: none; }
+}
+.wizard-body { display: grid; gap: 18px; min-width: 0; }
+.wizard-step { display: grid; gap: 14px; }
+.wizard-title { font: 500 19px var(--font-display); }
+.wizard-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.wizard-chip { min-height: 34px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); font-size: 13.5px; }
+.wizard-chip:hover { border-color: var(--ink-3); }
+.wizard-chip[aria-pressed='true'] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.wizard-choices { display: grid; gap: 10px; }
+.choice-card { position: relative; display: grid; gap: 4px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); cursor: pointer; }
+.choice-card:hover { border-color: var(--ink-3); }
+.choice-card[data-selected='true'] { border-color: var(--ink); background: var(--surface-2); }
+.choice-card input { position: absolute; opacity: 0; pointer-events: none; }
+.choice-card:focus-within { outline: 2px solid var(--ink-3); outline-offset: 2px; }
+.choice-title { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.choice-body { font-size: 13.5px; }
+.wizard-foot { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.wizard-count { margin-right: auto; font-size: 13px; }
+.wizard-found { display: block; min-height: 20px; font-size: 13px; }
+.ok-line { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+.wizard-advanced { padding-top: 10px; border-top: 1px solid var(--line); }
+.wizard-advanced > summary { display: flex; align-items: center; min-height: 32px; color: var(--ink-2); font-size: 13.5px; cursor: pointer; }
+.wizard-advanced[open] > summary { margin-bottom: 10px; }
+
+/* What a bot remembers, on its own page */
+.bot-memory { display: grid; gap: 8px; margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line); }
+.memory-paths { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.memory-paths li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }

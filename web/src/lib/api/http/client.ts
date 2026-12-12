@@ -1,7 +1,7 @@
 import { ApiError, type ApiClient } from '../client'
 import type {
-  AgentEvent, BotLog, Chat, MemoryScope, Message, Mode, NewChatInput, NewSkillInput, NewTelegramBotInput, Project,
-  SearchHit, Skill, SkillFormat, StreamOptions, TelegramBot,
+  AgentEvent, BotLog, BotMemory, Chat, MemoryScope, Message, Mode, NewChatInput, NewSkillInput,
+  NewTelegramBotInput, Project, SearchHit, Skill, SkillFormat, StreamOptions, TelegramBot,
 } from '../types'
 import { bridgeFetch } from '../../bridge/rest'
 import { BridgeSocket } from '../../bridge/socket'
@@ -65,6 +65,7 @@ interface BridgeBot {
   skillIds: string[]
   ownerIds: string[]
   groupReplyMode?: string
+  memoryMode?: string
   enabled: boolean
   status: {
     state: string
@@ -153,6 +154,8 @@ function toBot(record: BridgeBot): TelegramBot {
     ownerIds: record.ownerIds ?? [],
     // An older bridge does not know the field; addressed is what it did anyway.
     groupReplyMode: record.groupReplyMode === 'every-message' ? 'every-message' : 'addressed',
+    // Same rule for memory: an older bridge shares Aira's memory, which is the default.
+    memoryMode: record.memoryMode === 'independent' ? 'independent' : 'shared',
     enabled: record.enabled,
     status: { ...record.status, state: record.status?.state ?? 'stopped' },
     createdAt: time(record.createdAt),
@@ -653,9 +656,25 @@ export function createBridgeClient(config: BridgeConfig): ApiClient {
             skillIds: input.skillIds,
             ownerIds: input.ownerIds ?? [],
             groupReplyMode: input.groupReplyMode ?? 'addressed',
+            memoryMode: input.memoryMode ?? 'shared',
           }),
         })
         return toBot(body.bot)
+      },
+      preview: async (token: string) => {
+        const body = await bridgeFetch<{ username: string; name: string }>(config, '/api/bots/telegram-preview', {
+          method: 'POST',
+          body: JSON.stringify({ token }),
+        })
+        return { username: body.username, name: body.name }
+      },
+      memory: async (id: string) => {
+        const body = await bridgeFetch<BotMemory>(config, `/api/bots/${encodeURIComponent(id)}/memory`)
+        return {
+          mode: body.mode === 'independent' ? 'independent' : 'shared',
+          total: body.total ?? 0,
+          entries: body.entries ?? [],
+        }
       },
       update: async (id: string, patch) => {
         const body = await bridgeFetch<{ bot: BridgeBot }>(config, `/api/bots/${encodeURIComponent(id)}`, {
