@@ -11453,10 +11453,17 @@ async def update_bot_api(bot_id: str, payload: dict[str, Any]) -> dict[str, Any]
         raise HTTPException(400, detail={"code": "validation", "message": str(error)}) from error
     manager = getattr(runtime, "bots", None)
     if manager is not None:
-        if record.enabled:
-            await manager.restart_bot(_bot_record(record))
-        else:
+        if not record.enabled:
             await manager.stop_bot(record.bot_id)
+        elif record.transport != existing.transport or record.token_reference != existing.token_reference:
+            # A different token or transport is a different connection, so the
+            # host is rebuilt rather than edited under itself.
+            await manager.restart_bot(_bot_record(record))
+        elif not manager.refresh_bot(_bot_record(record)):
+            # Nothing was running for an enabled bot, so this edit is the moment
+            # it starts. Refreshing instead of restarting is what keeps a rename
+            # from cancelling the answer a bot is writing right now.
+            await manager.start_bot(_bot_record(record))
     return {"bot": _bot_payload(record, getattr(runtime, "bots", None))}
 
 
