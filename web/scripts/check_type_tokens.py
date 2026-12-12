@@ -4,7 +4,7 @@
 Usage: python3 scripts/check_type_tokens.py [path ...]   (default: src/)
 Exit code 1 when any finding is reported.
 
-Seven rules, each one a defect that already happened or would go unnoticed:
+Eight rules, each one a defect that already happened or would go unnoticed:
 
 1. A referenced token must exist. chat.css once set a size from `--fs-sm`, which
    was never defined, so those lines silently fell back to the inherited size and
@@ -24,6 +24,8 @@ Seven rules, each one a defect that already happened or would go unnoticed:
 7. No font-family may be written as a value. Every stack in the app is a token,
    including the symbol stack behind the Braille spinner, which is the one stack
    that is not a voice.
+8. No font-variant-numeric may be written as a value. Figures are a decision
+   made once: tabular where a number is read as data, proportional in prose.
 
 Inline styles are included, because a component that sets its own size is the
 same defect in a different file. `inherit` is always allowed: it is how a child
@@ -36,11 +38,12 @@ import sys
 from pathlib import Path
 
 TOKENS = Path("src/styles/tokens.css")
-TOKEN_FAMILY = r"--(?:fs|fw|font|lh|ls)-[a-z0-9-]+"
+TOKEN_FAMILY = r"--(?:fs|fw|font|lh|ls|nums)-[a-z0-9-]+"
 TOKEN_RE = re.compile(TOKEN_FAMILY)
 DEFINITION_RE = re.compile(rf"({TOKEN_FAMILY})\s*:")
 DECLARATION_RE = re.compile(
-    r"(font-size|font-weight|font-family|font|line-height|letter-spacing)\s*:\s*([^;{}]+)"
+    r"(font-size|font-weight|font-family|font|line-height|letter-spacing|font-variant-numeric)"
+    r"\s*:\s*([^;{}]+)"
 )
 WEIGHT_WORD_RE = re.compile(r"^(?:[1-9]\d0|normal|bold|bolder|lighter)$")
 NUMBER_RE = re.compile(r"^-?[0-9.]+$")
@@ -51,6 +54,7 @@ TOKEN_PROPERTIES = {
     "font-family": "--font-",
     "line-height": "--lh-",
     "letter-spacing": "--ls-",
+    "font-variant-numeric": "--nums-",
 }
 STRUCTURAL_LINE_HEIGHTS = {"0", "1"}
 

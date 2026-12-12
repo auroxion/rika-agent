@@ -34,7 +34,13 @@
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Not a voice: the stack that can draw a Braille spinner in every build. */
   --font-symbol: ui-monospace, 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans Mono', monospace;
-  --titlebar-h: 34px;
+  /* Figures. Data is read in columns and in values that change, so it is set
+     with tabular figures; running text keeps proportional ones. */
+  --nums-tabular: tabular-nums;
+
+  /* The window bar is one line of the label step plus 8px of padding either
+     side, not a number picked by hand. */
+  --titlebar-h: calc(var(--fs-label) * var(--lh-ui) + 16px);
 
   /* Type scale: eight steps, nothing between them. --fs-title-lg is the section
      step between a title and the display; three rules used to invent their own

@@ -97,6 +97,25 @@ kbd {
 }
 
 .mono { font-family: var(--font-mono); }
+
+/* Figures that are read as data rather than as words: times, counts, step
+   numbers, tables and logs. Proportional figures make a column of times drift
+   and a counter jump as its digits change. */
+.nums,
+.msg-time,
+.branch-time,
+.recent-meta,
+.row-sub,
+.pane-count,
+.editor-count,
+.wizard-count,
+.wizard-dot,
+.policy-count,
+.bot-stats,
+.citation-num,
+.table-wrap table,
+.logline,
+.toolcall-out { font-variant-numeric: var(--nums-tabular); }
 .muted { color: var(--ink-3); }
 
 /* Controls */
