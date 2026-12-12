@@ -45,6 +45,11 @@ CSS_PATTERNS = [
 STRING_RE = re.compile(r"""(?:'([^'\n]{12,})'|"([^"\n]{12,})"|`([^`\n]{12,})`|>([^<>{}\n]{12,})<)""")
 SKIP_PARTS = {"corpus.ts"}  # reference documentation excerpts quote third-party text
 
+#: Words a file holds because they are the name of an API it has to use, not copy
+#: it wrote. Keyed by file name and word, one pair at a time, so the same word in
+#: another file, or in a sentence someone wrote, is still reported.
+WORD_ALLOWANCES = {("App.tsx", "navigate")}  # React Router's <Navigate>, in a route
+
 
 def iter_files(roots: list[Path]):
     for root in roots:
@@ -81,7 +86,7 @@ def main(argv: list[str]) -> int:
                 if " " not in copy:
                     continue
                 hit = word_re.search(copy)
-                if hit:
+                if hit and (path.name, hit.group(1).lower()) not in WORD_ALLOWANCES:
                     findings.append(f"{path}:{lineno}: banned word '{hit.group(1)}' in: {copy[:70]}")
                 for phrase in BANNED_PHRASES:
                     if phrase in low:
