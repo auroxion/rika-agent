@@ -58,6 +58,16 @@ class BotHostManager:
             await self.start_bot(record)
 
     async def start_bot(self, record: BotRecord) -> BotHost | None:
+        existing = self.hosts.get(record.bot_id)
+        if existing is not None:
+            # Starting a bot that is already running is not an error, and it must
+            # not leave a second poller behind: the old host would keep
+            # long-polling the same token (Telegram answers 409 to both), and the
+            # manager would hold no reference to stop it. An edited record still
+            # needs a new host, which is what a restart is.
+            if existing.record == record:
+                return existing
+            await self.stop_bot(record.bot_id)
         self.failures.pop(record.bot_id, None)
         try:
             token = self.resolve_token(record.token_reference)
@@ -91,6 +101,21 @@ class BotHostManager:
         if not record.enabled:
             return None
         return await self.start_bot(record)
+
+    def refresh_bot(self, record: BotRecord) -> bool:
+        """Apply an edited record to a running host without restarting it.
+
+        A restart stops the host, and stopping cancels every turn it is writing,
+        so renaming a bot would end an answer mid-sentence. Everything the host
+        reads while handling a message (owners, group mode, instruction, skills)
+        comes from its record, so replacing that record is enough. Returns whether
+        a host was there to refresh.
+        """
+        host = self.hosts.get(record.bot_id)
+        if host is None:
+            return False
+        host.record = record
+        return True
 
     async def shutdown(self) -> None:
         for bot_id in list(self.hosts):

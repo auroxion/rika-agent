@@ -521,6 +521,71 @@ def test_manager_starts_enabled_bots_and_reports_missing_tokens() -> None:
     assert manager.status_for("bot-test").state == "stopped"
 
 
+def test_starting_a_running_bot_twice_leaves_one_host() -> None:
+    """A second start must not leave the first host polling the same token.
+
+    The Start button can be pressed twice, and the boot path starts every
+    enabled bot on its own. A second host would answer the same updates, get a
+    409 from Telegram, and be unreachable from the manager: the dictionary only
+    holds the newest one.
+    """
+    store = InMemoryBotStore()
+    record = make_record()
+    store.upsert_bot(record)
+    manager = BotHostManager(
+        store=store,
+        runner=FakeRunner(),
+        resolve_token=lambda _ref: "123456789:token",
+        api_factory=lambda token: FakeApi(),
+    )
+
+    async def scenario() -> tuple[Any, Any]:
+        first = await manager.start_bot(record)
+        second = await manager.start_bot(record)
+        assert manager.hosts[record.bot_id] is first
+        assert len(manager.hosts) == 1
+        await manager.shutdown()
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert first is not None
+    assert second is first
+
+
+def test_refreshing_a_running_bot_keeps_its_turn() -> None:
+    """An edited record reaches the live host without stopping it."""
+    store = InMemoryBotStore()
+    record = make_record()
+    store.upsert_bot(record)
+    runner = FakeRunner()
+    manager = BotHostManager(
+        store=store,
+        runner=runner,
+        resolve_token=lambda _ref: "123456789:token",
+        api_factory=lambda token: FakeApi(),
+    )
+
+    async def scenario() -> None:
+        host = await manager.start_bot(record)
+        assert host is not None
+        renamed = make_record(name="Renamed")
+        assert manager.refresh_bot(renamed) is True
+        assert manager.hosts[record.bot_id] is host
+        assert host.record.name == "Renamed"
+        assert runner.cancelled == []
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_refreshing_a_stopped_bot_reports_nothing_to_refresh() -> None:
+    store = InMemoryBotStore()
+    record = make_record()
+    store.upsert_bot(record)
+    manager = BotHostManager(store=store, runner=FakeRunner(), resolve_token=lambda _ref: "123456789:token")
+    assert manager.refresh_bot(record) is False
+
+
 def test_manager_reports_an_unresolvable_token_as_an_error() -> None:
     store = InMemoryBotStore()
     store.upsert_bot(make_record())
