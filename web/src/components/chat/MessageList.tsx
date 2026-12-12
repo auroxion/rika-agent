@@ -11,6 +11,7 @@ interface Props {
   busy: boolean
   onEdit?: (messageId: string, content: string) => void
   onRegenerate?: (messageId: string) => void
+  onRetryReply?: (messageId: string) => void
   onFork?: (messageId: string) => void
   onRetryAgent: (messageId: string, agentId: string) => void
   onCancelAgent: (messageId: string, agentId: string) => void
@@ -73,6 +74,7 @@ export function MessageList(props: Props) {
               run={runs[m.id]}
               busy={busy}
               onRegenerate={props.onRegenerate}
+              onRetryReply={props.onRetryReply}
               onFork={props.onFork}
               onRetryAgent={props.onRetryAgent}
               onCancelAgent={props.onCancelAgent}

@@ -261,6 +261,8 @@ export interface StreamOptions {
   attachments?: Attachment[]
   skipUserMessage?: boolean
   simulation?: SimulationOptions
+  /** Re-run this stored user message instead of sending a new one (the bridge's retry_message frame). */
+  retryUserMessageId?: string
 }
 
 export interface AgentTask {

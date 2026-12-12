@@ -48,6 +48,8 @@ interface ThreadState {
   send: (input: SendInput) => Promise<void>
   edit: (messageId: string, content: string) => Promise<void>
   regenerate: (assistantId: string, mode?: Mode) => Promise<void>
+  /** Re-run the user turn a failed reply belongs to, through the bridge's retry frame. */
+  retryReply: (assistantId: string) => Promise<void>
   retryAgent: (messageId: string, agentId: string) => Promise<void>
   cancelAgent: (messageId: string, agentId: string) => void
   stop: () => void
@@ -351,6 +353,32 @@ export const useThread = create<ThreadState>((set, get) => {
       const stream = api.messages.stream(chatId, user.content, mode, {
         signal: abort.signal, skillIds: user.skillIds, attachments: user.attachments, skipUserMessage: true, ...runOptions(),
       })
+      await pump(chatId, stream, { assistantId: assistant.id }, base, entry)
+    },
+
+    retryReply: async (assistantId) => {
+      // A reply that failed is re-run where it stands. The bridge takes the stored
+      // user message back and streams a new answer, so nothing is cut from the
+      // transcript: the failed reply stays above the new one.
+      const chatId = get().chatId
+      if (!chatId || !(await ensureIdle(chatId))) return
+      const { messages } = get()
+      const index = messages.findIndex((m) => m.id === assistantId)
+      if (get().chatId !== chatId || index === -1) return
+      const user = messages.slice(0, index).findLast((m) => m.role === 'user')
+      // A message still being written is not in the store yet, so there is
+      // nothing for the bridge to re-run.
+      if (!user || user.id.startsWith('pending-')) return
+      const stamp = Date.now()
+      const assistant: Message = {
+        id: `pending-assistant-${stamp}`, chatId, role: 'assistant', content: '', mode: user.mode, status: 'streaming', createdAt: stamp,
+      }
+      const base = emptyRun(assistant.id)
+      set((s) => ({ messages: [...s.messages, assistant], runs: { ...s.runs, [assistant.id]: base }, busy: true }))
+      const abort = new AbortController()
+      const entry = registerLive(chatId, assistant.id, base, abort)
+      entry.shown = [assistant]
+      const stream = api.messages.retry(chatId, user.id, { signal: abort.signal, ...runOptions() })
       await pump(chatId, stream, { assistantId: assistant.id }, base, entry)
     },
 

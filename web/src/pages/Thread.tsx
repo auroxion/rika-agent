@@ -63,6 +63,7 @@ export function ThreadPage() {
     }
   }, [navigate, toast])
 
+  const retryReply = useCallback((id: string) => void useThread.getState().retryReply(id), [])
   const retryAgent = useCallback((m: string, a: string) => void useThread.getState().retryAgent(m, a), [])
   const cancelAgent = useCallback((m: string, a: string) => useThread.getState().cancelAgent(m, a), [])
   const inspect = useCallback((messageId: string, agentId: string) => openInspector({ messageId, agentId }), [openInspector])
@@ -122,6 +123,9 @@ export function ThreadPage() {
           // bridge can truncate (POST a message id, drop everything after it).
           onEdit={undefined}
           onRegenerate={undefined}
+          // A failed reply is re-run through the bridge's retry_message frame, so
+          // that button works today. Edit and Regenerate still need truncation.
+          onRetryReply={retryReply}
           onFork={chat?.ghost ? undefined : fork}
           onRetryAgent={retryAgent}
           onCancelAgent={cancelAgent}

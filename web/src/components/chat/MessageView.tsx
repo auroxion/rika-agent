@@ -99,12 +99,13 @@ interface AssistantProps extends CommonProps {
   message: Message
   run?: RunView
   onRegenerate?: (messageId: string) => void
+  onRetryReply?: (messageId: string) => void
   onRetryAgent: (messageId: string, agentId: string) => void
   onCancelAgent: (messageId: string, agentId: string) => void
   onInspect: (messageId: string, agentId: string) => void
 }
 
-export function AssistantMessage({ message, run, busy, onRegenerate, onRetryAgent, onCancelAgent, onInspect, onFork }: AssistantProps) {
+export function AssistantMessage({ message, run, busy, onRegenerate, onRetryReply, onRetryAgent, onCancelAgent, onInspect, onFork }: AssistantProps) {
   const status = run?.status ?? (message.status === 'streaming' ? 'running' : message.status)
   const content = run ? run.content : message.content
   const citations = run ? run.citations : message.citations ?? []
@@ -135,8 +136,8 @@ export function AssistantMessage({ message, run, busy, onRegenerate, onRetryAgen
         <div className="msg-note" data-tone="error" role="alert">
           <Icon name="alert" size={16} />
           <span>{run?.error ?? message.error ?? 'The reply failed.'}</span>
-          {onRegenerate && (
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onRegenerate(message.id)}>
+          {onRetryReply && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onRetryReply(message.id)}>
               <Icon name="refresh" size={14} /> Try again
             </button>
           )}

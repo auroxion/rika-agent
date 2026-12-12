@@ -26,6 +26,8 @@ export interface ApiClient {
   messages: {
     list(chatId: string): Promise<Message[]>
     stream(chatId: string, prompt: string, mode: Mode, options?: StreamOptions): ReadableStream<AgentEvent>
+    /** Re-run a stored user message, for a reply that failed. */
+    retry(chatId: string, userMessageId: string, options?: StreamOptions): ReadableStream<AgentEvent>
     truncateFrom(chatId: string, messageId: string): Promise<void>
   }
   agents: {

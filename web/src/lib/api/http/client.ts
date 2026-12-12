@@ -378,6 +378,12 @@ export function createBridgeClient(config: BridgeConfig): ApiClient {
             }
             await bridge.connect()
             if (closed) return
+            if (options?.retryUserMessageId) {
+              // The bridge re-runs the stored user message and streams a new answer.
+              // Nothing is truncated: the failed reply stays in the transcript.
+              bridge.send({ type: 'retry_message', chat_id: chatId, user_message_id: options.retryUserMessageId })
+              return
+            }
             bridge.send({ type: 'message', chat_id: chatId, text: prompt, mode, skill_ids: options?.skillIds ?? [] })
           } catch (error) {
             push({ type: 'error', message: error instanceof Error ? error.message : 'The bridge is not reachable.' })
@@ -505,6 +511,8 @@ export function createBridgeClient(config: BridgeConfig): ApiClient {
     messages: {
       list: history,
       stream,
+      retry: (chatId: string, userMessageId: string, options?: StreamOptions) =>
+        stream(chatId, '', 'auto', { ...options, retryUserMessageId: userMessageId }),
       truncateFrom: async () => {
         // Editing an earlier message needs a bridge endpoint that does not exist
         // yet (the bridge can retry the last user message, not cut history).
