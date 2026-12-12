@@ -292,6 +292,7 @@ def plan(slow: bool) -> list[Suite]:
             ("typecheck", "types", types_skip),
             ("check:words", "words", ""),
             ("check:bridge", "bridge-writes", ""),
+            ("check:type", "type-tokens", ""),
         ):
             if script in scripts:
                 suites.append(
