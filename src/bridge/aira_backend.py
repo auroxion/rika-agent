@@ -9230,6 +9230,10 @@ def _agent_tool_executor(
         limit = int(requested) if isinstance(requested, (int, float)) and int(requested) >= 1 else ceiling
         limit = max(1, min(ceiling, limit))
         scope = _conversation_search_scope()
+        if _is_bot_chat(chat_id):
+            # The widest scope is the user's, for the Aira they talk to here. A bot
+            # answers whoever messages it, so its search stays inside its own chat.
+            scope = "current"
         try:
             if scope == "all":
                 hits = runtime.store.search_messages(query, limit=limit)
@@ -10565,7 +10569,11 @@ async def handle_message(websocket: WebSocket, chat: ChatRuntime, text: str, mod
                 )
                 return
             try:
-                hits = runtime.store.search_messages(query, limit=20)
+                hits = runtime.store.search_messages(
+                    query,
+                    conversation_id=chat.chat_id if _is_bot_chat(chat.chat_id) else None,
+                    limit=20,
+                )
             except DesktopStoreError as error:
                 await websocket.send_json(
                     {
@@ -10634,6 +10642,31 @@ _BOT_INSTRUCTIONS: dict[str, str] = {}
 #: read this, so a turn in one of these chats searches and saves inside the bot's
 #: scope and never touches the memory of the Aira the user chats with.
 _BOT_MEMORY_VIEWS: dict[str, str] = {}
+
+
+def _is_bot_chat(chat_id: str | None) -> bool:
+    """Whether this conversation belongs to a bot rather than to the user here.
+
+    A bot is reached from a chat app, where the person typing may not be the
+    owner. Anything that would hand it the user's other chats is closed for these
+    conversations, whatever a setting says.
+    """
+    return bool(chat_id) and str(chat_id).startswith(_BOT_CHAT_PREFIX)
+
+
+def _stored_bot_memory_mode(bot_id: str) -> str:
+    """The memory mode the store holds for a bot.
+
+    ``bot_hosts`` is transport code and keeps no opinion about memory, so the
+    mode is read from the store when a turn starts rather than carried on the
+    host's record.
+    """
+    try:
+        record = runtime.store.get_bot(bot_id)
+    except Exception as error:  # noqa: BLE001 - a turn must not fail on bookkeeping
+        _LOG.debug("bot_memory_mode_unavailable error=%s", type(error).__name__)
+        return "shared"
+    return getattr(record, "memory_mode", "shared") if record is not None else "shared"
 
 
 def _bot_memory_scope(chat_id: str | None) -> str | None:
@@ -10717,7 +10750,6 @@ def _bot_record(record: BotRegistrationRecord) -> BotRecord:
         group_reply_mode=record.group_reply_mode,
         created_at=record.created_at,
         updated_at=record.updated_at,
-        memory_mode=record.memory_mode,
     )
 
 
@@ -10934,7 +10966,7 @@ class _BotBridgeRunner:
             _BOT_INSTRUCTIONS[chat_id] = bot.instruction
         else:
             _BOT_INSTRUCTIONS.pop(chat_id, None)
-        if getattr(bot, "memory_mode", "shared") == "independent":
+        if _stored_bot_memory_mode(bot.bot_id) == "independent":
             _BOT_MEMORY_VIEWS[chat_id] = bot.bot_id
         else:
             _BOT_MEMORY_VIEWS.pop(chat_id, None)
