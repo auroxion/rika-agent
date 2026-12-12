@@ -1,21 +1,28 @@
 /**
- * The Aira wordmark: a geometric lowercase a with one flat vertical edge, then IRA
- * in a heavy condensed grotesque, so the whole thing reads AIRA.
+ * The Aira wordmark, drawn as paths rather than set in a font: a wordmark that
+ * depends on an installed face is not a wordmark, and this one has to render the
+ * same on every machine.
  *
- * Drawn as paths rather than set in a font, because the font this was drawn from
- * is not on every machine and a wordmark that reflows is not a wordmark. One
- * colour: it takes `currentColor`, so it inverts with the theme instead of needing
- * a second file for dark, and the counter of the a is punched with evenodd rather
- * than being a second shape that has to line up.
+ * Every proportion is measured off the reference artwork, normalised to a 200-unit
+ * cap height, because the reference is not one weight: the a's bowl stroke is 57
+ * units while the I, R and A stems are 30. That contrast is the design, so it is
+ * reproduced rather than averaged away. The a overshoots the cap line by 17.4 and
+ * the baseline by 2.7, the way a round letter should, so the viewBox carries that
+ * overshoot and the cap height sits inside it.
+ *
+ * One colour: it takes `currentColor`, so it inverts with the theme instead of
+ * needing a second file for dark. Each letter is one path whose counters are
+ * subpaths, punched by evenodd, and the R's leg is part of its outline because an
+ * overlapping shape would punch a hole where the two meet.
  *
  * The accessible name lives here, because the visible text is gone and this is the
  * only thing naming the app in the sidebar.
  */
-export function Wordmark({ className, height = 22 }: { className?: string; height?: number }) {
+export function Wordmark({ className, height = 26 }: { className?: string; height?: number }) {
   return (
     <svg
       className={className}
-      viewBox="0 0 606 200"
+      viewBox="0 -17.45 544.4 234.90"
       height={height}
       role="img"
       aria-label="Aira"
@@ -24,10 +31,10 @@ export function Wordmark({ className, height = 22 }: { className?: string; heigh
       fillRule="evenodd"
     >
       <title>Aira</title>
-      <path d="M100.0,0.0 A100.0,100.0 0 0 0 100.0,200.0 L178.0,200.0 A18.0,18.0 0 0 0 196.0,182.0 L196.0,30.0 A18.0,18.0 0 0 0 178.0,12.0 L147.50,12.0 A100.0,100.0 0 0 1 100.0,0.0 Z M52.0,98.0 A46.0,46.0 0 1 0 144.0,98.0 A46.0,46.0 0 1 0 52.0,98.0 Z" transform="translate(0 0)" />
-      <path d="M0,0 H54.0 V200.0 H0 Z" transform="translate(228 0)" />
-      <path d="M0,0 H82.0 C106.0,0 118.0,20 118.0,56 C118.0,92 106.0,112.0 82.0,112.0 H54.0 V200.0 H0 Z M54.0,24 H74.0 C84.0,24 92.0,34 92.0,56 C92.0,78 84.0,88 74.0,88 H54.0 Z M54.0,112.0 L94.0,112.0 L148.0,200.0 L106.0,200.0 Z" transform="translate(306 0)" />
-      <path d="M0,200.0 L40.0,0 H94.0 L132.0,200.0 H86.0 L86.0,170 H48.0 L36.0,200.0 Z M50.0,150 L72.0,56 L90.0,150 Z" transform="translate(474 0)" />
+      <path d="M162.22,-4.3 L220.10,-4.3 L220.10,202.65 L110.05,202.65 A110.05,110.05 0 1 1 162.22,-4.3 Z M57.00,92.60 A53.05,53.05 0 1 0 163.10,92.60 A53.05,53.05 0 1 0 57.00,92.60 Z" transform="translate(0.0 0)" />
+      <path d="M0,0 H30.20 V200.0 H0 Z" transform="translate(253.0 0)" />
+      <path d="M0,200.0 L0,0 H52 C78,0 94.7,24 94.7,62 C94.7,86 92.7,98 80.7,104 L100.9,200.0 L68.5,200.0 L58.0,122.0 L30.2,122.0 L30.2,200.0 Z M30.2,33.0 H54.0 C60.0,33.0 64.0,43.0 64.0,65.0 C64.0,87.0 60.0,97.0 54.0,97.0 H30.2 Z" transform="translate(310.4 0)" />
+      <path d="M0,200.0 L33.60,0 H75.20 L108.40,200.0 H77.10 L70.30,155.0 H37.90 L31.00,200.0 Z M54.1,47.5 L43.4,124.0 H65.1 Z" transform="translate(436.0 0)" />
     </svg>
   )
 }
