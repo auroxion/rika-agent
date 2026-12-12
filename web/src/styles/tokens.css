@@ -32,6 +32,8 @@
      is kept for machine text only: code, keys, ids. */
   --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* Not a voice: the stack that can draw a Braille spinner in every build. */
+  --font-symbol: ui-monospace, 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans Mono', monospace;
   --titlebar-h: 34px;
 
   /* Type scale: eight steps, nothing between them. --fs-title-lg is the section
@@ -51,6 +53,21 @@
      with the page, so they keep their proportion inside prose at any step. */
   --fs-code: 0.9em;
   --fs-chip: 0.72em;
+
+  /* Leading: four roles, nothing between them. A structural 0 or 1 stays a
+     literal, because those collapse a box rather than set a rhythm. */
+  --lh-display: 1.05;
+  --lh-tight: 1.25;
+  --lh-ui: 1.5;
+  --lh-prose: 1.7;
+
+  /* Tracking: negative as the type gets larger, positive only on small caps
+     and key chips. */
+  --ls-display: -0.025em;
+  --ls-title: -0.015em;
+  --ls-none: 0;
+  --ls-label: 0.02em;
+  --ls-caps: 0.04em;
 
   /* Three weights. Nothing else is allowed, so a heavier cut cannot slip in. */
   --fw-regular: 400;

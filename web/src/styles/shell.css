@@ -58,14 +58,14 @@
 @media (min-width: 1024px) { .sidebar-close { display: none; } }
 
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 16px; }
-.brand { display: inline-flex; align-items: center; gap: 10px; font: var(--fw-semibold) var(--fs-heading) var(--font-ui); letter-spacing: -0.01em; text-decoration: none; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font: var(--fw-semibold) var(--fs-heading) var(--font-ui); letter-spacing: var(--ls-title); text-decoration: none; }
 /* The wordmark is the whole header mark now: no icon, no "Aira Agent" beside it.
    One SVG in currentColor, so there is nothing to swap for the dark theme. */
 .brand-logo { display: block; flex: 0 0 auto; width: auto; color: var(--ink); }
 .sidebar-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 8px 12px; }
 .new-chat { justify-content: flex-start; }
 .palette-trigger { gap: 8px; color: var(--ink-2); }
-.palette-hint { font: var(--fw-medium) var(--fs-label) var(--font-ui); letter-spacing: 0.02em; color: var(--ink-3); }
+.palette-hint { font: var(--fw-medium) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-label); color: var(--ink-3); }
 
 .sidebar-nav { display: grid; gap: 2px; padding: 4px 12px 8px; }
 .sidebar-nav a {
@@ -87,7 +87,7 @@
 
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 12px; border-top: 1px solid var(--line); overscroll-behavior: contain; }
 .sidebar-scroll[data-over='true'] { background: var(--accent-wash); }
-.sidebar-heading { margin: 14px 8px 4px; font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: 0; color: var(--ink-3); }
+.sidebar-heading { margin: 14px 8px 4px; font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-none); color: var(--ink-3); }
 .sidebar-hint { margin: 12px 8px; color: var(--ink-3); font-size: var(--fs-meta); }
 .skeleton-rows { display: grid; gap: 12px; padding: 12px 8px; }
 
@@ -191,7 +191,7 @@
   text-overflow: ellipsis;
   font-family: var(--font-ui);
   font-weight: var(--fw-semibold);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--ls-title);
 }
 .page-title { font-size: var(--fs-title-lg); }
 /* A chat header is chrome over a conversation, so it sits one step down from a page title. */
@@ -294,7 +294,7 @@
 }
 .titlebar-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .titlebar-mark { width: 12px; height: 12px; border-radius: 3px; background: var(--ink); }
-.titlebar-name { font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: 0.02em; color: var(--ink-2); }
+.titlebar-name { font: var(--fw-semibold) var(--fs-label) var(--font-ui); letter-spacing: var(--ls-label); color: var(--ink-2); }
 .titlebar-controls { display: flex; align-items: center; gap: 2px; }
 .titlebar-btn {
   display: grid;
@@ -332,7 +332,7 @@
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: var(--fs-label);
-  line-height: 1.5;
+  line-height: var(--lh-ui);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -368,11 +368,11 @@
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: var(--fs-label);
-  line-height: 1.5;
+  line-height: var(--lh-ui);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--fs-meta); line-height: 1.45; color: var(--ink); }
+.bridge-down-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--ink); }
 .bridge-down-text strong { font-weight: var(--fw-semibold); }
 .bridge-down-btn {
   flex: 0 0 auto;
@@ -404,15 +404,15 @@
   border-radius: var(--r-md);
   background: var(--surface);
 }
-.runtime-startup-title { margin: 0 0 10px; font-size: var(--fs-title); line-height: 1.3; color: var(--ink); }
-.runtime-startup-text { margin: 0 0 14px; font-size: var(--fs-ui); line-height: 1.5; color: var(--ink-2); }
+.runtime-startup-title { margin: 0 0 10px; font-size: var(--fs-title); line-height: var(--lh-tight); color: var(--ink); }
+.runtime-startup-text { margin: 0 0 14px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--ink-2); }
 .runtime-startup-reason {
   margin: 0 0 18px;
   padding: 10px 12px;
   border-radius: var(--r-sm);
   background: var(--hl);
   font-size: var(--fs-label);
-  line-height: 1.5;
+  line-height: var(--lh-ui);
   color: var(--ink);
   overflow-wrap: anywhere;
 }

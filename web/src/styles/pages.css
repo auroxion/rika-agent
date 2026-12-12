@@ -2,7 +2,7 @@
 .newchat-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); max-width: 80rem; margin-inline: auto; align-items: start; }
 @container page (max-width: 860px) { .newchat-grid { grid-template-columns: minmax(0, 1fr); } }
 .newchat-main { display: grid; gap: clamp(16px, 3vw, 28px); min-width: 0; }
-.display { max-width: 16ch; font: var(--fw-semibold) var(--fs-display) / 1.04 var(--font-ui); letter-spacing: -0.025em; text-wrap: balance; }
+.display { max-width: 16ch; font: var(--fw-semibold) var(--fs-display) / var(--lh-display) var(--font-ui); letter-spacing: var(--ls-display); text-wrap: balance; }
 .newchat-side { display: grid; gap: 4px; align-content: start; min-width: 0; }
 .side-heading { margin: 18px 0 4px; font: var(--fw-semibold) var(--fs-meta) var(--font-ui); color: var(--ink-2); }
 .side-heading:first-child { margin-top: 0; }
@@ -26,7 +26,7 @@
 li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; }
 .memory-history { flex-basis: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
 .memory-revision + .memory-revision { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-.memory-revision-text { font-size: var(--fs-meta); line-height: 1.5; white-space: pre-wrap; }
+.memory-revision-text { font-size: var(--fs-meta); line-height: var(--lh-ui); white-space: pre-wrap; }
 .skill-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 4px; border-bottom: 1px solid var(--line); }
 .skill-row[data-enabled='false'] .row-title, .skill-row[data-enabled='false'] .row-sub { color: var(--ink-3); }
 .skill-trigger { font-weight: var(--fw-regular); font-size: var(--fs-meta); }
@@ -43,7 +43,7 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 /* A label whose text wraps must grow downward from its own row. Centring a tall
    item in a short row is what let wrapped text draw over the row above. */
 .check { display: flex; align-items: flex-start; gap: 10px; min-height: 36px; min-width: 0; padding: 6px 0; }
-.check > span { min-width: 0; flex: 1 1 auto; line-height: 1.45; }
+.check > span { min-width: 0; flex: 1 1 auto; line-height: var(--lh-ui); }
 .check input { width: 18px; height: 18px; accent-color: var(--ink); }
 @media (pointer: coarse) { .check { min-height: var(--tap); } }
 .avatar { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface-2); font: var(--fw-medium) var(--fs-title) var(--font-ui); }
@@ -116,7 +116,7 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .logline[data-direction='in'] .log-dir { color: var(--ink); }
 .logline[data-direction='out'] .log-dir { color: var(--ink-2); }
 .log-dir { font-weight: var(--fw-medium); }
-.logline pre { margin: 0 0 10px; padding: 10px 12px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); font-size: var(--fs-label); line-height: 1.55; }
+.logline pre { margin: 0 0 10px; padding: 10px 12px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); font-size: var(--fs-label); line-height: var(--lh-ui); }
 
 /* Adding a bot: five short steps, not a wall of fields */
 .wizard { display: grid; gap: clamp(16px, 2.4vw, 24px); }
