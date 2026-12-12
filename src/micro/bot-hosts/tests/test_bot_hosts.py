@@ -1199,3 +1199,32 @@ def test_a_bot_without_admin_rights_says_why_it_cannot_list_them() -> None:
     asyncio.run(host._on_message(_group_message("/admins", sender=42)))  # noqa: SLF001
     reply = [call[1]["text"] for call in api.calls if call[0] == "sendMessage"][-1]
     assert "needs to be an administrator" in reply
+
+
+def test_a_button_press_needs_an_owner_too() -> None:
+    """A bot with no owner id saved refuses messages, so it must refuse buttons.
+
+    A confirm button for a destructive command is a way to answer the bot. The
+    message gate already refuses everything until an owner id is saved; the
+    callback path let any sender through when no owner was configured.
+    """
+    runner = FakeRunner()
+    api = FakeApi()
+    host = _host_with(api, runner)
+    host.record = make_record(owner_ids=())
+    host._pending['1'] = (9001, 'cleanworkspace')  # noqa: SLF001 - the state a button answers
+
+    asyncio.run(
+        host._on_callback(  # noqa: SLF001 - the handler under test
+            {
+                'id': 'cb9',
+                'data': 'cmd:1:yes',
+                'from': {'id': 777},
+                'message': {'message_id': 9, 'chat': {'id': 9001}},
+            }
+        )
+    )
+
+    assert runner.cleared == []
+    assert host._pending.get('1') == (9001, 'cleanworkspace')  # noqa: SLF001 - the button is still unanswered
+    assert [call[0] for call in api.calls] == ['answerCallbackQuery']

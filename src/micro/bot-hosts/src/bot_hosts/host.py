@@ -544,7 +544,9 @@ class BotHost:
         sender = query.get("from") if isinstance(query.get("from"), dict) else {}
         sender_id = int(sender.get("id") or 0)
         await self.api.answer_callback_query(str(query.get("id") or ""))
-        if self.record.owner_ids and sender_id not in self.record.owner_ids:
+        # The same gate a message gets: a bot with no owner id saved answers
+        # nobody, and a button press is a way to answer.
+        if not self.record.owner_ids or sender_id not in self.record.owner_ids:
             return
         is_group = str(chat.get("type") or "private") in {"group", "supergroup"}
         chat_id = self._chat_id(telegram_chat_id, sender_id, group=is_group)
