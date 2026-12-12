@@ -16,7 +16,7 @@ interface CommonProps {
 interface UserProps extends CommonProps {
   message: Message
   skills: Skill[]
-  onEdit: (messageId: string, content: string) => void
+  onEdit?: (messageId: string, content: string) => void
 }
 
 export function UserMessage({ message, skills, busy, onEdit, onFork }: UserProps) {
@@ -45,7 +45,7 @@ export function UserMessage({ message, skills, busy, onEdit, onFork }: UserProps
     const text = draft.trim()
     if (!text) return
     setEditing(false)
-    if (text !== message.content) onEdit(message.id, text)
+    if (text !== message.content) onEdit?.(message.id, text)
   }
 
   return (
@@ -87,7 +87,7 @@ export function UserMessage({ message, skills, busy, onEdit, onFork }: UserProps
           text={message.content}
           createdAt={message.createdAt}
           disabled={busy}
-          onEdit={() => { setDraft(message.content); setEditing(true) }}
+          onEdit={onEdit ? () => { setDraft(message.content); setEditing(true) } : undefined}
           onFork={onFork ? () => onFork(message.id) : undefined}
         />
       )}
@@ -98,7 +98,7 @@ export function UserMessage({ message, skills, busy, onEdit, onFork }: UserProps
 interface AssistantProps extends CommonProps {
   message: Message
   run?: RunView
-  onRegenerate: (messageId: string) => void
+  onRegenerate?: (messageId: string) => void
   onRetryAgent: (messageId: string, agentId: string) => void
   onCancelAgent: (messageId: string, agentId: string) => void
   onInspect: (messageId: string, agentId: string) => void
@@ -135,9 +135,11 @@ export function AssistantMessage({ message, run, busy, onRegenerate, onRetryAgen
         <div className="msg-note" data-tone="error" role="alert">
           <Icon name="alert" size={16} />
           <span>{run?.error ?? message.error ?? 'The reply failed.'}</span>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onRegenerate(message.id)}>
-            <Icon name="refresh" size={14} /> Try again
-          </button>
+          {onRegenerate && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onRegenerate(message.id)}>
+              <Icon name="refresh" size={14} /> Try again
+            </button>
+          )}
         </div>
       )}
       {status === 'cancelled' && (
@@ -154,7 +156,7 @@ export function AssistantMessage({ message, run, busy, onRegenerate, onRetryAgen
           text={content}
           createdAt={message.createdAt}
           disabled={busy}
-          onRegenerate={() => onRegenerate(message.id)}
+          onRegenerate={onRegenerate ? () => onRegenerate(message.id) : undefined}
           onFork={onFork ? () => onFork(message.id) : undefined}
         />
       )}

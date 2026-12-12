@@ -9,8 +9,8 @@ interface Props {
   runs: Record<string, RunView>
   skills: Skill[]
   busy: boolean
-  onEdit: (messageId: string, content: string) => void
-  onRegenerate: (messageId: string) => void
+  onEdit?: (messageId: string, content: string) => void
+  onRegenerate?: (messageId: string) => void
   onFork?: (messageId: string) => void
   onRetryAgent: (messageId: string, agentId: string) => void
   onCancelAgent: (messageId: string, agentId: string) => void

@@ -63,8 +63,6 @@ export function ThreadPage() {
     }
   }, [navigate, toast])
 
-  const regenerate = useCallback((id: string) => void useThread.getState().regenerate(id), [])
-  const edit = useCallback((id: string, text: string) => void useThread.getState().edit(id, text), [])
   const retryAgent = useCallback((m: string, a: string) => void useThread.getState().retryAgent(m, a), [])
   const cancelAgent = useCallback((m: string, a: string) => useThread.getState().cancelAgent(m, a), [])
   const inspect = useCallback((messageId: string, agentId: string) => openInspector({ messageId, agentId }), [openInspector])
@@ -116,8 +114,14 @@ export function ThreadPage() {
           runs={runs}
           skills={skills}
           busy={busy}
-          onEdit={edit}
-          onRegenerate={regenerate}
+          // Edit and Regenerate are not offered: both need the bridge to cut a
+          // conversation's history at a message, and it has no route for that.
+          // api.messages.truncateFrom in lib/api/http/client.ts is the call that
+          // would do it and it throws 'unsupported' today, so the buttons only
+          // produced an error toast. Put onEdit and onRegenerate back here when the
+          // bridge can truncate (POST a message id, drop everything after it).
+          onEdit={undefined}
+          onRegenerate={undefined}
           onFork={chat?.ghost ? undefined : fork}
           onRetryAgent={retryAgent}
           onCancelAgent={cancelAgent}
