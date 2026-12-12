@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { APP_NAME, APP_DESCRIPTOR } from '../../config'
+import { Wordmark } from '../common/Wordmark'
 import { groupChatsByDate } from '../../lib/format'
 import { useChats } from '../../lib/store/chats'
 import { useProjects } from '../../lib/store/projects'
@@ -170,9 +170,7 @@ export function Sidebar() {
       <aside className="sidebar" data-open={open} aria-label="Sidebar">
         <div className="sidebar-head">
           <NavLink to="/" className="brand" onClick={() => setSidebarOpen(false)}>
-            <img className="brand-mark brand-mark-light" src="/aira-mark.svg" alt="" />
-            <img className="brand-mark brand-mark-dark" src="/aira-mark-dark.svg" alt="" />
-            <span className="brand-wordmark">{APP_NAME}<small>{APP_DESCRIPTOR}</small></span>
+            <Wordmark className="brand-logo" />
           </NavLink>
           <button type="button" className="icon-btn sidebar-close" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)}>
             <Icon name="close" />
