@@ -128,7 +128,7 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .wizard-rail button:hover { color: var(--ink); background: var(--surface-2); }
 .wizard-rail li[data-state='current'] button { color: var(--ink); background: var(--surface-2); font-weight: 500; }
 .wizard-rail li[data-state='done'] button { color: var(--ink-2); }
-.wizard-dot { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 11px; }
+.wizard-dot { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1px solid var(--line-strong); border-radius: 50%; font: 500 11px/1 var(--font-ui); }
 .wizard-rail li[data-state='current'] .wizard-dot { border-color: var(--ink); color: var(--ink); }
 @media (max-width: 719px) {
   .wizard-rail { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -155,7 +155,9 @@ li.setting-row:has(.memory-history) { flex-wrap: wrap; align-items: flex-start; 
 .wizard-found { display: block; min-height: 20px; font-size: 13px; }
 .ok-line { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
 .wizard-advanced { padding-top: 10px; border-top: 1px solid var(--line); }
-.wizard-advanced > summary { display: flex; align-items: center; min-height: 32px; color: var(--ink-2); font-size: 13.5px; cursor: pointer; }
+.wizard-advanced > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--ink-2); font-size: 13.5px; cursor: pointer; }
+.wizard-advanced > summary::before { content: '\25B8'; color: var(--ink-3); }
+.wizard-advanced[open] > summary::before { content: '\25BE'; }
 .wizard-advanced[open] > summary { margin-bottom: 10px; }
 
 /* What a bot remembers, on its own page */
