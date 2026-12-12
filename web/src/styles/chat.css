@@ -187,6 +187,10 @@
 .composer-input { width: 100%; max-height: 240px; padding: 4px 0; border: 0; background: transparent; resize: none; outline: none; font-size: var(--fs-heading); line-height: 1.55; }
 .composer-input::placeholder { color: var(--ink-3); }
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* A chat that can be read but not written to: the whole footer is out of reach and
+   reads that way, instead of one greyed send button among live-looking controls. */
+.composer[data-inert='true'] .composer-bar { opacity: .4; }
+.composer[data-inert='true'] .composer-input { cursor: default; }
 .composer-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .composer .composer-files { justify-content: flex-start; }
 .prompt-preview { flex: none; min-height: 140px; max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); font-size: var(--fs-micro); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }

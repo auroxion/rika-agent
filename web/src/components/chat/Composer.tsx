@@ -20,6 +20,9 @@ interface Props {
   initialMode: Mode
   busy: boolean
   disabled?: boolean
+  /** The chat can be read and nothing can be sent from it (a deleted bot's chat).
+   *  The footer is then inert and dimmed, not merely a disabled send button. */
+  inertFooter?: boolean
   placeholder?: string
   onSend: (input: SendInput) => void
   onStop?: () => void
@@ -47,7 +50,7 @@ async function readAttachment(file: File): Promise<Attachment> {
   return { id: crypto.randomUUID?.() ?? `${file.name}-${file.size}-${file.lastModified}`, name: file.name, size: file.size, mime: file.type || 'text/plain', text }
 }
 
-export function Composer({ initialMode, busy, disabled, placeholder, onSend, onStop, onModeChange, autoFocus, modelChatId }: Props) {
+export function Composer({ initialMode, busy, disabled, inertFooter, placeholder, onSend, onStop, onModeChange, autoFocus, modelChatId }: Props) {
   const [text, setText] = useState('')
   const [mode, setMode] = useState<Mode>(initialMode)
   const [files, setFiles] = useState<Attachment[]>([])
@@ -297,6 +300,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
     <form
       className="composer"
       data-dragging={dragging}
+      data-inert={inertFooter ? 'true' : undefined}
       onSubmit={(e) => { e.preventDefault(); submit() }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false) }}
@@ -378,7 +382,7 @@ export function Composer({ initialMode, busy, disabled, placeholder, onSend, onS
         enterKeyHint="send"
       />
 
-      <div className="composer-bar">
+      <div className="composer-bar" inert={inertFooter || undefined}>
         <div className="composer-left">
           <input
             ref={picker}

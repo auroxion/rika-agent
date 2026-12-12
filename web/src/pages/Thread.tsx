@@ -131,7 +131,7 @@ export function ThreadPage() {
           // A failed reply is re-run through the bridge's retry_message frame, so
           // that button works today. Edit and Regenerate still need truncation.
           onRetryReply={retryReply}
-          onFork={chat?.ghost ? undefined : fork}
+          onFork={chat?.ghost || chat?.deadBotId ? undefined : fork}
           onRetryAgent={retryAgent}
           onCancelAgent={cancelAgent}
           onInspect={inspect}
@@ -153,6 +153,10 @@ export function ThreadPage() {
           // so the input is closed rather than offering a send that the bridge refuses.
           disabled={status !== 'ready' || Boolean(chat?.deadBotId)}
           placeholder={chat?.deadBotId ? 'This chat belonged to a bot that was deleted. It is here to read.' : undefined}
+          // Every control in the footer is dead in this chat, so the footer is inert
+          // and dimmed as a whole rather than leaving live-looking buttons around a
+          // disabled send button.
+          inertFooter={Boolean(chat?.deadBotId)}
           onSend={(input) => {
             // /shell is the bridge's own command; the terminal it names has to be
             // on screen, and asking for it is idempotent.
