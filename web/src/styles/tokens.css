@@ -30,7 +30,7 @@
   /* Type. One grotesque carries the interface, and it ships with the app, so the
      text does not depend on which faces a machine happens to have installed. Mono
      is kept for machine text only: code, keys, ids. */
-  --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-ui: 'Hanken Grotesk Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Not a voice: the stack that can draw a Braille spinner in every build. */
   --font-symbol: ui-monospace, 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans Mono', monospace;

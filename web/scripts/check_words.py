@@ -48,7 +48,10 @@ SKIP_PARTS = {"corpus.ts"}  # reference documentation excerpts quote third-party
 #: Words a file holds because they are the name of an API it has to use, not copy
 #: it wrote. Keyed by file name and word, one pair at a time, so the same word in
 #: another file, or in a sentence someone wrote, is still reported.
-WORD_ALLOWANCES = {("App.tsx", "navigate")}  # React Router's <Navigate>, in a route
+WORD_ALLOWANCES = {
+    ("App.tsx", "navigate"),  # React Router's <Navigate>, in a route
+    ("BridgeRuntimeSection.tsx", "unlock"),  # the OS keyring is locked, then unlocked
+}
 
 
 def iter_files(roots: list[Path]):

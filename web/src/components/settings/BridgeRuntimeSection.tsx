@@ -68,7 +68,7 @@ const APPLIES_HINT: Record<string, string> = {
   next_restore: 'Takes effect on the next restore.',
   next_retry: 'Takes effect on the next retry.',
   next_background_job: 'Takes effect on the next background job.',
-  restart_or_unlock: 'Takes effect after Aira restarts or you unlock it again.',
+  restart_or_unlock: 'Takes effect after Aira restarts or you unlock the keyring again.',
 }
 
 function sectionLabel(section: string): string {
