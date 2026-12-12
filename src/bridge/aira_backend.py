@@ -2469,11 +2469,14 @@ async def update_prompt_api(prompt_id: str, payload: dict[str, Any] | None = Non
 @app.delete("/api/prompts/{prompt_id}")
 async def delete_prompt_api(prompt_id: str) -> dict[str, Any]:
     try:
+        existed = runtime.store.get_prompt(prompt_id) is not None
         runtime.store.delete_prompt(prompt_id)
     except (AiraError, DesktopStoreError) as error:
         detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
         raise HTTPException(400, detail=detail) from error
-    return {"deleted": prompt_id}
+    # The row may already have been gone, and a delete that reports success for a
+    # prompt that was not there is a claim the route cannot support.
+    return {"deleted": existed}
 
 
 @app.post("/api/conversations/{conversation_id}/prompt")
@@ -5311,8 +5314,8 @@ def _enabled_skill_entries(chat_workspace_root: Any) -> tuple[Any, int, int]:
     filter has to sit on every path that shows a skill to the model: the prompt
     catalog, skill_list and skill_read. The switch is the wider promise: with it
     off there is no catalog at all, so the prompt loses its skills section rather
-    than merely a name from it. Returns the catalog, the number of entries the
-    model can see, and how many it cannot (capped plus disabled).
+    than merely a name from it. Returns the catalog, the entries the model can see
+    (a list), and how many it cannot (a count, capped plus disabled).
     """
     if not _skills_enabled():
         return None, [], 0
@@ -5598,8 +5601,12 @@ async def deactivate_skill_api(chat_id: str, skill_id: str) -> dict[str, Any]:
     if not _KEY_NAME_PATTERN.fullmatch(chat_id):
         raise HTTPException(400, detail={"code": "validation", "message": "Chat identifier is invalid."})
     try:
+        # Whether the skill was active is the only honest answer to "deactivated".
+        # Deactivating one that was never on changes nothing, and saying it did is
+        # the kind of success a caller cannot tell apart from the real thing.
+        was_active = skill_id in {item.skill_id for item in runtime.skills.active(chat_id)}
         runtime.skills.deactivate(chat_id, skill_id)
-        return {"deactivated": True}
+        return {"deactivated": was_active}
     except (AiraError, DesktopStoreError) as error:
         detail = error.public_payload() if hasattr(error, "public_payload") else {"code": "validation", "message": str(error)}
         raise HTTPException(400, detail=detail) from error
