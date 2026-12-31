@@ -137,7 +137,7 @@ from command_router import CommandError, definitions as command_definitions, par
 from computer_session import ActionDecision, ComputerAction, ComputerActionKind, ComputerSession
 from work_trace_projection import compact
 from context_compact import ContextCompactor, CompactionPolicy
-from global_memory import GlobalMemory, GlobalMemoryError
+from global_memory import EmbeddingConfig, GlobalMemory, GlobalMemoryError, OpenAICompatibleEmbedder
 from scheduler import LocalScheduler, ScheduledTask
 from tool_gateway import HostToolGateway, ToolRequest
 from mcp_runtime import McpRuntime, McpClient
@@ -159,6 +159,7 @@ from agent_loop import (
     ToolExecutionError,
     retained_preview,
 )
+from agent_runtime import SPAWN_WORKER_TOOL, SubagentCoordinator, WorkerSpec
 from prompt_kit import (
     PRIORITY_GOAL,
     PRIORITY_MEMORY,
@@ -1047,7 +1048,9 @@ class DesktopRuntime:
         self.workspaces = WorkspaceService(self.store)
         # Keep service objects present for stable internal contracts; config gates
         # their registration/execution rather than making attributes disappear.
-        self.memory = GlobalMemory(self.store)
+        # The embedder is read per recall, so turning semantic recall on in
+        # settings applies to the next search rather than the next restart.
+        self.memory = GlobalMemory(self.store, embedder_factory=self.memory_embedder)
         self.scheduler = LocalScheduler(self.store)
         self.tool_gateway = HostToolGateway()
         self.mcp = McpRuntime(self.store)
@@ -1062,6 +1065,40 @@ class DesktopRuntime:
         self._reconcile_managed_guests()
         self._configure_mcp_servers()
         _debug("services_opened", provider_profiles=len(self.providers.profiles()))
+
+    def memory_embedder(self) -> Any:
+        """The embedding client semantic recall should use, or ``None``.
+
+        ``None`` is the normal case and not an error: with no model configured
+        memory recall is the keyword search it has always been. The provider
+        profile supplies the base URL and the credential reference supplies the
+        key, which is the same pair the chat path uses, so a working provider is
+        one that is already set up rather than a second configuration.
+        """
+        try:
+            if _resilience_setting("memory.semantic_recall_enabled", False) is not True:
+                return None
+            provider_id = str(_resilience_setting("memory.embedding_provider_id", "") or "").strip()
+            model_id = str(_resilience_setting("memory.embedding_model", "") or "").strip()
+            if not provider_id or not model_id:
+                return None
+            profile = self.store.get_provider_profile(provider_id)
+            if profile is None:
+                return None
+            entry = CATALOG.get(profile.kind)
+            base_url = str(profile.configuration.get("base_url") or (entry.default_base_url if entry else "") or "")
+            if not base_url:
+                return None
+            return OpenAICompatibleEmbedder(
+                EmbeddingConfig(
+                    model_id=model_id,
+                    base_url=base_url,
+                    api_key=_stored_credential(profile.credential_reference),
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - recall must not fail on configuration
+            _LOG.warning("memory_embedder_unconfigured error=%s", type(error).__name__)
+            return None
 
     def _configure_mcp_servers(self) -> None:
         """Register and start the stdio MCP servers declared for this install.
@@ -3994,6 +4031,28 @@ def _memory_entry_payload(entry: Any) -> dict[str, Any]:
         "consent_state": str(getattr(entry, "consent_state", "approved")),
         "children": [_memory_entry_payload(child) for child in entry.children],
     }
+
+
+@app.post("/api/memory/reindex")
+async def reindex_memory_api() -> dict[str, Any]:
+    """Embed every stored memory node that has no current vector.
+
+    This is the catch-up path: notes written before an embedding model was
+    configured, and vectors lost to a provider outage, are indexed here rather
+    than by touching each note again.
+    """
+    if not module_enabled("memory", getattr(runtime, "backend_config", None)):
+        raise HTTPException(503, detail={"code": "module_disabled", "message": "Memory is disabled in backend.toml."})
+    if runtime.memory_embedder() is None:
+        return {"indexed": 0, "semantic_recall": False, "message": "No embedding model is configured."}
+    try:
+        indexed = await asyncio.to_thread(runtime.memory.reindex)
+    except Exception as error:
+        raise HTTPException(
+            400,
+            detail={"code": "validation", "message": "The memory index could not be rebuilt."},
+        ) from error
+    return {"indexed": indexed, "semantic_recall": True}
 
 
 @app.get("/api/memory")
@@ -7098,6 +7157,27 @@ def _agent_run_budgets() -> dict[str, Any]:
     return budgets
 
 
+#: What a worker gets when the caller names no ceiling of its own.
+_WORKER_DEADLINE_SECONDS = 600.0
+#: Bounds for the two worker settings, so a hand-edited store cannot remove the limit.
+_MAX_SUBAGENTS_CEILING = 16
+_MAX_WORKER_STEPS_CEILING = 64
+
+
+def _subagents_enabled() -> bool:
+    """Whether this install lets a run hand work to a worker."""
+    return _resilience_setting("agent.subagents_enabled", False) is True
+
+
+def _subagent_limits() -> tuple[int, int]:
+    """Read the worker count and per-worker step budget, clamped to what the loop honours."""
+    raw_count = _resilience_setting("agent.max_subagents", 4)
+    raw_steps = _resilience_setting("agent.subagent_max_steps", 8)
+    count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 4
+    steps = raw_steps if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) else 8
+    return max(0, min(int(count), _MAX_SUBAGENTS_CEILING)), max(1, min(int(steps), _MAX_WORKER_STEPS_CEILING))
+
+
 #: A loop retry must stay bounded even when the setting means "unlimited".
 _STREAM_RETRY_UNLIMITED_CAP = 10
 
@@ -7853,6 +7933,31 @@ _AGENT_TOOLS = (
         },
     ),
     ToolSpec(
+        name="spawn_worker",
+        description=(
+            "Hand a self-contained piece of work to a worker that runs on its own step budget and "
+            "reports back. Use it when the job needs several tool calls and would fill this reply "
+            "with detail, not for a question you can answer directly. The worker cannot ask the "
+            "user anything and cannot start workers of its own; give it a goal complete enough to "
+            "work from on its own."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "goal": {
+                    "type": "string",
+                    "description": "What the worker should achieve, stated on its own with no reliance on this chat.",
+                },
+                "tools": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional tool names the worker needs. Leave empty to let it use what it is allowed.",
+                },
+            },
+            "required": ["goal"],
+        },
+    ),
+    ToolSpec(
         name="conversation_search",
         description=(
             "Search this conversation's earlier messages for keywords and "
@@ -8440,6 +8545,11 @@ _AGENT_TOOL_METADATA: dict[str, AgentToolMetadata] = {
         AgentToolMetadata("screenshot", timeout_seconds=120, category="gui"),
         AgentToolMetadata("ask_user", timeout_seconds=10, category="session"),
         AgentToolMetadata("todo_write", timeout_seconds=10, category="session"),
+        # One worker's whole life is one call, so its budget is the worker's own
+        # step budget rather than one request's.
+        AgentToolMetadata(
+            "spawn_worker", timeout_seconds=900, category="worker", mutates=True, needs_machine=False
+        ),
         # It reads the local message store, so it must not demand a sandbox: with
         # one declared, a person without a running container lost conversation
         # search entirely, with an error about a sandbox they never asked for.
@@ -8515,6 +8625,10 @@ def _tool_may_be_offered(tool: ToolSpec, *, vision_capable: bool) -> bool:
         # Every skill tool lives under one category, so the switch covers the ones
         # that exist now and any added later, in the place that decides offering.
         return _skills_enabled()
+    if tool.name == SPAWN_WORKER_TOOL:
+        # Offering the tool with no coordinator behind it would give the model a
+        # call that can only fail, so the setting gates the offer itself.
+        return _subagents_enabled()
     return True
 
 
@@ -8525,6 +8639,151 @@ def _agent_tools_for_model(chat_id: str) -> tuple[ToolSpec, ...]:
     return tuple(tool for tool in _AGENT_TOOLS if _tool_may_be_offered(tool, vision_capable=vision_capable))
 
 _AGENT_TOOL_CATEGORIES = frozenset(metadata.category for metadata in _AGENT_TOOL_METADATA.values())
+
+
+def _worker_tool_specs(chat_id: str) -> tuple[ToolSpec, ...]:
+    """The tools a worker may hold.
+
+    A worker gets the chat's tools minus the three kinds it cannot use honestly:
+    the spawn tool (depth is one level), anything that blocks on a person's
+    answer (a worker has no surface of its own to ask on), and anything that
+    would ask the user to approve it mid-run for the same reason.
+    """
+    specs: list[ToolSpec] = []
+    for tool in _agent_tools_for_model(chat_id):
+        if tool.name == SPAWN_WORKER_TOOL:
+            continue
+        if tool.name == "ask_user":
+            continue
+        metadata = _AGENT_TOOL_METADATA.get(tool.name)
+        if metadata is not None and metadata.approval == "ask":
+            continue
+        specs.append(tool)
+    return tuple(specs)
+
+
+def _allowlisted_executor(inner: Any, allowed: frozenset[str]) -> Any:
+    """Refuse a tool the worker was not given, even if the model asks for it."""
+
+    def execute(name: str, args: dict[str, Any]) -> str:
+        if name not in allowed:
+            raise ToolExecutionError(f"{name} is not available to a worker", code=ToolErrorCode.DENIED)
+        return inner(name, args)
+
+    return execute
+
+
+class _WorkerLoop:
+    """The loop a worker runs, with the tool specs the coordinator chose for it."""
+
+    def __init__(self, loop: AgentLoop, tools: tuple[ToolSpec, ...]) -> None:
+        self._loop = loop
+        self._tools = tools
+
+    def run(
+        self,
+        *,
+        conversation_id: str,
+        goal: str,
+        tools: tuple[ToolSpec, ...] = (),
+        history: tuple[Any, ...] = (),
+        idempotency_prefix: str = "worker",
+        cancel_event: threading.Event | None = None,
+        on_event: Any = None,
+    ) -> Any:
+        return self._loop.run(
+            conversation_id=conversation_id,
+            goal=goal,
+            tools=self._tools,
+            history=history,
+            idempotency_prefix=idempotency_prefix,
+            cancel_event=cancel_event,
+            on_event=on_event,
+        )
+
+
+def _subagent_coordinator(
+    chat: ChatRuntime,
+    *,
+    block_queue: asyncio.Queue[Any],
+    block_loop: asyncio.AbstractEventLoop,
+    cancel_event: threading.Event,
+    system: str | None,
+) -> SubagentCoordinator | None:
+    """The coordinator for this run, or ``None`` when workers are off.
+
+    ``None`` is the whole feature switched off: the loop then has no spawn hook,
+    the tool is not offered, and a run behaves exactly as it did before.
+    """
+    if not _subagents_enabled():
+        return None
+    max_subagents, worker_steps = _subagent_limits()
+    if max_subagents < 1:
+        return None
+    specs = _worker_tool_specs(chat.chat_id)
+    allowed = frozenset(spec.name for spec in specs)
+    budgets = _agent_run_budgets()
+
+    def factory(spec: WorkerSpec) -> _WorkerLoop:
+        chosen = tuple(tool for tool in specs if tool.name in set(spec.tools)) or specs
+        chosen_names = frozenset(tool.name for tool in chosen)
+        loop = AgentLoop(
+            stream_fn=runtime.providers.stream,
+            executor=_allowlisted_executor(
+                _lazy_agent_tool_executor(
+                    chat_id=chat.chat_id,
+                    block_queue=block_queue,
+                    block_loop=block_loop,
+                    cancel_event=cancel_event,
+                ),
+                chosen_names,
+            ),
+            max_steps=spec.max_steps,
+            max_tool_output_chars=budgets["agent.max_tool_output_chars"],
+            spill_handler=_lazy_spill_handler(chat.chat_id),
+            retry_policy=_stream_retry_policy(),
+            system=system,
+            deadline_seconds=spec.deadline_seconds,
+            generation=_generation_settings(),
+        )
+        return _WorkerLoop(loop, chosen)
+
+    return SubagentCoordinator(
+        loop_factory=factory,
+        allowed_tools=allowed,
+        max_subagents=max_subagents,
+        worker_max_steps=worker_steps,
+        worker_deadline_seconds=_WORKER_DEADLINE_SECONDS,
+    )
+
+
+def _persist_worker_task(chat: ChatRuntime, payload: dict[str, Any], *, state: str) -> None:
+    """Record the worker in the run's task graph.
+
+    This is what the store's ``max_subagents`` column was for: the row carries
+    the budget the worker ran under, so a task graph read back later says what
+    the limits were rather than only what happened. Bookkeeping must never fail
+    a run, so a rejected row is a log line.
+    """
+    worker_id = str(payload.get("worker_id") or "").strip()
+    run_id = str(getattr(chat, "run_id", "") or "").strip()
+    if not worker_id or not run_id:
+        return
+    max_subagents, worker_steps = _subagent_limits()
+    steps = payload.get("steps")
+    step_count = steps if isinstance(steps, int) and not isinstance(steps, bool) else 0
+    try:
+        runtime.store.upsert_conversation_task(
+            f"{run_id}-{worker_id}",
+            run_id,
+            str(payload.get("title") or payload.get("goal") or worker_id)[:200],
+            state,
+            max(0, min(step_count, worker_steps)),
+            max_subagents,
+            worker_steps,
+        )
+    except Exception as error:  # noqa: BLE001 - a task row is not the run
+        _LOG.debug("subagent task row skipped worker=%s error=%s", worker_id, type(error).__name__)
 
 _AGENT_MAX_TOOL_OUTPUT_CHARS = 40_000
 _AGENT_HISTORY_MESSAGES = 20
@@ -10244,6 +10503,16 @@ async def _stream_agent_message_locked(
         )
     event_queue: asyncio.Queue[Any] = asyncio.Queue()
     loop = asyncio.get_running_loop()
+    # Built once per run, before the loop starts, so the spawn tool is only
+    # advertised when there is something behind it and every worker shares this
+    # run's cancellation event.
+    coordinator = _subagent_coordinator(
+        chat,
+        block_queue=event_queue,
+        block_loop=loop,
+        cancel_event=cancel_event,
+        system=agent_system,
+    )
 
     def produce_events() -> None:
         def on_event(kind: str, payload: dict[str, Any]) -> None:
@@ -10266,6 +10535,8 @@ async def _stream_agent_message_locked(
                 max_total_tokens=agent_budgets["agent.max_total_tokens"],
                 deadline_seconds=agent_budgets["agent.deadline_seconds"],
                 generation=_generation_settings(),
+                subagent_runner=coordinator.spawn if coordinator is not None else None,
+                subagent_tool=SPAWN_WORKER_TOOL,
             ).run(
                 conversation_id=chat.chat_id,
                 goal=goal,
@@ -10314,6 +10585,48 @@ async def _stream_agent_message_locked(
                 guard = _guard_frame(payload)
                 await websocket.send_json({"type": "guard", "chat_id": chat.chat_id, **guard})
                 await emit(websocket, chat, ActivityKind.PLANNING, f"agent guard:{guard['reason']}", payload=guard)
+            elif kind == "agent_subagent_spawned":
+                spawned = dict(payload)
+                _persist_worker_task(chat, spawned, state="running")
+                await websocket.send_json({"type": "subagent_spawned", "chat_id": chat.chat_id, **spawned})
+                await emit(
+                    websocket,
+                    chat,
+                    ActivityKind.SUBAGENT_SPAWNED,
+                    f"Worker {spawned.get('worker_id')}: {spawned.get('title') or 'started'}",
+                    payload=spawned,
+                )
+            elif kind == "agent_subagent_progress":
+                progress = dict(payload)
+                await websocket.send_json({"type": "subagent_progress", "chat_id": chat.chat_id, **progress})
+                doing = progress.get("tool") or progress.get("reason") or progress.get("phase") or "working"
+                await emit(
+                    websocket,
+                    chat,
+                    ActivityKind.SUBAGENT_PROGRESS,
+                    f"Worker {progress.get('worker_id')}: {doing}",
+                    payload=progress,
+                )
+            elif kind in {"agent_subagent_finished", "agent_subagent_failed"}:
+                finished = dict(payload)
+                failed = kind.endswith("failed")
+                _persist_worker_task(chat, finished, state="failed" if failed else "completed")
+                await websocket.send_json(
+                    {
+                        "type": "subagent_failed" if failed else "subagent_finished",
+                        "chat_id": chat.chat_id,
+                        **finished,
+                    }
+                )
+                await emit(
+                    websocket,
+                    chat,
+                    ActivityKind.SUBAGENT_PROGRESS,
+                    f"Worker {finished.get('worker_id')}: "
+                    + ("failed" if failed else f"{finished.get('stop_reason') or 'finished'}"),
+                    status=ActivityStatus.FAILED if failed else ActivityStatus.SUCCEEDED,
+                    payload=finished,
+                )
             elif kind == "agent_block":
                 await _emit_block(websocket, chat, dict(payload))
             elif kind == "todo":

@@ -1,25 +1,44 @@
-from __future__ import annotations
-from dataclasses import dataclass
+"""Run budgets and one level of worker delegation for the Aira agent loop.
 
-@dataclass(frozen=True)
-class AgentBudget:
-    max_steps: int
-    max_subagents: int
-    def __post_init__(self) -> None:
-        if self.max_steps < 1 or self.max_subagents < 0:
-            raise ValueError("budget limits must be non-negative and include one step")
+``AgentRuntime`` and ``AgentBudget`` were defined here and imported by nothing,
+while the store carried a ``max_subagents`` column with no reader. The pieces
+now have callers: the agent loop asks a ``SubagentCoordinator`` to run a worker
+when the model calls the spawn tool, and the coordinator charges each worker to
+the run's budget before it builds one.
+"""
 
-class AgentRuntime:
-    def __init__(self, budget: AgentBudget) -> None:
-        self.budget = budget
-        self.steps = 0
-        self.subagents = 0
-    def consume_step(self) -> None:
-        if self.steps >= self.budget.max_steps:
-            raise RuntimeError("task step budget exhausted")
-        self.steps += 1
-    def spawn_subagent(self) -> int:
-        if self.subagents >= self.budget.max_subagents:
-            raise RuntimeError("subagent budget exhausted")
-        self.subagents += 1
-        return self.subagents
+from .budget import (
+    DEFAULT_WORKER_DEADLINE_SECONDS,
+    DEFAULT_WORKER_STEPS,
+    MAX_SUBAGENT_DEPTH,
+    AgentBudget,
+)
+from .coordinator import (
+    SPAWN_WORKER_TOOL,
+    WORKER_FORBIDDEN_TOOLS,
+    SubagentCoordinator,
+    WorkerOutcome,
+    WorkerSpec,
+)
+from .runtime import (
+    AgentRuntime,
+    SubagentBudgetError,
+    SubagentDepthError,
+    SubagentError,
+)
+
+__all__ = [
+    "DEFAULT_WORKER_DEADLINE_SECONDS",
+    "DEFAULT_WORKER_STEPS",
+    "MAX_SUBAGENT_DEPTH",
+    "SPAWN_WORKER_TOOL",
+    "WORKER_FORBIDDEN_TOOLS",
+    "AgentBudget",
+    "AgentRuntime",
+    "SubagentBudgetError",
+    "SubagentCoordinator",
+    "SubagentDepthError",
+    "SubagentError",
+    "WorkerOutcome",
+    "WorkerSpec",
+]

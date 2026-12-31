@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import tempfile
+from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,7 @@ from .models import (
     ConversationStateRecord,
     ConversationTaskRecord,
     MessageRecord,
+    MemoryEmbeddingRecord,
     MemoryNodeRecord,
     MemoryRevisionRecord,
     MessageSearchHit,
@@ -58,7 +60,7 @@ from .models import (
     WorkspaceRecord,
 )
 
-_SCHEMA_VERSION = 18
+_SCHEMA_VERSION = 19
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Model identifiers legitimately contain a namespace separator on OpenAI-compatible
 # registries (Groq, OpenRouter, and Hugging Face all issue ``vendor/model`` ids).
@@ -357,6 +359,9 @@ class DesktopStore:
                 if current < 18:
                     self._migration_18(self._connection, _to_text(_now()))
                     current = 18
+                if current < 19:
+                    self._migration_19(self._connection, _to_text(_now()))
+                    current = 19
             except sqlite3.DatabaseError as exc:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
@@ -788,6 +793,37 @@ class DesktopStore:
         except sqlite3.OperationalError:
             # No FTS5 module: keyword search degrades to the LIKE path.
             pass
+
+    @staticmethod
+    def _migration_19(connection: sqlite3.Connection, applied_at: str) -> None:
+        """Semantic recall alongside the keyword index, never instead of it.
+
+        Memory was recalled with FTS5 and bm25 only. An embedding is a second
+        signal over the same node, so it lives in its own table keyed by the node
+        and the revision that was embedded: a revised node's old vector stops
+        matching its text, and the row is replaced when the new revision is
+        indexed. The vector is a packed float32 blob, because the store is one
+        SQLite file and there is no vector extension in it.
+        """
+        connection.executescript(
+            f"""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS memory_embeddings (
+                node_id TEXT NOT NULL REFERENCES memory_nodes(node_id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK (revision >= 1),
+                dimensions INTEGER NOT NULL CHECK (dimensions >= 1 AND dimensions <= 8192),
+                vector BLOB NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (node_id, model_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model_id, node_id);
+            INSERT INTO schema_migrations(version, applied_at) VALUES (19, '{applied_at}');
+            COMMIT;
+            """
+        )
 
     @staticmethod
     def _migration_18(connection: sqlite3.Connection, applied_at: str) -> None:
@@ -2509,6 +2545,7 @@ class DesktopStore:
             ).fetchall()
             for row in rows:
                 connection.execute("DELETE FROM memory_fts WHERE node_id = ?", (row["node_id"],))
+                connection.execute("DELETE FROM memory_embeddings WHERE node_id = ?", (row["node_id"],))
                 connection.execute("DELETE FROM memory_nodes WHERE node_id = ?", (row["node_id"],))
         return len(rows)
 
@@ -2546,6 +2583,102 @@ class DesktopStore:
         except sqlite3.OperationalError as exc:
             raise StoreValidationError("memory search query is not valid FTS syntax") from exc
         return tuple(self._memory_node_from_row(row) for row in rows)
+
+    # -- memory embeddings ---------------------------------------------------
+
+    def put_memory_embedding(
+        self,
+        node_id: str,
+        model_id: str,
+        revision: int,
+        vector: Sequence[float],
+        content_sha256: str,
+    ) -> MemoryEmbeddingRecord:
+        """Store one node revision's vector for one model, replacing an older one.
+
+        The key is ``(node_id, model_id)``: a node has one current vector per
+        model, and re-indexing the same text is idempotent. A vector that came
+        from a different revision replaces the row, which is what makes a
+        revised note stop matching its old meaning.
+        """
+        node_id = _ensure_identifier(node_id, "node_id")
+        model = _ensure_non_empty(model_id, "model_id", 128)
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+            raise StoreValidationError("memory embedding revision must be a positive integer")
+        values = tuple(float(value) for value in vector)
+        if not values or len(values) > 8192:
+            raise StoreValidationError("memory embedding must have between 1 and 8192 dimensions")
+        digest = str(content_sha256 or "")
+        if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+            raise StoreValidationError("memory embedding content digest must be a lowercase sha256 hex digest")
+        payload = array("f", values).tobytes()
+        timestamp = _to_text(_now())
+        with self.transaction() as connection:
+            node = connection.execute("SELECT revision FROM memory_nodes WHERE node_id = ?", (node_id,)).fetchone()
+            if node is None:
+                raise StoreValidationError("memory node does not exist")
+            existing = connection.execute(
+                "SELECT created_at FROM memory_embeddings WHERE node_id = ? AND model_id = ?", (node_id, model)
+            ).fetchone()
+            connection.execute(
+                "INSERT INTO memory_embeddings(node_id, model_id, revision, dimensions, vector, content_sha256, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(node_id, model_id) DO UPDATE SET revision=excluded.revision, dimensions=excluded.dimensions, "
+                "vector=excluded.vector, content_sha256=excluded.content_sha256, updated_at=excluded.updated_at",
+                (
+                    node_id,
+                    model,
+                    revision,
+                    len(values),
+                    payload,
+                    digest,
+                    existing["created_at"] if existing else timestamp,
+                    timestamp,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM memory_embeddings WHERE node_id = ? AND model_id = ?", (node_id, model)
+            ).fetchone()
+        return self._memory_embedding_from_row(row)
+
+    def get_memory_embedding(self, node_id: str, model_id: str) -> MemoryEmbeddingRecord | None:
+        node_id = _ensure_identifier(node_id, "node_id")
+        model = _ensure_non_empty(model_id, "model_id", 128)
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM memory_embeddings WHERE node_id = ? AND model_id = ?", (node_id, model)
+            ).fetchone()
+        return self._memory_embedding_from_row(row) if row else None
+
+    def list_memory_embeddings(
+        self, *, model_id: str | None = None, limit: int = 5_000
+    ) -> tuple[MemoryEmbeddingRecord, ...]:
+        """Every stored vector for one model, for a recall pass over the whole set."""
+        if not 1 <= limit <= 100_000:
+            raise StoreValidationError("memory embedding limit must be between 1 and 100000")
+        statement = "SELECT * FROM memory_embeddings"
+        parameters: list[Any] = []
+        if model_id is not None:
+            statement += " WHERE model_id = ?"
+            parameters.append(_ensure_non_empty(model_id, "model_id", 128))
+        statement += " ORDER BY node_id LIMIT ?"
+        parameters.append(limit)
+        with self._lock:
+            rows = self._connection.execute(statement, tuple(parameters)).fetchall()
+        return tuple(self._memory_embedding_from_row(row) for row in rows)
+
+    def delete_memory_embedding(self, node_id: str, model_id: str | None = None) -> int:
+        """Drop a node's vectors, for one model or all of them."""
+        node_id = _ensure_identifier(node_id, "node_id")
+        with self.transaction() as connection:
+            if model_id is None:
+                cursor = connection.execute("DELETE FROM memory_embeddings WHERE node_id = ?", (node_id,))
+            else:
+                cursor = connection.execute(
+                    "DELETE FROM memory_embeddings WHERE node_id = ? AND model_id = ?",
+                    (node_id, _ensure_non_empty(model_id, "model_id", 128)),
+                )
+        return int(cursor.rowcount or 0)
 
     def enqueue_retry(self, operation_id: str, operation_type: str, payload: Mapping[str, Any], idempotency_key: str, next_attempt_at: datetime, expires_at: datetime | None = None) -> RetryQueueRecord:
         operation_id = _ensure_identifier(operation_id, "operation_id")
@@ -3300,6 +3433,21 @@ class DesktopStore:
     @staticmethod
     def _memory_node_from_row(row: sqlite3.Row) -> MemoryNodeRecord:
         return MemoryNodeRecord(row["node_id"], row["parent_id"], row["path"], row["name"], row["scope"], row["kind"], row["content"], _decode(row["metadata_json"]), row["consent_state"], int(row["revision"]), _from_text(row["created_at"]) or _now(), _from_text(row["updated_at"]) or _now(), _from_text(row["deleted_at"]))
+
+    @staticmethod
+    def _memory_embedding_from_row(row: sqlite3.Row) -> MemoryEmbeddingRecord:
+        stored = array("f")
+        stored.frombytes(row["vector"])
+        return MemoryEmbeddingRecord(
+            row["node_id"],
+            row["model_id"],
+            int(row["revision"]),
+            int(row["dimensions"]),
+            tuple(float(value) for value in stored),
+            row["content_sha256"],
+            _from_text(row["created_at"]) or _now(),
+            _from_text(row["updated_at"]) or _now(),
+        )
 
     @staticmethod
     def _retry_from_row(row: sqlite3.Row) -> RetryQueueRecord:
