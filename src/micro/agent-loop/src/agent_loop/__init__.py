@@ -37,6 +37,38 @@ StreamFn = Callable[[ProviderRequest], Iterator[ProviderChunk]]
 OnEvent = Callable[[str, Mapping[str, Any]], None]
 SpillHandler = Callable[[str, str], str | None]
 
+#: The tool a front agent calls to hand work to a worker. The name is the one the
+#: bridge advertises in its tool table, and the loop intercepts it instead of
+#: calling the executor, so a worker is never a tool the executor has to fake.
+DEFAULT_SUBAGENT_TOOL = "spawn_worker"
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentTask:
+    """One worker the model asked for, as the loop hands it to the runner.
+
+    The runner is the caller's, not the loop's: the loop owns no I/O, so it does
+    not know how a worker is built, which provider it streams from, or what its
+    tool subset is. It passes the cancellation event and the remaining deadline
+    down so a worker cannot outlive the run that started it.
+    """
+
+    call_id: str
+    goal: str
+    tools: tuple[str, ...]
+    step: int
+    conversation_id: str
+    emit: OnEvent
+    cancel_event: threading.Event
+    deadline_seconds: float | None
+    #: Where a runner adds what the worker spent, under its own keys. The loop
+    #: folds it into the run's usage, so delegation shows up in the same
+    #: accounting as the parent's own calls instead of disappearing into it.
+    usage: dict[str, int] = field(default_factory=dict)
+
+
+SubagentRunner = Callable[[SubagentTask], str]
+
 MAX_TOOL_NAME_ARGS_CHARS = 200_000
 
 #: Smallest tool output budget the loop can honour. A caller that offers the
@@ -178,6 +210,8 @@ class AgentLoop:
         max_total_tokens: int | None = None,
         deadline_seconds: float | None = None,
         generation: GenerationSettings | None = None,
+        subagent_runner: SubagentRunner | None = None,
+        subagent_tool: str = DEFAULT_SUBAGENT_TOOL,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -195,6 +229,8 @@ class AgentLoop:
             or deadline_seconds <= 0
         ):
             raise ValueError("deadline_seconds must be positive when provided")
+        if not subagent_tool or not all(character.isalnum() or character in "_-" for character in subagent_tool):
+            raise ValueError("subagent_tool must be a tool name of letters, digits, underscores or hyphens")
         self._stream_fn = stream_fn
         self._executor = executor
         self._max_steps = max_steps
@@ -207,6 +243,8 @@ class AgentLoop:
         self._generation = generation
         self._max_total_tokens = max_total_tokens
         self._deadline_seconds = float(deadline_seconds) if deadline_seconds is not None else None
+        self._subagent_runner = subagent_runner
+        self._subagent_tool = subagent_tool
 
     def run(
         self,
@@ -296,7 +334,15 @@ class AgentLoop:
                 )
                 error_code: str | None = None
                 try:
-                    output = self._executor(call.name, call.decoded_arguments())
+                    output = self._dispatch(
+                        call,
+                        conversation_id=conversation_id,
+                        cancelled=cancelled,
+                        emit=emit,
+                        started=started,
+                        step=steps,
+                        run_usage=usage,
+                    )
                     if not isinstance(output, str):
                         output = str(output)
                 except Exception as exc:  # every failure is reported to the model
@@ -321,6 +367,64 @@ class AgentLoop:
                     reminder = _reminder_text(call.name, count, call.arguments, self._repeat_guard)
                     messages.append({"role": "user", "content": reminder})
                     emit("guard", {"reason": "repeat_tool_call", "name": call.name, "count": count, "step": steps})
+
+    # -- tool dispatch -------------------------------------------------------
+
+    def _dispatch(
+        self,
+        call: Any,
+        *,
+        conversation_id: str,
+        cancelled: threading.Event,
+        emit: OnEvent,
+        started: float,
+        step: int,
+        run_usage: dict[str, int],
+    ) -> str:
+        """Run one tool call, or hand it to the worker runner when it is the spawn tool.
+
+        The spawn tool is intercepted rather than executed: the runner needs the
+        run's cancellation event and its remaining deadline, and neither is
+        something a tool executor is given. When no runner is configured the call
+        falls through to the executor, so a loop with spawning off behaves exactly
+        as it did before this hook existed.
+        """
+        arguments = call.decoded_arguments()
+        if self._subagent_runner is None or call.name != self._subagent_tool:
+            return self._executor(call.name, arguments)
+        goal = arguments.get("goal")
+        if not isinstance(goal, str) or not goal.strip():
+            raise ToolExecutionError(
+                "spawn_worker needs a non-empty goal describing the work to hand over",
+                code=ToolErrorCode.INVALID_ARGUMENTS,
+            )
+        requested = arguments.get("tools")
+        tools = (
+            tuple(str(name) for name in requested if isinstance(name, str) and name)
+            if isinstance(requested, list)
+            else ()
+        )
+        remaining: float | None = None
+        if self._deadline_seconds is not None:
+            remaining = max(0.0, self._deadline_seconds - (time.monotonic() - started))
+        task = SubagentTask(
+            call_id=call.call_id,
+            goal=goal.strip(),
+            tools=tools,
+            step=step,
+            conversation_id=conversation_id,
+            emit=emit,
+            cancel_event=cancelled,
+            deadline_seconds=remaining,
+        )
+        try:
+            return self._subagent_runner(task)
+        finally:
+            # Summed, not adopted: two workers each spent their own tokens, and
+            # the parent's usage has to carry both under the runner's keys.
+            for key, value in task.usage.items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    run_usage[key] = run_usage.get(key, 0) + value
 
     # -- provider rounds -----------------------------------------------------
 

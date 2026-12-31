@@ -573,6 +573,75 @@ _DEFINITIONS = (
         label="Include memories in new chats",
         description="Start each chat with a short, size-limited excerpt of saved memories.",
     ),
+    # Semantic recall is additive: keyword search stays, and this adds a vector
+    # ranking beside it. It needs a provider and a model, so it is off until one
+    # is named, and with nothing named recall is the keyword path it always was.
+    SettingDefinition(
+        "memory.semantic_recall_enabled",
+        SettingsSection.MEMORY,
+        False,
+        "next_run",
+        kind="bool",
+        label="Search memories by meaning",
+        description=(
+            "Also match saved memories that mean the same as the question, not only the ones "
+            "that share its words. Needs an embedding model below."
+        ),
+    ),
+    SettingDefinition(
+        "memory.embedding_provider_id",
+        SettingsSection.MEMORY,
+        "",
+        "next_run",
+        kind="text",
+        label="Embedding provider",
+        description="Which saved provider supplies the embedding model. Empty turns semantic recall off.",
+    ),
+    SettingDefinition(
+        "memory.embedding_model",
+        SettingsSection.MEMORY,
+        "",
+        "next_run",
+        kind="text",
+        label="Embedding model",
+        description="The embedding model to ask for, such as text-embedding-3-small. Empty turns semantic recall off.",
+    ),
+    # One level of delegation, and the budget is the point: a worker costs
+    # provider calls, so the count and its step ceiling are both settings.
+    SettingDefinition(
+        "agent.subagents_enabled",
+        SettingsSection.AGENT,
+        True,
+        "next_run",
+        kind="bool",
+        label="Let Aira hand work to workers",
+        description=(
+            "Plain chat still answers directly; a task that needs real work can be handed to a "
+            "worker that runs on its own step budget and reports back."
+        ),
+    ),
+    SettingDefinition(
+        "agent.max_subagents",
+        SettingsSection.AGENT,
+        4,
+        "next_run",
+        kind="int",
+        label="Most workers per reply",
+        description="How many workers one reply may start. Each one is provider calls, so this is a cost limit.",
+        minimum=0,
+        maximum=16,
+    ),
+    SettingDefinition(
+        "agent.subagent_max_steps",
+        SettingsSection.AGENT,
+        8,
+        "next_run",
+        kind="int",
+        label="Steps per worker",
+        description="How many tool calls one worker may make before it stops and reports what it has.",
+        minimum=1,
+        maximum=64,
+    ),
     # Per-run agent budgets; empty means unlimited (finding W26).
     SettingDefinition(
         "agent.max_steps",
@@ -1137,4 +1206,22 @@ class SettingsConsole:
         if key in {"memory.write_enabled", "memory.excerpt_enabled"} and not isinstance(value, bool):
             raise AiraError(
                 ErrorCode.VALIDATION, "Memory consent preferences require boolean values.", "settings", False
+            )
+        if key in {"memory.semantic_recall_enabled", "agent.subagents_enabled"} and not isinstance(value, bool):
+            raise AiraError(
+                ErrorCode.VALIDATION, "Semantic recall and worker delegation require boolean values.", "settings", False
+            )
+        if key == "agent.max_subagents" and (
+            isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 16
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Workers per reply must be between 0 and 16.", "settings", False)
+        if key == "agent.subagent_max_steps" and (
+            isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 64
+        ):
+            raise AiraError(ErrorCode.VALIDATION, "Steps per worker must be between 1 and 64.", "settings", False)
+        if key in {"memory.embedding_provider_id", "memory.embedding_model"} and (
+            not isinstance(value, str) or len(value) > 200
+        ):
+            raise AiraError(
+                ErrorCode.VALIDATION, "An embedding provider or model is text up to 200 characters.", "settings", False
             )

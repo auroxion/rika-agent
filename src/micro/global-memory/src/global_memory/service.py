@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from desktop_store import DesktopStore, MemoryNodeRecord, StoreValidationError, new_identifier
 
 from .models import MemoryCapture, MemoryRecall, MemoryTreeEntry
+from .semantic import Embedder, EmbedderFactory, SemanticIndex, fuse_rankings
+
+_LOG = logging.getLogger(__name__)
 
 
 class GlobalMemoryError(RuntimeError):
@@ -35,10 +39,26 @@ _KINDS = {"directory", "note", "fact", "summary", "artifact", "skill", "connecti
 
 
 class GlobalMemory:
-    """Consent-aware durable memory organized as a virtual local filesystem."""
+    """Consent-aware durable memory organized as a virtual local filesystem.
 
-    def __init__(self, store: DesktopStore) -> None:
+    Recall is keyword-first: FTS5 and bm25 are always there. When an embedding
+    model is configured, ``embedder`` (or ``embedder_factory``, read per call so
+    a settings change applies without a restart) adds a semantic ranking beside
+    it. With no embedder there is no network call and no error, and the keyword
+    path is exactly what it was before semantic recall existed.
+    """
+
+    def __init__(
+        self,
+        store: DesktopStore,
+        *,
+        embedder: Embedder | None = None,
+        embedder_factory: EmbedderFactory | None = None,
+    ) -> None:
         self._store = store
+        self._embedder = embedder
+        self._embedder_factory = embedder_factory
+        self._index = SemanticIndex(store)
 
     @staticmethod
     def scope_root(scope: str) -> str:
@@ -114,6 +134,7 @@ class GlobalMemory:
                 consent_state=consent_state,
                 author=author,
             )
+            self._index_best_effort(revised)
             return self._capture_from_node(revised)
         node = self._store.create_memory_node(
             new_identifier("memory-node"),
@@ -126,6 +147,7 @@ class GlobalMemory:
             parent_id=parent.node_id if parent else None,
             author=author,
         )
+        self._index_best_effort(node)
         return self._capture_from_node(node)
 
     def approve(self, node_id: str, *, author: str = "user") -> MemoryCapture:
@@ -139,6 +161,7 @@ class GlobalMemory:
             consent_state="approved",
             author=author,
         )
+        self._index_best_effort(updated)
         return self._capture_from_node(updated)
 
     def recall(
@@ -160,14 +183,26 @@ class GlobalMemory:
         if allowed_scopes is not None:
             for scope in allowed_scopes:
                 self.scope_root(scope)
-        candidates = self._store.search_memory(query, limit=100)
+        candidates = list(self._store.search_memory(query, limit=100))
+        semantic = self._semantic_candidates(
+            query,
+            allowed_scopes=allowed_scopes,
+            include_proposed=include_proposed,
+            include_bot_memory=include_bot_memory,
+        )
+        if semantic:
+            # Fused, not replaced: a note that matches the words still ranks on
+            # the keyword signal, and one that only matches the meaning arrives
+            # through the other list.
+            candidates = fuse_rankings(candidates, semantic)
         result: list[MemoryRecall] = []
         for node in candidates:
-            if allowed_scopes is not None and node.scope not in allowed_scopes:
-                continue
-            if allowed_scopes is None and not include_bot_memory and node.scope.startswith(_BOT_SCOPE_PREFIX):
-                continue
-            if node.consent_state == "proposed" and not include_proposed:
+            if not self._recall_allowed(
+                node,
+                allowed_scopes=allowed_scopes,
+                include_proposed=include_proposed,
+                include_bot_memory=include_bot_memory,
+            ):
                 continue
             result.append(
                 MemoryRecall(
@@ -286,6 +321,110 @@ class GlobalMemory:
             return output
 
         return {"roots": flatten(self.tree(include_archived=include_archived))}
+
+    # -- semantic recall ------------------------------------------------------
+
+    def _active_embedder(self) -> Embedder | None:
+        """The embedder for this call, or ``None`` when none is configured."""
+        if self._embedder_factory is not None:
+            try:
+                return self._embedder_factory()
+            except Exception as error:  # noqa: BLE001 - a bad setting is not a recall failure
+                _LOG.warning("memory_embedder_unavailable error=%s", type(error).__name__)
+                return None
+        return self._embedder
+
+    def _index_best_effort(self, node: MemoryNodeRecord) -> None:
+        """Embed a node after it is written, and never fail the write for it.
+
+        A provider that is down must not lose the user's note, so the vector is
+        the part that fails quietly; ``reindex`` exists to catch up later.
+        """
+        if node.consent_state == "proposed":
+            # A proposal is not memory yet, and embedding it would spend a
+            # provider request on text the user may reject. Approval indexes it.
+            return
+        embedder = self._active_embedder()
+        if embedder is None:
+            return
+        try:
+            self._index.index_node(node, embedder)
+        except Exception as error:  # noqa: BLE001 - the note is already stored
+            _LOG.warning("memory_embedding_failed node=%s error=%s", node.node_id, type(error).__name__)
+
+    def _semantic_candidates(
+        self,
+        query: str,
+        *,
+        allowed_scopes: tuple[str, ...] | None,
+        include_proposed: bool,
+        include_bot_memory: bool,
+    ) -> tuple[tuple[MemoryNodeRecord, float], ...]:
+        """Nodes the embedding model puts near the query, already filtered.
+
+        The filters run on the node after the vector search, not on the search,
+        so an unapproved or out-of-scope node cannot surface through this path
+        even if its vector is the closest one in the store.
+        """
+        embedder = self._active_embedder()
+        if embedder is None:
+            return ()
+        try:
+            scored = self._index.search(query, embedder)
+        except Exception as error:  # noqa: BLE001 - keyword recall still answers
+            _LOG.warning("memory_semantic_recall_failed error=%s", type(error).__name__)
+            return ()
+        allowed: list[tuple[MemoryNodeRecord, float]] = []
+        for node_id, score in scored:
+            node = self._store.get_memory_node(node_id)
+            if node is None:
+                continue
+            if not self._recall_allowed(
+                node,
+                allowed_scopes=allowed_scopes,
+                include_proposed=include_proposed,
+                include_bot_memory=include_bot_memory,
+            ):
+                continue
+            allowed.append((node, score))
+        return tuple(allowed)
+
+    @staticmethod
+    def _recall_allowed(
+        node: MemoryNodeRecord,
+        *,
+        allowed_scopes: tuple[str, ...] | None,
+        include_proposed: bool,
+        include_bot_memory: bool,
+    ) -> bool:
+        if allowed_scopes is not None and node.scope not in allowed_scopes:
+            return False
+        if allowed_scopes is None and not include_bot_memory and node.scope.startswith(_BOT_SCOPE_PREFIX):
+            return False
+        if node.consent_state == "proposed" and not include_proposed:
+            return False
+        return True
+
+    def reindex(self, embedder: Embedder | None = None) -> int:
+        """Embed every stored node that has no current vector.
+
+        This is the catch-up path for memory written before an embedding model
+        was configured, and for vectors left stale by a provider outage.
+        """
+        active = embedder or self._active_embedder()
+        if active is None:
+            return 0
+        nodes = (node for node in self._iter_active_nodes() if node.consent_state != "proposed")
+        return self._index.reindex(nodes, active)
+
+    def _iter_active_nodes(self) -> Iterable[MemoryNodeRecord]:
+        stack = [self._store.get_memory_node_by_path(f"/{name}") for name in sorted(_ROOTS)]
+        while stack:
+            node = stack.pop()
+            if node is None:
+                continue
+            yield node
+            stack.extend(self._store.list_memory_children(node.node_id))
 
     def _ensure_parent_directories(self, path: str, scope: str, author: str) -> MemoryNodeRecord | None:
         parts = path.strip("/").split("/")

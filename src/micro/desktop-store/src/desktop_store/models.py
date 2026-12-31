@@ -254,6 +254,25 @@ class MemoryRevisionRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryEmbeddingRecord:
+    """One memory node's vector for one embedding model.
+
+    ``revision`` is the node revision the vector was computed from, so a stale
+    vector is detectable rather than silently used, and ``content_sha256`` is
+    what the indexer compares before spending a request on re-embedding.
+    """
+
+    node_id: str
+    model_id: str
+    revision: int
+    dimensions: int
+    vector: tuple[float, ...]
+    content_sha256: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class RetryQueueRecord:
     operation_id: str
     operation_type: str
