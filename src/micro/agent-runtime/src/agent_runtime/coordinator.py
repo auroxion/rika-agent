@@ -76,6 +76,7 @@ class WorkerOutcome:
     stop_reason: str
     steps: int
     error: str | None = None
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 LoopFactory = Callable[[WorkerSpec], WorkerLoop]
@@ -184,8 +185,12 @@ class SubagentCoordinator:
         steps = int(getattr(result, "steps_used", 0) or 0)
         text = str(getattr(result, "final_text", "") or "")
         stop_reason = str(getattr(getattr(result, "stop_reason", ""), "value", "") or "")
-        outcome = WorkerOutcome(worker_id=worker_id, ok=True, text=text, stop_reason=stop_reason, steps=steps)
+        usage = _worker_usage(result)
+        outcome = WorkerOutcome(
+            worker_id=worker_id, ok=True, text=text, stop_reason=stop_reason, steps=steps, usage=usage
+        )
         self._workers[worker_id] = outcome
+        self._charge(task, usage)
         emit(
             "subagent_finished",
             {
@@ -194,6 +199,7 @@ class SubagentCoordinator:
                 "stop_reason": stop_reason,
                 "steps": steps,
                 "summary": _title(text) if text else "",
+                "usage": dict(usage),
                 "elapsed_seconds": round(time.monotonic() - started, 3),
             },
         )
@@ -204,6 +210,20 @@ class SubagentCoordinator:
     def outcome(self, worker_id: str) -> WorkerOutcome | None:
         """How one worker ended, for a caller that wants the full text."""
         return self._workers.get(worker_id)
+
+    @staticmethod
+    def _charge(task: Any, usage: Mapping[str, int]) -> None:
+        """Add the worker's spend to the run's usage under ``subagent_`` keys.
+
+        The parent run's token accounting then shows what delegation cost, as its
+        own line rather than folded invisibly into the parent's calls.
+        """
+        target = getattr(task, "usage", None)
+        if not isinstance(target, dict):
+            return
+        for key, value in usage.items():
+            if isinstance(value, int) and not isinstance(value, bool):
+                target[f"subagent_{key}"] = target.get(f"subagent_{key}", 0) + value
 
     def _tools_for(self, task: Any) -> tuple[str, ...]:
         """The tool names this worker may use: allowlisted and never the spawner."""
@@ -251,6 +271,18 @@ class SubagentCoordinator:
                     "step": int(payload.get("step", 0) or 0),
                 },
             )
+
+
+def _worker_usage(result: Any) -> dict[str, int]:
+    """The token counts a worker's own loop reported, if it reported any."""
+    raw = getattr(result, "usage", None)
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(key): int(value)
+        for key, value in raw.items()
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
 
 
 def _title(text: str, limit: int = 80) -> str:

@@ -146,3 +146,34 @@ def test_a_loop_with_a_runner_still_stops_at_its_step_budget() -> None:
 def test_the_spawn_tool_name_must_be_a_tool_name() -> None:
     with pytest.raises(ValueError):
         AgentLoop(stream_fn=ScriptedStream(), executor=lambda name, args: "", subagent_tool="not a tool")
+
+
+def test_a_workers_tokens_land_in_the_parent_runs_usage() -> None:
+    """Delegation has to show up in the accounting, not vanish into it."""
+    stream = ScriptedStream(
+        _spawn_call({"goal": "one"}, call_id="call-1"),
+        _spawn_call({"goal": "two"}, call_id="call-2"),
+        ProviderChunk(content="done", finished=True),
+    )
+
+    def runner(task: SubagentTask) -> str:
+        task.usage["subagent_input_tokens"] = 120
+        task.usage["subagent_output_tokens"] = 30
+        return "ok"
+
+    result, _, _ = _run(stream, runner=runner)
+
+    assert result.usage["subagent_input_tokens"] == 240
+    assert result.usage["subagent_output_tokens"] == 60
+
+
+def test_a_failed_worker_still_charges_what_it_spent() -> None:
+    stream = ScriptedStream(_spawn_call({"goal": "one"}), ProviderChunk(content="done", finished=True))
+
+    def runner(task: SubagentTask) -> str:
+        task.usage["subagent_input_tokens"] = 50
+        raise RuntimeError("worker-1 failed: provider exploded")
+
+    result, _, _ = _run(stream, runner=runner)
+
+    assert result.usage["subagent_input_tokens"] == 50

@@ -231,3 +231,20 @@ def test_progress_carries_no_worker_text() -> None:
     coordinator.spawn(_task(emit=lambda kind, payload: events.append((kind, dict(payload)))))
 
     assert all("secret partial answer" not in str(payload) for _, payload in events)
+
+
+def test_a_worker_reports_what_it_spent_to_the_run_that_started_it() -> None:
+    task = _task()
+    task.usage = {}
+
+    class Spending(FakeLoop):
+        def run(self, **kwargs):
+            result = super().run(**kwargs)
+            result.usage = {"input_tokens": 100, "output_tokens": 20}
+            return result
+
+    coordinator = SubagentCoordinator(loop_factory=Spending, max_subagents=2)
+    coordinator.spawn(task)
+    coordinator.spawn(task)
+
+    assert task.usage == {"subagent_input_tokens": 200, "subagent_output_tokens": 40}

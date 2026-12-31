@@ -611,7 +611,7 @@ _DEFINITIONS = (
     SettingDefinition(
         "agent.subagents_enabled",
         SettingsSection.AGENT,
-        False,
+        True,
         "next_run",
         kind="bool",
         label="Let Aira hand work to workers",

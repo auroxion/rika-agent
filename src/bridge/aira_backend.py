@@ -7165,8 +7165,12 @@ _MAX_WORKER_STEPS_CEILING = 64
 
 
 def _subagents_enabled() -> bool:
-    """Whether this install lets a run hand work to a worker."""
-    return _resilience_setting("agent.subagents_enabled", False) is True
+    """Whether this install lets a run hand work to a worker.
+
+    On by default: the architecture this repo is built to has workers as the
+    normal case, with plain chat answering directly when no work is needed.
+    """
+    return _resilience_setting("agent.subagents_enabled", True) is True
 
 
 def _subagent_limits() -> tuple[int, int]:

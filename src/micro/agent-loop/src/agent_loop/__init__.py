@@ -61,6 +61,10 @@ class SubagentTask:
     emit: OnEvent
     cancel_event: threading.Event
     deadline_seconds: float | None
+    #: Where a runner adds what the worker spent, under its own keys. The loop
+    #: folds it into the run's usage, so delegation shows up in the same
+    #: accounting as the parent's own calls instead of disappearing into it.
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 SubagentRunner = Callable[[SubagentTask], str]
@@ -337,6 +341,7 @@ class AgentLoop:
                         emit=emit,
                         started=started,
                         step=steps,
+                        run_usage=usage,
                     )
                     if not isinstance(output, str):
                         output = str(output)
@@ -374,6 +379,7 @@ class AgentLoop:
         emit: OnEvent,
         started: float,
         step: int,
+        run_usage: dict[str, int],
     ) -> str:
         """Run one tool call, or hand it to the worker runner when it is the spawn tool.
 
@@ -411,7 +417,14 @@ class AgentLoop:
             cancel_event=cancelled,
             deadline_seconds=remaining,
         )
-        return self._subagent_runner(task)
+        try:
+            return self._subagent_runner(task)
+        finally:
+            # Summed, not adopted: two workers each spent their own tokens, and
+            # the parent's usage has to carry both under the runner's keys.
+            for key, value in task.usage.items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    run_usage[key] = run_usage.get(key, 0) + value
 
     # -- provider rounds -----------------------------------------------------
 

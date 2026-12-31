@@ -197,3 +197,11 @@ def test_semantic_recall_has_no_embedder_until_a_model_is_named() -> None:
         assert bridge.runtime.memory_embedder() is None
     finally:
         _set(**{"memory.semantic_recall_enabled": False})
+
+
+def test_workers_are_on_by_default() -> None:
+    """The recorded architecture has workers as the normal case, not an option."""
+    from settings_console.service import _DEFINITIONS
+
+    definition = next(item for item in _DEFINITIONS if item.key == "agent.subagents_enabled")
+    assert definition.default is True
